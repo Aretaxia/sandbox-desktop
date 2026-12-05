@@ -1,12 +1,13 @@
-import { offsetOf, openTagEnd, type LiveAt } from './class-patch';
-import type { ReadFile } from './files';
-import type { TextWritten } from './literal-text';
+import { offsetOf, openTagEnd, type LiveAt } from './class-patch.ts';
+import type { ReadFile } from './files.ts';
+import type { TextWritten } from './literal-text.ts';
 
-export enum Place {
-  Before = 'before',
-  After = 'after',
-  Inside = 'inside'
-}
+export const Place = {
+  Before: 'before',
+  After: 'after',
+  Inside: 'inside',
+} as const;
+export type Place = (typeof Place)[keyof typeof Place];
 
 export type Span = { start: number; end: number };
 

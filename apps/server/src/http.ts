@@ -70,6 +70,10 @@ import {
   MCP_HTTP_PATH,
 } from "./httpCors.ts";
 import { requestUrl } from "./requestUrl.ts";
+import {
+  applySandboxDesignEdit,
+  SandboxDesignApplyRequestSchema,
+} from "./sandboxDesignApply.ts";
 
 const OTLP_TRACES_PROXY_PATH = "/api/observability/v1/traces";
 const LOOPBACK_HOSTNAMES = new Set(["127.0.0.1", "::1", "localhost"]);
@@ -487,6 +491,47 @@ export const layerOtlpTracesProxyRoute = HttpRouter.add(
       EnvironmentScopeRequiredError: HttpServerRespondable.toResponse,
     }),
     Effect.withTracerEnabled(false),
+  ),
+);
+
+const decodeSandboxDesignApplyRequest = Schema.decodeUnknownEffect(
+  SandboxDesignApplyRequestSchema,
+);
+
+export const layerSandboxDesignApplyRoute = HttpRouter.add(
+  "POST",
+  "/api/sandbox-design/apply",
+  Effect.gen(function* () {
+    yield* authenticateRawRouteWithScope(AuthOrchestrationOperateScope);
+    const request = yield* HttpServerRequest.HttpServerRequest;
+    const rawBody = yield* request.json;
+    const payload = yield* decodeSandboxDesignApplyRequest(rawBody);
+    const result = yield* applySandboxDesignEdit(payload);
+    return HttpServerResponse.jsonUnsafe(result, {
+      status: result.ok ? 200 : 422,
+    });
+  }).pipe(
+    Effect.catch((error) => {
+      if (
+        error &&
+        typeof error === "object" &&
+        "_tag" in error &&
+        (error._tag === "EnvironmentAuthInvalidError" ||
+          error._tag === "EnvironmentInternalError" ||
+          error._tag === "EnvironmentScopeRequiredError")
+      ) {
+        return HttpServerRespondable.toResponse(
+          error as Parameters<typeof HttpServerRespondable.toResponse>[0],
+        );
+      }
+      const message = error instanceof Error ? error.message : String(error);
+      return Effect.succeed(
+        HttpServerResponse.jsonUnsafe(
+          { ok: false, reason: message },
+          { status: 400 },
+        ),
+      );
+    }),
   ),
 );
 

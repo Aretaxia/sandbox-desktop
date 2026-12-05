@@ -6,8 +6,8 @@
   "type": "module",
   "exports": {
     "./live-edit/*": {
-      "types": "./src/live-edit/*.ts",
-      "import": "./src/live-edit/*.ts"
+      "types": "./dist/live-edit/*.d.mts",
+      "import": "./dist/live-edit/*.mjs"
     },
     "./inspector/*": {
       "types": "./src/inspector/*.ts",
@@ -35,6 +35,7 @@
     }
   },
   "scripts": {
+    "build": "vp pack src/live-edit/class-patch.ts src/live-edit/literal-text.ts src/live-edit/move-node.ts src/live-edit/files.ts --dts --format esm --out-dir dist/live-edit",
     "typecheck": "tsc --noEmit",
     "test": "vp test run --config ../../vite.config.ts --dir ."
   },

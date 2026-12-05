@@ -115,7 +115,7 @@ async function resolved<T>(read: ReadFile, file: string, text: string, name: str
   if (!from) {
     return null;
   }
-  const base = joined(dirOf(file), from[1]);
+  const base = joined(dirOf(file), from[1]!);
   for (const extension of MODULE_EXTENSIONS) {
     const body = await read(base + extension);
     if (body !== null) {
@@ -127,8 +127,8 @@ async function resolved<T>(read: ReadFile, file: string, text: string, name: str
 
 export async function stringLiteral(read: ReadFile, file: string, text: string, expression: string): Promise<StringLiteral | null> {
   const member = expression.match(MEMBER_NAME);
-  if (member && !member[1].includes('$')) {
-    return resolved(read, file, text, member[1], (body, path) => entryIn(body, path, member[1], member[2]));
+  if (member && !member[1]!.includes('$')) {
+    return resolved(read, file, text, member[1]!, (body, path) => entryIn(body, path, member[1]!, member[2]!));
   }
   const name = expression.match(CONSTANT_NAME)?.[1];
   if (!name || name.includes('$')) {
@@ -142,7 +142,7 @@ export async function stringLiteral(read: ReadFile, file: string, text: string, 
   if (!from) {
     return null;
   }
-  const base = joined(dirOf(file), from[1]);
+  const base = joined(dirOf(file), from[1]!);
   for (const extension of MODULE_EXTENSIONS) {
     const body = await read(base + extension);
     if (body !== null) {

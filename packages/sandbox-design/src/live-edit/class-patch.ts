@@ -1,7 +1,7 @@
-import { CLASS_RULE, LiveProp, Side, activeIndex, familyRule, utilityOf, variantOf, type ClassRule, type StyleProp } from './live-fields';
-import type { FileChange, ReadFile } from './files';
-import { ElementState, variantOfState } from './element-state';
-import { classSlot, hasInterpolatedClass, safeIn } from './computed-class';
+import { CLASS_RULE, LiveProp, Side, activeIndex, familyRule, utilityOf, variantOf, type ClassRule, type StyleProp } from './live-fields.ts';
+import type { FileChange, ReadFile } from './files.ts';
+import { ElementState, variantOfState } from './element-state.ts';
+import { classSlot, hasInterpolatedClass, safeIn } from './computed-class.ts';
 
 export type LiveAt = { file: string; line: number; col: number };
 
@@ -49,7 +49,7 @@ function swapped(cls: string, rule: ClassRule, made: string, side: Side, viewpor
   if (variant || breakpoint !== undefined) {
     return inVariant(parts, rule, made, side, variant);
   }
-  const at = activeIndex(parts, (utility) => rule.owns(utility, side), viewport);
+  const at = activeIndex(parts, (utility: string) => rule.owns(utility, side), viewport);
   if (at < 0) {
     return [cls.trimEnd(), made].filter(Boolean).join(' ');
   }

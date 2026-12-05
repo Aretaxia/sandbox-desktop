@@ -1,17 +1,18 @@
-import { offsetOf, openTagEnd, type LiveAt } from './class-patch';
-import { dataReason, dataSource, stringLiteral, type StringLiteral } from './data-source';
-import type { FileChange, ReadFile } from './files';
-import { loopLiteral } from './loop-field';
+import { offsetOf, openTagEnd, type LiveAt } from './class-patch.ts';
+import { dataReason, dataSource, stringLiteral, type StringLiteral } from './data-source.ts';
+import type { FileChange, ReadFile } from './files.ts';
+import { loopLiteral } from './loop-field.ts';
 
 export type TextWritten = { ok: true; change: FileChange } | { ok: false; reason: string; at?: LiveAt };
 
 export type LiteralWritten = { ok: true; changes: FileChange[] } | { ok: false; reason: string; at?: LiveAt };
 
-enum Kind {
-  Text = 'text',
-  Expression = 'expression',
-  Tag = 'tag'
-}
+const Kind = {
+  Text: 'text',
+  Expression: 'expression',
+  Tag: 'tag',
+} as const;
+type Kind = (typeof Kind)[keyof typeof Kind];
 
 type Piece = { kind: Kind; raw: string; start: number };
 
@@ -32,7 +33,7 @@ const marked = (value: string) => value.replace(/\n/g, LINE_BREAK);
 
 function atOffset(text: string, offset: number, file: string): LiveAt {
   const before = text.slice(0, offset).split('\n');
-  return { file, line: before.length, col: before[before.length - 1].length + 1 };
+  return { file, line: before.length, col: (before[before.length - 1]?.length ?? 0) + 1 };
 }
 
 function jsxText(raw: string): string {
@@ -111,10 +112,11 @@ function editOf(doms: string[], was: string, value: string): Edit | 'none' | nul
   }
   let offset = 0;
   for (let piece = 0; piece < doms.length; piece++) {
-    const end = offset + doms[piece].length;
-    if (doms[piece].length && offset <= prefix && prefix + removed <= end) {
+    const dom = doms[piece]!;
+    const end = offset + dom.length;
+    if (dom.length && offset <= prefix && prefix + removed <= end) {
       const local = prefix - offset;
-      return { piece, replaced: doms[piece].slice(0, local) + inserted + doms[piece].slice(local + removed) };
+      return { piece, replaced: dom.slice(0, local) + inserted + dom.slice(local + removed) };
     }
     offset = end;
   }
@@ -123,14 +125,15 @@ function editOf(doms: string[], was: string, value: string): Edit | 'none' | nul
 
 async function segmentText(read: ReadFile, text: string, at: LiveAt, pieces: Piece[], innerStart: number, was: string, value: string, instance?: number): Promise<LiteralWritten> {
   const found = await Promise.all(pieces.map((p) => (p.kind === Kind.Expression ? literalOf(read, at, text, p.raw, instance) : null)));
-  const refused = found.find((l) => l && 'reason' in l);
+  const refused = found.find((l: StringLiteral | { reason: string } | null) => l && 'reason' in l);
   if (refused && 'reason' in refused) {
     return { ok: false, ...refused };
   }
   const literals = found as (StringLiteral | null)[];
   const unresolved = pieces.findIndex((p, i) => p.kind === Kind.Expression && !literals[i]);
   if (unresolved >= 0) {
-    return refusedExpression(read, text, at.file, pieces[unresolved].raw, innerStart + pieces[unresolved].start);
+    const unresolvedPiece = pieces[unresolved]!;
+    return refusedExpression(read, text, at.file, unresolvedPiece.raw, innerStart + unresolvedPiece.start);
   }
   if (pieces.some((p) => p.kind === Kind.Text && /[{}]/.test(p.raw))) {
     return { ok: false, reason: `${at.file}:${at.line}: ${UNMATCHED}` };
@@ -151,7 +154,7 @@ async function segmentText(read: ReadFile, text: string, at: LiveAt, pieces: Pie
     return { ok: false, reason: `${at.file}:${at.line}: ${UNMATCHED}, or the change spans several parts` };
   }
 
-  const piece = pieces[edit.piece];
+  const piece = pieces[edit.piece]!;
   if (piece.kind === Kind.Expression) {
     return { ok: true, changes: [literalChange(literals[edit.piece]!, edit.replaced)] };
   }

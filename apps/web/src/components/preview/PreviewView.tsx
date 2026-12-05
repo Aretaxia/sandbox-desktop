@@ -66,7 +66,11 @@ import {
   resolveDiscoveredServerUrl,
   resolveExternalServerUrl,
 } from "~/browser/browserTargetResolver";
-import { useEnvironmentSupportsServerBrowser } from "~/state/entities";
+import {
+  useEnvironmentSupportsServerBrowser,
+  useProject,
+  useThreadShell,
+} from "~/state/entities";
 import {
   useEnvironment,
   useEnvironmentHttpBaseUrl,
@@ -180,6 +184,43 @@ function ServerTabFileNotShown(props: {
   );
 }
 
+function postDesignApply(
+  environmentHttpBaseUrl: string | null,
+  body: Record<string, unknown>,
+  onSuccess: () => void,
+) {
+  if (!environmentHttpBaseUrl) {
+    onSuccess();
+    return;
+  }
+  void fetch(`${environmentHttpBaseUrl}/api/sandbox-design/apply`, {
+    method: "POST",
+    credentials: "include",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(body),
+  })
+    .then(async (res) => {
+      const data = (await res.json().catch(() => null)) as {
+        ok?: boolean;
+        reason?: string;
+      } | null;
+      if (!res.ok || !data?.ok) {
+        toastManager.add({
+          type: "error",
+          title: data?.reason ?? "Could not apply design edit",
+        });
+        return;
+      }
+      onSuccess();
+    })
+    .catch((error) => {
+      toastManager.add({
+        type: "error",
+        title: thrownErrorMessage(error),
+      });
+    });
+}
+
 function focusPreviewWebview(runtimeTabId: string) {
   document
     .querySelector<HTMLElement>(`[data-preview-viewport="${CSS.escape(runtimeTabId)}"] webview`)
@@ -229,6 +270,13 @@ export function PreviewView({
   const addImage = useComposerDraftStore((store) => store.addImage);
   const composerRef = useComposerHandleContext();
   const environmentHttpBaseUrl = useEnvironmentHttpBaseUrl(threadRef.environmentId);
+  const threadShell = useThreadShell(threadRef);
+  const threadProject = useProject(
+    threadShell
+      ? { environmentId: threadRef.environmentId, projectId: threadShell.projectId }
+      : null,
+  );
+  const activeWorkspaceRoot = threadShell?.worktreePath ?? threadProject?.workspaceRoot ?? null;
   const open = useAtomCommand(previewEnvironment.open);
   const closePreview = useAtomCommand(previewEnvironment.close, "preview close");
   const environmentLabel = useEnvironment(threadRef.environmentId)?.label ?? null;
@@ -1174,19 +1222,57 @@ export function PreviewView({
             onPickElement={handlePickElement}
             onApplyStyle={(prop, value) => {
               if (!selectedDesignSource) return;
-              recordVisualEdit({
-                file: selectedDesignSource.file,
-                line: selectedDesignSource.line,
-                summary: `set ${prop} -> ${value}`,
-              });
+              const record = () =>
+                recordVisualEdit({
+                  file: selectedDesignSource.file,
+                  line: selectedDesignSource.line,
+                  summary: `set ${prop} -> ${value}`,
+                });
+              if (!activeWorkspaceRoot) {
+                record();
+                return;
+              }
+              postDesignApply(
+                environmentHttpBaseUrl,
+                {
+                  kind: "style",
+                  workspaceRoot: activeWorkspaceRoot,
+                  at: {
+                    file: selectedDesignSource.file,
+                    line: selectedDesignSource.line,
+                    col: selectedDesignSource.col,
+                  },
+                  change: { prop, value },
+                },
+                record,
+              );
             }}
             onApplyText={(nextText) => {
               if (!selectedDesignSource) return;
-              recordVisualEdit({
-                file: selectedDesignSource.file,
-                line: selectedDesignSource.line,
-                summary: `edit text -> "${nextText.slice(0, 40)}"`,
-              });
+              const record = () =>
+                recordVisualEdit({
+                  file: selectedDesignSource.file,
+                  line: selectedDesignSource.line,
+                  summary: `edit text -> "${nextText.slice(0, 40)}"`,
+                });
+              if (!activeWorkspaceRoot) {
+                record();
+                return;
+              }
+              postDesignApply(
+                environmentHttpBaseUrl,
+                {
+                  kind: "text",
+                  workspaceRoot: activeWorkspaceRoot,
+                  at: {
+                    file: selectedDesignSource.file,
+                    line: selectedDesignSource.line,
+                    col: selectedDesignSource.col,
+                  },
+                  value: nextText,
+                },
+                record,
+              );
             }}
             onReorderSibling={(direction) => {
               if (!selectedDesignSource) return;
