@@ -1,0 +1,58 @@
+{
+  "name": "@sandbox/design",
+  "private": true,
+  "version": "0.1.0",
+  "license": "Apache-2.0",
+  "type": "module",
+  "exports": {
+    "./live-edit/*": {
+      "types": "./src/live-edit/*.ts",
+      "import": "./src/live-edit/*.ts"
+    },
+    "./inspector/*": {
+      "types": "./src/inspector/*.ts",
+      "import": "./src/inspector/*.ts"
+    },
+    "./source-map/*": {
+      "types": "./src/source-map/*.ts",
+      "import": "./src/source-map/*.ts"
+    },
+    "./react/DesignModeToggle": {
+      "types": "./src/react/DesignModeToggle.tsx",
+      "import": "./src/react/DesignModeToggle.tsx"
+    },
+    "./react/DesignInspectorBar": {
+      "types": "./src/react/DesignInspectorBar.tsx",
+      "import": "./src/react/DesignInspectorBar.tsx"
+    },
+    "./react/designWorkspaceStore": {
+      "types": "./src/react/designWorkspaceStore.ts",
+      "import": "./src/react/designWorkspaceStore.ts"
+    },
+    "./react/recentVisualEdits": {
+      "types": "./src/react/recentVisualEdits.ts",
+      "import": "./src/react/recentVisualEdits.ts"
+    }
+  },
+  "scripts": {
+    "typecheck": "tsc --noEmit",
+    "test": "vp test run --config ../../vite.config.ts --dir ."
+  },
+  "dependencies": {
+    "postcss": "^8.5.33"
+  },
+  "peerDependencies": {
+    "react": ">=18"
+  },
+  "peerDependenciesMeta": {
+    "react": {
+      "optional": true
+    }
+  },
+  "devDependencies": {
+    "@types/node": "catalog:",
+    "@types/react": "catalog:",
+    "react": "catalog:",
+    "vite-plus": "catalog:"
+  }
+}
