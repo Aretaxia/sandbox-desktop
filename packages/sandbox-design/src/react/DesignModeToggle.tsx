@@ -1,7 +1,4 @@
-import {
-  setDesignWorkspaceMode,
-  useDesignWorkspaceMode,
-} from './designWorkspaceStore';
+import { setDesignWorkspaceMode, useDesignWorkspaceMode } from "./designWorkspaceStore";
 
 export interface DesignModeToggleProps {
   designMode?: boolean;
@@ -17,14 +14,14 @@ export function DesignModeToggle({
   onBeforeToggle,
 }: DesignModeToggleProps) {
   const storeMode = useDesignWorkspaceMode();
-  const designMode = controlledDesignMode ?? storeMode === 'design';
+  const designMode = controlledDesignMode ?? storeMode === "design";
 
   const handleSelect = (next: boolean) => {
     onBeforeToggle?.(next);
     if (onToggle) {
       onToggle(next);
     } else {
-      setDesignWorkspaceMode(next ? 'design' : 'code');
+      setDesignWorkspaceMode(next ? "design" : "code");
     }
   };
 
@@ -39,10 +36,10 @@ export function DesignModeToggle({
         disabled={disabled}
         aria-pressed={!designMode}
         onClick={() => handleSelect(false)}
-        className={`rounded px-2 py-0.5 transition-colors ${
+        className={`rounded px-2 py-0.5 transition-colors [-webkit-app-region:no-drag] ${
           !designMode
-            ? 'bg-background text-foreground shadow-xs'
-            : 'text-muted-foreground hover:text-foreground'
+            ? "bg-background text-foreground shadow-xs"
+            : "text-muted-foreground hover:text-foreground"
         }`}
       >
         Code
@@ -52,10 +49,10 @@ export function DesignModeToggle({
         disabled={disabled}
         aria-pressed={designMode}
         onClick={() => handleSelect(true)}
-        className={`rounded px-2 py-0.5 transition-colors ${
+        className={`rounded px-2 py-0.5 transition-colors [-webkit-app-region:no-drag] ${
           designMode
-            ? 'bg-primary text-primary-foreground shadow-xs'
-            : 'text-muted-foreground hover:text-foreground'
+            ? "bg-primary text-primary-foreground shadow-xs"
+            : "text-muted-foreground hover:text-foreground"
         }`}
       >
         Design

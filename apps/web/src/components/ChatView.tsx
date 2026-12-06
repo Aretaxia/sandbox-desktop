@@ -3847,12 +3847,6 @@ export default function ChatView(props: ChatViewProps) {
         />
       )}
       {rightPanelControlsAtRoot && !embedded ? panelLayoutControls : null}
-      {!embedded ? (
-        <WorkspaceCenterModeSwitcher
-          visible={activeProject !== null}
-          onDesignModeChange={panelToggleControlProps.onDesignModeChange}
-        />
-      ) : null}
       <div
         className={cn(
           "flex min-h-0 min-w-0 flex-col overflow-x-hidden",
@@ -4638,6 +4632,12 @@ export default function ChatView(props: ChatViewProps) {
         threadKey={routeThreadKey}
         onAttachFile={canAttachPreviewFile ? onAttachPreviewFile : undefined}
       />
+      {!embedded ? (
+        <WorkspaceCenterModeSwitcher
+          visible={activeProject !== null}
+          onDesignModeChange={panelToggleControlProps.onDesignModeChange}
+        />
+      ) : null}
     </div>
   );
   return (
