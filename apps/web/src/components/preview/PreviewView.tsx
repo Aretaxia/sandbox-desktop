@@ -39,9 +39,31 @@ import {
 } from "@sandbox/design/source-map/readSourceAttr";
 import { recordVisualEdit } from "@sandbox/design/react/recentVisualEdits";
 import {
+  getDesignWorkspaceState,
+  popDesignRedo,
+  popDesignUndo,
+  pushDesignEditHistory,
+  requestDesignLayersRefresh,
+  setDesignActiveUrl,
+  setDesignInteractionMode,
+  setDesignLayers,
+  setDesignPages,
+  setDesignSelectedElement,
   setDesignWorkspaceMode,
+  subscribeDesignLayersRefresh,
+  subscribeDesignNavigate,
+  subscribeDesignSelectLayer,
+  useDesignInteractionMode,
+  useDesignSelectedElement,
   useDesignWorkspaceMode,
+  useDesignWorkspaceState,
+  type DesignEditHistoryFile,
+  type DesignElementComputedStyles,
+  type DesignLayerNode,
+  type DesignPageEntry,
 } from "@sandbox/design/react/designWorkspaceStore";
+import { DesignCanvasToolbar, type DesignViewportPreset } from "../design/DesignCanvasToolbar";
+import { DesignFloatingComposer } from "../design/DesignFloatingComposer";
 
 const DesignInspectorBar = lazy(() => import("@sandbox/design/react/DesignInspectorBar"));
 
@@ -66,11 +88,7 @@ import {
   resolveDiscoveredServerUrl,
   resolveExternalServerUrl,
 } from "~/browser/browserTargetResolver";
-import {
-  useEnvironmentSupportsServerBrowser,
-  useProject,
-  useThreadShell,
-} from "~/state/entities";
+import { useEnvironmentSupportsServerBrowser, useProject, useThreadShell } from "~/state/entities";
 import {
   useEnvironment,
   useEnvironmentHttpBaseUrl,
@@ -184,41 +202,96 @@ function ServerTabFileNotShown(props: {
   );
 }
 
+function designEndpointUrl(environmentHttpBaseUrl: string, pathname: string) {
+  const base = environmentHttpBaseUrl.endsWith("/")
+    ? environmentHttpBaseUrl
+    : `${environmentHttpBaseUrl}/`;
+  return new URL(pathname.replace(/^\/+/, ""), base).toString();
+}
+
+let designApplyQueue: Promise<void> = Promise.resolve();
+
 function postDesignApply(
   environmentHttpBaseUrl: string | null,
   body: Record<string, unknown>,
-  onSuccess: () => void,
+  onSuccess: (snapshots: ReadonlyArray<DesignEditHistoryFile>, resolvedAt?: SourceLocation) => void,
 ) {
   if (!environmentHttpBaseUrl) {
-    onSuccess();
+    onSuccess([]);
     return;
   }
-  void fetch(`${environmentHttpBaseUrl}/api/sandbox-design/apply`, {
-    method: "POST",
-    credentials: "include",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify(body),
-  })
-    .then(async (res) => {
+  const run = async () => {
+    try {
+      const res = await fetch(
+        designEndpointUrl(environmentHttpBaseUrl, "/api/sandbox-design/apply"),
+        {
+          method: "POST",
+          credentials: "include",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify(body),
+        },
+      );
       const data = (await res.json().catch(() => null)) as {
         ok?: boolean;
         reason?: string;
+        snapshots?: ReadonlyArray<DesignEditHistoryFile>;
+        resolvedAt?: SourceLocation;
       } | null;
       if (!res.ok || !data?.ok) {
+        const reason = data?.reason ?? m(msg("Could not apply design edit"));
         toastManager.add({
-          type: "error",
-          title: data?.reason ?? "Could not apply design edit",
+          type: reason.startsWith("Applied live in preview") ? "info" : "error",
+          title: reason,
         });
         return;
       }
-      onSuccess();
-    })
-    .catch((error) => {
+      onSuccess(data.snapshots ?? [], data.resolvedAt);
+    } catch (error) {
       toastManager.add({
         type: "error",
         title: thrownErrorMessage(error),
       });
-    });
+    }
+  };
+  designApplyQueue = designApplyQueue.then(run, run);
+}
+
+function normalizeComputedStyles(
+  styles:
+    | {
+        readonly fontSize?: string | undefined;
+        readonly fontWeight?: string | undefined;
+        readonly color?: string | undefined;
+        readonly backgroundColor?: string | undefined;
+        readonly padding?: string | undefined;
+        readonly margin?: string | undefined;
+        readonly gap?: string | undefined;
+        readonly borderRadius?: string | undefined;
+        readonly opacity?: string | undefined;
+        readonly width?: string | undefined;
+        readonly height?: string | undefined;
+        readonly translateX?: number | undefined;
+        readonly translateY?: number | undefined;
+      }
+    | null
+    | undefined,
+): DesignElementComputedStyles | null {
+  if (!styles) return null;
+  return {
+    ...(styles.fontSize !== undefined ? { fontSize: styles.fontSize } : {}),
+    ...(styles.fontWeight !== undefined ? { fontWeight: styles.fontWeight } : {}),
+    ...(styles.color !== undefined ? { color: styles.color } : {}),
+    ...(styles.backgroundColor !== undefined ? { backgroundColor: styles.backgroundColor } : {}),
+    ...(styles.padding !== undefined ? { padding: styles.padding } : {}),
+    ...(styles.margin !== undefined ? { margin: styles.margin } : {}),
+    ...(styles.gap !== undefined ? { gap: styles.gap } : {}),
+    ...(styles.borderRadius !== undefined ? { borderRadius: styles.borderRadius } : {}),
+    ...(styles.opacity !== undefined ? { opacity: styles.opacity } : {}),
+    ...(styles.width !== undefined ? { width: styles.width } : {}),
+    ...(styles.height !== undefined ? { height: styles.height } : {}),
+    ...(styles.translateX !== undefined ? { translateX: styles.translateX } : {}),
+    ...(styles.translateY !== undefined ? { translateY: styles.translateY } : {}),
+  };
 }
 
 function focusPreviewWebview(runtimeTabId: string) {
@@ -252,7 +325,13 @@ export function PreviewView({
   const [find, setFind] = useState<{ tabId: string; requestId: number } | null>(null);
   const [pickActive, setPickActive] = useState(false);
   const designMode = useDesignWorkspaceMode() === "design";
+  const designInteractionMode = useDesignInteractionMode();
+  const { undoStack, redoStack } = useDesignWorkspaceState();
+  const selectedDesignElement = useDesignSelectedElement();
   const [selectedDesignSource, setSelectedDesignSource] = useState<SourceLocation | null>(null);
+  const [designViewportPreset, setDesignViewportPreset] = useState<DesignViewportPreset>("desktop");
+  const [designGitDiff, setDesignGitDiff] = useState<string>("");
+  const effectiveDesignSource = selectedDesignElement?.source ?? selectedDesignSource;
   const canSendAnnotation =
     useEnvironmentScope(threadRef.environmentId, AuthOrchestrationOperateScope) &&
     Boolean(onSendAnnotation);
@@ -886,6 +965,14 @@ export function PreviewView({
       if (pickedEl) {
         const resolved = resolveElementSource(null, pickedEl.source, pickedEl.stack);
         if (resolved) setSelectedDesignSource(resolved);
+        const label = pickedEl.selector || pickedEl.tagName || "element";
+        const breadcrumb = pickedEl.selector ? pickedEl.selector.split(" > ").slice(-3) : [];
+        setDesignSelectedElement({
+          source: resolved ?? null,
+          label,
+          tagName: pickedEl.tagName ?? null,
+          ...(breadcrumb.length > 0 ? { breadcrumb } : {}),
+        });
       }
       if (cropDropped) {
         toastManager.add(
@@ -1022,6 +1109,612 @@ export function PreviewView({
     </>
   );
 
+  const handleDesignNavigate = useEffectEvent((nextUrl: string) => {
+    void handleSubmitUrl(nextUrl);
+  });
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- subscribes to external design sidebar navigation requests
+  useEffect(() => {
+    return subscribeDesignNavigate(handleDesignNavigate);
+  }, []);
+
+  const layersRetryRef = useRef<string | null>(null);
+
+  const countLayerNodes = (nodes: ReadonlyArray<DesignLayerNode>): number => {
+    let count = 0;
+    for (const node of nodes) {
+      count += 1;
+      if (node.children) count += countLayerNodes(node.children);
+      if (count >= 12) return count;
+    }
+    return count;
+  };
+
+  const isNativeDesktopDesign = Boolean(!isServerTab && previewBridge?.design && runtimeTabId);
+
+  const applyLayersResult = (
+    nextLayers: ReadonlyArray<DesignLayerNode>,
+    nextPages?: ReadonlyArray<DesignPageEntry>,
+  ) => {
+    setDesignLayers(nextLayers);
+    if (nextPages && nextPages.length > 0) {
+      setDesignPages(nextPages);
+    }
+    const firstLabel = nextLayers[0]?.label ?? "";
+    const childLabel = nextLayers[0]?.children?.[0]?.label ?? "";
+    const looksLoading =
+      firstLabel.includes("LoadingSpinner") ||
+      childLabel.includes("LoadingSpinner") ||
+      countLayerNodes(nextLayers) < 4;
+    if (looksLoading && layersRetryRef.current !== url) {
+      layersRetryRef.current = url;
+      setTimeout(() => requestDesignLayersRefresh(), 1200);
+    }
+  };
+
+  const refreshDesignLayers = useEffectEvent(() => {
+    if (isNativeDesktopDesign && previewBridge?.design && runtimeTabId) {
+      void previewBridge.design
+        .getLayers(runtimeTabId)
+        .then((data) => {
+          applyLayersResult(data.layers, data.pages);
+        })
+        .catch(() => undefined);
+      return;
+    }
+    if (!environmentHttpBaseUrl || !snapshot) return;
+    void fetch(designEndpointUrl(environmentHttpBaseUrl, "/api/sandbox-design/layers"), {
+      method: "POST",
+      credentials: "include",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        threadId: threadRef.threadId,
+        tabId: snapshot.tabId,
+      }),
+    })
+      .then(async (res) => {
+        if (!res.ok) return;
+        const data = (await res.json().catch(() => null)) as {
+          ok?: boolean;
+          layers?: ReadonlyArray<DesignLayerNode>;
+          pages?: ReadonlyArray<DesignPageEntry>;
+        } | null;
+        if (!data?.ok) return;
+        applyLayersResult(data.layers ?? [], data.pages);
+      })
+      .catch(() => undefined);
+  });
+
+  const refreshDesignDiff = useEffectEvent(() => {
+    if (!environmentHttpBaseUrl || !activeWorkspaceRoot) return;
+    void fetch(designEndpointUrl(environmentHttpBaseUrl, "/api/sandbox-design/diff"), {
+      method: "POST",
+      credentials: "include",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ workspaceRoot: activeWorkspaceRoot }),
+    })
+      .then(async (res) => {
+        if (!res.ok) return;
+        const data = (await res.json().catch(() => null)) as {
+          ok?: boolean;
+          diff?: string;
+        } | null;
+        if (data?.ok) {
+          setDesignGitDiff(data.diff ?? "");
+        }
+      })
+      .catch(() => undefined);
+  });
+
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- fetches live git diff when Design mode opens or workspace changes
+  useEffect(() => {
+    if (!designMode || !activeWorkspaceRoot) return;
+    refreshDesignDiff();
+  }, [designMode, activeWorkspaceRoot]);
+
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- fetches live DOM layers from server browser when preview finishes loading in Design mode
+  useEffect(() => {
+    if (!designMode || !snapshot || navStatus._tag !== "Success" || loading) return;
+    refreshDesignLayers();
+  }, [designMode, snapshot, navStatus._tag, loading]);
+
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- subscribes to manual refresh trigger from DesignLeftSidebar
+  useEffect(() => {
+    return subscribeDesignLayersRefresh(refreshDesignLayers);
+  }, []);
+
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- clears the server browser element highlight overlay when leaving Design interaction mode
+  useEffect(() => {
+    if (!environmentHttpBaseUrl || !snapshot) return;
+    if (designMode && designInteractionMode === "design") return;
+    void fetch(designEndpointUrl(environmentHttpBaseUrl, "/api/sandbox-design/pick"), {
+      method: "POST",
+      credentials: "include",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        threadId: threadRef.threadId,
+        tabId: snapshot.tabId,
+        x: -1,
+        y: -1,
+      }),
+    }).catch(() => undefined);
+  }, [designMode, designInteractionMode, environmentHttpBaseUrl, snapshot, threadRef.threadId]);
+
+  const [designHoverBox, setDesignHoverBox] = useState<{
+    readonly left: number;
+    readonly top: number;
+    readonly width: number;
+    readonly height: number;
+    readonly label: string | null;
+  } | null>(null);
+  const [designSelectedBox, setDesignSelectedBox] = useState<{
+    readonly left: number;
+    readonly top: number;
+    readonly width: number;
+    readonly height: number;
+    readonly label: string | null;
+  } | null>(null);
+
+  type ServerPickedDesignElement = {
+    readonly label: string;
+    readonly displayName?: string | null;
+    readonly componentName?: string | null;
+    readonly tagName: string;
+    readonly className: string | null;
+    readonly selector: string | null;
+    readonly source: SourceLocation | null;
+    readonly breadcrumb: ReadonlyArray<string>;
+    readonly textPreview?: string | null;
+    readonly textContent?: string | null;
+    readonly computedStyles?: DesignElementComputedStyles | null;
+    readonly rect?: {
+      readonly left: number;
+      readonly top: number;
+      readonly width: number;
+      readonly height: number;
+    } | null;
+  };
+
+  const applyPickedElement = (el: ServerPickedDesignElement) => {
+    setSelectedDesignSource(el.source ?? null);
+    setDesignHoverBox(null);
+    setDesignSelectedBox(el.rect ? { ...el.rect, label: el.displayName ?? el.label } : null);
+    setDesignSelectedElement({
+      source: el.source,
+      label: el.label,
+      displayName: el.displayName ?? null,
+      componentName: el.componentName ?? null,
+      textContent: el.textContent ?? null,
+      computedStyles: el.computedStyles ?? null,
+      tagName: el.tagName,
+      className: el.className,
+      selector: el.selector,
+      ...(el.breadcrumb.length > 0 ? { breadcrumb: el.breadcrumb } : {}),
+    });
+  };
+
+  const handleServerDesignClick = useEffectEvent(
+    (point: { readonly x: number; readonly y: number }) => {
+      if (!environmentHttpBaseUrl || !snapshot) return;
+      void fetch(designEndpointUrl(environmentHttpBaseUrl, "/api/sandbox-design/pick"), {
+        method: "POST",
+        credentials: "include",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          threadId: threadRef.threadId,
+          tabId: snapshot.tabId,
+          x: point.x,
+          y: point.y,
+        }),
+      })
+        .then(async (res) => {
+          if (!res.ok) return;
+          const data = (await res.json().catch(() => null)) as {
+            ok?: boolean;
+            element?: ServerPickedDesignElement | null;
+          } | null;
+          if (!data?.ok || !data.element) return;
+          applyPickedElement(data.element);
+        })
+        .catch(() => undefined);
+    },
+  );
+
+  const handleServerDesignSelectLayer = useEffectEvent((selector: string) => {
+    if (!selector) return;
+    if (isNativeDesktopDesign && previewBridge?.design && runtimeTabId) {
+      void previewBridge.design
+        .selectElement(runtimeTabId, selector)
+        .then((element) => {
+          if (!element) return;
+          applyPickedElement({
+            ...element,
+            computedStyles: normalizeComputedStyles(element.computedStyles),
+            rect: null,
+          });
+        })
+        .catch(() => undefined);
+      return;
+    }
+    if (!environmentHttpBaseUrl || !snapshot) return;
+    void fetch(designEndpointUrl(environmentHttpBaseUrl, "/api/sandbox-design/select"), {
+      method: "POST",
+      credentials: "include",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        threadId: threadRef.threadId,
+        tabId: snapshot.tabId,
+        selector,
+      }),
+    })
+      .then(async (res) => {
+        if (!res.ok) return;
+        const data = (await res.json().catch(() => null)) as {
+          ok?: boolean;
+          element?: ServerPickedDesignElement | null;
+        } | null;
+        if (!data?.ok || !data.element) return;
+        applyPickedElement(data.element);
+      })
+      .catch(() => undefined);
+  });
+
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- subscribes to layer-click selection requests from DesignLeftSidebar
+  useEffect(() => {
+    return subscribeDesignSelectLayer(handleServerDesignSelectLayer);
+  }, []);
+
+  const designHoverRef = useRef<{ lastSentAt: number; lastX: number; lastY: number }>({
+    lastSentAt: 0,
+    lastX: -1,
+    lastY: -1,
+  });
+
+  const handleServerDesignHover = useEffectEvent(
+    (point: { readonly x: number; readonly y: number } | null) => {
+      if (!environmentHttpBaseUrl || !snapshot) return;
+      const state = designHoverRef.current;
+      if (!point) {
+        state.lastX = -1;
+        state.lastY = -1;
+        setDesignHoverBox(null);
+        return;
+      }
+      const now = performance.now();
+      if (Math.abs(point.x - state.lastX) < 0.004 && Math.abs(point.y - state.lastY) < 0.004) {
+        return;
+      }
+      if (now - state.lastSentAt < 50) return;
+      state.lastX = point.x;
+      state.lastY = point.y;
+      state.lastSentAt = now;
+      void fetch(designEndpointUrl(environmentHttpBaseUrl, "/api/sandbox-design/pick"), {
+        method: "POST",
+        credentials: "include",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          threadId: threadRef.threadId,
+          tabId: snapshot.tabId,
+          x: point.x,
+          y: point.y,
+          mode: "hover",
+        }),
+      })
+        .then(async (res) => {
+          if (!res.ok) return;
+          const data = (await res.json().catch(() => null)) as {
+            ok?: boolean;
+            element?: {
+              label: string;
+              rect?: {
+                readonly left: number;
+                readonly top: number;
+                readonly width: number;
+                readonly height: number;
+              } | null;
+            } | null;
+          } | null;
+          if (!data?.ok || !data.element?.rect) {
+            setDesignHoverBox(null);
+            return;
+          }
+          setDesignHoverBox({ ...data.element.rect, label: data.element.label });
+        })
+        .catch(() => undefined);
+    },
+  );
+
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- syncs active preview URL to external design workspace store
+  useEffect(() => {
+    setDesignActiveUrl(url || null);
+  }, [url]);
+
+  const mutateDesignPreview = (
+    selector: string | null | undefined,
+    body: {
+      readonly kind: "css" | "text" | "reorder-sibling";
+      readonly css?: Record<string, string>;
+      readonly text?: string;
+      readonly direction?: "up" | "down";
+    },
+  ) => {
+    if (!selector) return;
+    const applyMutationResponse = (
+      data: {
+        readonly ok?: boolean;
+        readonly selector?: string | null;
+        readonly rect?: {
+          readonly left: number;
+          readonly top: number;
+          readonly width: number;
+          readonly height: number;
+        } | null;
+        readonly computedStyles?: DesignElementComputedStyles | null;
+        readonly textContent?: string | null;
+      } | null,
+    ) => {
+      if (!data?.ok) return;
+      const cur = getDesignWorkspaceState().selectedElement;
+      if (data.rect) {
+        setDesignSelectedBox((prev) => ({
+          ...data.rect!,
+          label: cur?.displayName ?? cur?.label ?? prev?.label ?? null,
+        }));
+      }
+      if (cur) {
+        setDesignSelectedElement({
+          ...cur,
+          ...(data.selector !== undefined ? { selector: data.selector } : {}),
+          ...(data.computedStyles !== undefined ? { computedStyles: data.computedStyles } : {}),
+          ...(data.textContent !== undefined ? { textContent: data.textContent } : {}),
+        });
+      }
+      if (body.kind === "reorder-sibling") {
+        setTimeout(() => refreshDesignLayers(), 150);
+      }
+    };
+
+    if (isNativeDesktopDesign && previewBridge?.design && runtimeTabId) {
+      void previewBridge.design
+        .mutateElement(runtimeTabId, { selector, ...body })
+        .then((data) =>
+          applyMutationResponse({
+            ok: data.ok,
+            ...(data.selector !== undefined ? { selector: data.selector } : {}),
+            ...(data.computedStyles !== undefined
+              ? { computedStyles: normalizeComputedStyles(data.computedStyles) }
+              : {}),
+            ...(data.textContent !== undefined ? { textContent: data.textContent } : {}),
+          }),
+        )
+        .catch(() => undefined);
+      return;
+    }
+
+    if (!environmentHttpBaseUrl || !snapshot) return;
+    void fetch(designEndpointUrl(environmentHttpBaseUrl, "/api/sandbox-design/preview-edit"), {
+      method: "POST",
+      credentials: "include",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        threadId: threadRef.threadId,
+        tabId: snapshot.tabId,
+        selector,
+        ...body,
+      }),
+    })
+      .then(async (res) => {
+        if (!res.ok) return;
+        const data = (await res.json().catch(() => null)) as {
+          ok?: boolean;
+          selector?: string | null;
+          rect?: {
+            readonly left: number;
+            readonly top: number;
+            readonly width: number;
+            readonly height: number;
+          } | null;
+          computedStyles?: DesignElementComputedStyles | null;
+          textContent?: string | null;
+        } | null;
+        applyMutationResponse(data);
+      })
+      .catch(() => undefined);
+  };
+
+  const buildDesignTarget = (
+    el: NonNullable<ReturnType<typeof getDesignWorkspaceState>["selectedElement"]>,
+  ) => ({
+    componentName: el.componentName ?? null,
+    tagName: el.tagName || "div",
+    className: el.className ?? null,
+    textPreview: el.textContent ?? null,
+    selector: el.selector ?? null,
+  });
+
+  const recordDesignPersistOutcome = (
+    summary: string,
+    fallbackAt: SourceLocation | null,
+    snapshots: ReadonlyArray<DesignEditHistoryFile>,
+    resolvedAt?: SourceLocation,
+    updateSource = true,
+    refreshLayers = true,
+  ) => {
+    if (updateSource && resolvedAt) setSelectedDesignSource(resolvedAt);
+    if (snapshots.length > 0) {
+      pushDesignEditHistory({ summary, files: snapshots });
+    }
+    const at = resolvedAt ?? fallbackAt;
+    recordVisualEdit({
+      file: at?.file ?? "live-preview",
+      line: at?.line ?? 1,
+      summary,
+    });
+    refreshDesignDiff();
+    if (refreshLayers) {
+      setTimeout(() => refreshDesignLayers(), 250);
+    }
+  };
+
+  const handleNativeDesktopElementSelected = useEffectEvent(
+    (element: Omit<ServerPickedDesignElement, "rect">) => {
+      applyPickedElement({ ...element, rect: null });
+    },
+  );
+
+  const handleNativeDesktopDragCommit = useEffectEvent(
+    (payload: {
+      readonly selector: string;
+      readonly translateX: number;
+      readonly translateY: number;
+      readonly element: Omit<ServerPickedDesignElement, "rect">;
+    }) => {
+      applyPickedElement({ ...payload.element, rect: null });
+      const el = getDesignWorkspaceState().selectedElement;
+      if (!el || !activeWorkspaceRoot) return;
+      const summary = `move (${payload.translateX}px, ${payload.translateY}px)`;
+      const at = el.source ?? selectedDesignSource;
+      postDesignApply(
+        environmentHttpBaseUrl,
+        {
+          kind: "style",
+          workspaceRoot: activeWorkspaceRoot,
+          ...(at ? { at: { file: at.file, line: at.line, col: at.col } } : {}),
+          target: buildDesignTarget(el),
+          css: { transform: `translate(${payload.translateX}px, ${payload.translateY}px)` },
+        },
+        (snapshots, resolvedAt) =>
+          recordDesignPersistOutcome(summary, at, snapshots, resolvedAt, true, false),
+      );
+    },
+  );
+
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- syncs native Electron webview Design overlay lifecycle and IPC events
+  useEffect(() => {
+    const designApi = previewBridge?.design;
+    if (!isNativeDesktopDesign || !designApi || !runtimeTabId) return;
+    const active = designMode && designInteractionMode === "design";
+    void designApi.setMode(runtimeTabId, active).catch(() => undefined);
+    if (!active) return;
+    const unsubSelected = designApi.onElementSelected((eventTabId, element) => {
+      if (eventTabId !== runtimeTabId) return;
+      handleNativeDesktopElementSelected({
+        ...element,
+        computedStyles: normalizeComputedStyles(element.computedStyles),
+      });
+    });
+    const unsubDrag = designApi.onDragCommit((eventTabId, payload) => {
+      if (eventTabId !== runtimeTabId) return;
+      handleNativeDesktopDragCommit({
+        ...payload,
+        element: {
+          ...payload.element,
+          computedStyles: normalizeComputedStyles(payload.element.computedStyles),
+        },
+      });
+    });
+    return () => {
+      unsubSelected();
+      unsubDrag();
+      void designApi.setMode(runtimeTabId, false).catch(() => undefined);
+    };
+  }, [designInteractionMode, designMode, isNativeDesktopDesign, runtimeTabId]);
+
+  const applyDesignCss = (css: Record<string, string>, summary: string) => {
+    const el = getDesignWorkspaceState().selectedElement ?? selectedDesignElement;
+    if (!el) {
+      toastManager.add({ type: "info", title: gt`Click an element on the canvas first.` });
+      return;
+    }
+    mutateDesignPreview(el.selector, { kind: "css", css });
+    const at = el.source ?? selectedDesignSource;
+    if (!activeWorkspaceRoot) {
+      recordDesignPersistOutcome(summary, at, [], undefined, true, false);
+      return;
+    }
+    postDesignApply(
+      environmentHttpBaseUrl,
+      {
+        kind: "style",
+        workspaceRoot: activeWorkspaceRoot,
+        ...(at ? { at: { file: at.file, line: at.line, col: at.col } } : {}),
+        target: buildDesignTarget(el),
+        css,
+      },
+      (snapshots, resolvedAt) =>
+        recordDesignPersistOutcome(summary, at, snapshots, resolvedAt, true, false),
+    );
+  };
+
+  const applyDesignText = (nextText: string) => {
+    const el = getDesignWorkspaceState().selectedElement ?? selectedDesignElement;
+    if (!el) {
+      toastManager.add({ type: "info", title: gt`Click an element on the canvas first.` });
+      return;
+    }
+    const previousText = el.textContent ?? null;
+    mutateDesignPreview(el.selector, { kind: "text", text: nextText });
+    const summary = `edit text -> "${nextText.slice(0, 40)}"`;
+    const at = el.source ?? selectedDesignSource;
+    if (!activeWorkspaceRoot) {
+      recordDesignPersistOutcome(summary, at, []);
+      return;
+    }
+    postDesignApply(
+      environmentHttpBaseUrl,
+      {
+        kind: "text",
+        workspaceRoot: activeWorkspaceRoot,
+        ...(at ? { at: { file: at.file, line: at.line, col: at.col } } : {}),
+        target: buildDesignTarget(el),
+        value: nextText,
+        ...(previousText ? { was: previousText } : {}),
+      },
+      (snapshots, resolvedAt) =>
+        recordDesignPersistOutcome(summary, at, snapshots, resolvedAt, false),
+    );
+  };
+
+  const applyDesignReorder = (direction: "up" | "down") => {
+    const el = getDesignWorkspaceState().selectedElement ?? selectedDesignElement;
+    if (!el) {
+      toastManager.add({ type: "info", title: gt`Click an element on the canvas first.` });
+      return;
+    }
+    const at = el.source ?? selectedDesignSource;
+    setSelectedDesignSource(null);
+    mutateDesignPreview(el.selector, { kind: "reorder-sibling", direction });
+    const summary = `reorder sibling ${direction}`;
+    if (!activeWorkspaceRoot) {
+      recordDesignPersistOutcome(summary, at, [], undefined, false);
+      return;
+    }
+    postDesignApply(
+      environmentHttpBaseUrl,
+      {
+        kind: "reorder-sibling",
+        workspaceRoot: activeWorkspaceRoot,
+        ...(at ? { at: { file: at.file, line: at.line, col: at.col } } : {}),
+        target: buildDesignTarget(el),
+        direction,
+      },
+      (snapshots, resolvedAt) =>
+        recordDesignPersistOutcome(summary, at, snapshots, resolvedAt, false),
+    );
+  };
+
+  const handleServerDesignDragEnd = useEffectEvent(
+    (delta: { readonly dx: number; readonly dy: number }) => {
+      const el = getDesignWorkspaceState().selectedElement ?? selectedDesignElement;
+      if (!el) return;
+      const nextX = (el.computedStyles?.translateX ?? 0) + delta.dx;
+      const nextY = (el.computedStyles?.translateY ?? 0) + delta.dy;
+      applyDesignCss(
+        { transform: `translate(${nextX}px, ${nextY}px)` },
+        `move (${nextX}px, ${nextY}px)`,
+      );
+    },
+  );
+
   return (
     <div
       className="flex min-h-0 flex-1 flex-col bg-background"
@@ -1037,258 +1730,290 @@ export function PreviewView({
           keybindings={keybindings}
         />
       ) : null}
-      <PreviewChromeRow
-        url={url}
-        loading={loading || serverStreamPending}
-        canGoBack={canGoBack && !serverInputDisabled}
-        canGoForward={canGoForward && !serverInputDisabled}
-        refreshDisabled={refreshDisabled || serverInputDisabled}
-        inputDisabled={serverInputDisabled}
-        urlInputRef={urlInputRef}
-        onBack={handleBack}
-        onForward={handleForward}
-        onRefresh={handleRefresh}
-        onStopLoading={handleStopLoading}
-        onSubmit={(next) => void handleSubmitUrl(next)}
-        onOpenInBrowser={tabId ? handleOpenInBrowser : undefined}
-        onCapture={previewBridge && tabId && !isServerTab ? handleCapture : undefined}
-        captureDisabled={!desktopOverlay || isUnreachable}
-        recording={recordingRuntimeTabId !== null}
-        onPictureInPicture={
-          tabId && (isServerTab || previewBridge) ? handlePictureInPicture : undefined
-        }
-        pictureInPictureDisabled={
-          isUnreachable || (!isServerTab && !desktopOverlay?.hasWebContents)
-        }
-        onPickElement={previewBridge && tabId && !isServerTab ? handlePickElement : undefined}
-        pickActive={pickActive}
-        pickDisabled={!tabId || isUnreachable}
-        pickDisabledReason={
-          isUnreachable
-            ? gt`Page didn't load. Pick is unavailable until the page renders`
-            : undefined
-        }
-        leadingActions={
-          activeProfileId !== browserDefaults.profileId ? (
-            <SharedTooltipTrigger
-              render={<Badge variant="outline" className="max-w-28 shrink-0" />}
-              label={activeProfileName}
-            >
-              <span className="truncate">{activeProfileName}</span>
-            </SharedTooltipTrigger>
-          ) : null
-        }
-        trailingActions={
-          moreMenuActions ? (
-            <PreviewMoreMenu
-              enabled={
-                runtimeTabId !== null &&
-                (serverOwnsRendering || (desktopOverlay?.hasWebContents ?? false))
-              }
-              actions={moreMenuActions}
-              {...(moveTarget
-                ? { move: { label: moveLabel, onMove: () => void handleMoveTab() } }
-                : {})}
-              profileName={activeProfileName}
-              findShortcutLabel={shortcutLabelForCommand(keybindings, "preview.find", {
-                context: { previewFocus: true },
-              })}
-              zoomFactor={
-                serverOwnsRendering ? serverZoomFactor : (desktopOverlay?.zoomFactor ?? 1)
-              }
-              colorScheme={
-                serverOwnsRendering
-                  ? (snapshot?.colorScheme ?? "system")
-                  : (desktopOverlay?.colorScheme ?? "system")
-              }
-              deviceToolbarVisible={viewport._tag !== "fill"}
-              onToggleDeviceToolbar={handleToggleDeviceToolbar}
-              nativePictureInPicture={desktopOverlay?.pictureInPicture ?? false}
-            />
-          ) : null
-        }
-      />
+      {designMode ? (
+        <DesignCanvasToolbar
+          url={url}
+          activeViewport={designViewportPreset}
+          canUndo={undoStack.length > 0}
+          canRedo={redoStack.length > 0}
+          onNavigate={(next) => void handleSubmitUrl(next)}
+          onReload={handleRefresh}
+          onSelectViewport={(preset) => {
+            setDesignViewportPreset(preset);
+            if (!tabId || !runtimeTabId) return;
+            const target = { threadRef, tabId, runtimeTabId };
+            const nextViewport =
+              preset === "desktop"
+                ? FILL_PREVIEW_VIEWPORT
+                : preset === "tablet"
+                  ? { _tag: "freeform" as const, width: 768, height: 1024 }
+                  : { _tag: "freeform" as const, width: 390, height: 844 };
+            void commitBrowserViewportChange(target, nextViewport).catch(() => undefined);
+          }}
+          onUndo={() => {
+            const entry = popDesignUndo();
+            if (!entry || !activeWorkspaceRoot) return;
+            postDesignApply(
+              environmentHttpBaseUrl,
+              {
+                kind: "restore",
+                workspaceRoot: activeWorkspaceRoot,
+                files: entry.files.map((f) => ({ path: f.path, content: f.before })),
+              },
+              () => {
+                refreshDesignDiff();
+                setTimeout(() => refreshDesignLayers(), 250);
+                const sel = getDesignWorkspaceState().selectedElement?.selector;
+                if (sel) setTimeout(() => handleServerDesignSelectLayer(sel), 350);
+              },
+            );
+          }}
+          onRedo={() => {
+            const entry = popDesignRedo();
+            if (!entry || !activeWorkspaceRoot) return;
+            postDesignApply(
+              environmentHttpBaseUrl,
+              {
+                kind: "restore",
+                workspaceRoot: activeWorkspaceRoot,
+                files: entry.files.map((f) => ({ path: f.path, content: f.after })),
+              },
+              () => {
+                refreshDesignDiff();
+                setTimeout(() => refreshDesignLayers(), 250);
+                const sel = getDesignWorkspaceState().selectedElement?.selector;
+                if (sel) setTimeout(() => handleServerDesignSelectLayer(sel), 350);
+              },
+            );
+          }}
+        />
+      ) : (
+        <PreviewChromeRow
+          url={url}
+          loading={loading || serverStreamPending}
+          canGoBack={canGoBack && !serverInputDisabled}
+          canGoForward={canGoForward && !serverInputDisabled}
+          refreshDisabled={refreshDisabled || serverInputDisabled}
+          inputDisabled={serverInputDisabled}
+          urlInputRef={urlInputRef}
+          onBack={handleBack}
+          onForward={handleForward}
+          onRefresh={handleRefresh}
+          onStopLoading={handleStopLoading}
+          onSubmit={(next) => void handleSubmitUrl(next)}
+          onOpenInBrowser={tabId ? handleOpenInBrowser : undefined}
+          onCapture={previewBridge && tabId && !isServerTab ? handleCapture : undefined}
+          captureDisabled={!desktopOverlay || isUnreachable}
+          recording={recordingRuntimeTabId !== null}
+          onPictureInPicture={
+            tabId && (isServerTab || previewBridge) ? handlePictureInPicture : undefined
+          }
+          pictureInPictureDisabled={
+            isUnreachable || (!isServerTab && !desktopOverlay?.hasWebContents)
+          }
+          onPickElement={previewBridge && tabId && !isServerTab ? handlePickElement : undefined}
+          pickActive={pickActive}
+          pickDisabled={!tabId || isUnreachable}
+          pickDisabledReason={
+            isUnreachable
+              ? gt`Page didn't load. Pick is unavailable until the page renders`
+              : undefined
+          }
+          leadingActions={
+            activeProfileId !== browserDefaults.profileId ? (
+              <SharedTooltipTrigger
+                render={<Badge variant="outline" className="max-w-28 shrink-0" />}
+                label={activeProfileName}
+              >
+                <span className="truncate">{activeProfileName}</span>
+              </SharedTooltipTrigger>
+            ) : null
+          }
+          trailingActions={
+            moreMenuActions ? (
+              <PreviewMoreMenu
+                enabled={
+                  runtimeTabId !== null &&
+                  (serverOwnsRendering || (desktopOverlay?.hasWebContents ?? false))
+                }
+                actions={moreMenuActions}
+                {...(moveTarget
+                  ? { move: { label: moveLabel, onMove: () => void handleMoveTab() } }
+                  : {})}
+                profileName={activeProfileName}
+                findShortcutLabel={shortcutLabelForCommand(keybindings, "preview.find", {
+                  context: { previewFocus: true },
+                })}
+                zoomFactor={
+                  serverOwnsRendering ? serverZoomFactor : (desktopOverlay?.zoomFactor ?? 1)
+                }
+                colorScheme={
+                  serverOwnsRendering
+                    ? (snapshot?.colorScheme ?? "system")
+                    : (desktopOverlay?.colorScheme ?? "system")
+                }
+                deviceToolbarVisible={viewport._tag !== "fill"}
+                onToggleDeviceToolbar={handleToggleDeviceToolbar}
+                nativePictureInPicture={desktopOverlay?.pictureInPicture ?? false}
+              />
+            ) : null
+          }
+        />
+      )}
       <div className="flex min-h-0 flex-1 overflow-hidden">
-      <div ref={serverBodyRef} className="relative min-h-0 flex-1 overflow-hidden">
-        {runtimeTabId && snapshot && isServerTab ? (
-          <>
-            {viewport._tag !== "fill" && !showEmptyState && !isUnreachable ? (
-              <div className="absolute inset-x-0 top-0 z-10">
-                <BrowserDeviceToolbar
-                  setting={viewport}
-                  width={serverToolbarWidth}
-                  aspectRatio={serverAspectRatioLocked ? viewport.width / viewport.height : null}
-                  onAspectRatioChange={(ratio) => setServerAspectRatioLocked(ratio !== null)}
-                  onChange={(setting) =>
-                    commitBrowserViewportChange(
-                      { threadRef, tabId: snapshot.tabId, runtimeTabId },
-                      setting,
-                    )
+        <div ref={serverBodyRef} className="relative min-h-0 flex-1 overflow-hidden">
+          {runtimeTabId && snapshot && isServerTab ? (
+            <>
+              {viewport._tag !== "fill" && !showEmptyState && !isUnreachable ? (
+                <div className="absolute inset-x-0 top-0 z-10">
+                  <BrowserDeviceToolbar
+                    setting={viewport}
+                    width={serverToolbarWidth}
+                    aspectRatio={serverAspectRatioLocked ? viewport.width / viewport.height : null}
+                    onAspectRatioChange={(ratio) => setServerAspectRatioLocked(ratio !== null)}
+                    onChange={(setting) =>
+                      commitBrowserViewportChange(
+                        { threadRef, tabId: snapshot.tabId, runtimeTabId },
+                        setting,
+                      )
+                    }
+                  />
+                </div>
+              ) : null}
+              <div
+                ref={serverSurfaceBoxRef}
+                className={cn(
+                  "absolute inset-x-0 bottom-0",
+                  (showEmptyState || isUnreachable) && "invisible",
+                )}
+                style={{ top: viewport._tag !== "fill" ? BROWSER_DEVICE_TOOLBAR_HEIGHT : 0 }}
+              >
+                <ServerBrowserSurface
+                  key={runtimeTabId}
+                  ref={serverSurfaceRef}
+                  environmentId={threadRef.environmentId}
+                  threadId={threadRef.threadId}
+                  tabId={snapshot.tabId}
+                  pdfUrl={
+                    navStatus._tag === "Success"
+                      ? previewPdfAssetUrl(url, environmentHttpBaseUrl)
+                      : null
                   }
+                  visible={visible}
+                  onFirstFrame={() => setServerStreamSettledTabId(runtimeTabId)}
+                  onNoFrames={() => setServerStreamSettledTabId(runtimeTabId)}
+                  onControl={(control) =>
+                    setServerControlledTabId(control?.controller === "you" ? runtimeTabId : null)
+                  }
+                  onPopup={(popupTabId) => showPreviewPopup(threadRef, popupTabId, "panel")}
+                  {...(designMode && designInteractionMode === "design" && environmentHttpBaseUrl
+                    ? {
+                        onDesignClick: handleServerDesignClick,
+                        onDesignHover: handleServerDesignHover,
+                        onDesignDragEnd: handleServerDesignDragEnd,
+                        designHoverBox,
+                        designSelectedBox,
+                      }
+                    : {})}
+                  // Stays connected under the empty state so a URL picked there reaches the page.
+                  className="absolute inset-0 h-full w-full"
                 />
               </div>
-            ) : null}
-            <div
-              ref={serverSurfaceBoxRef}
-              className={cn(
-                "absolute inset-x-0 bottom-0",
-                (showEmptyState || isUnreachable) && "invisible",
-              )}
-              style={{ top: viewport._tag !== "fill" ? BROWSER_DEVICE_TOOLBAR_HEIGHT : 0 }}
-            >
-              <ServerBrowserSurface
+            </>
+          ) : runtimeTabId && snapshot && !showEmptyState ? (
+            previewBridge ? (
+              <BrowserSurfaceSlot
                 key={runtimeTabId}
-                ref={serverSurfaceRef}
-                environmentId={threadRef.environmentId}
-                threadId={threadRef.threadId}
-                tabId={snapshot.tabId}
-                pdfUrl={
-                  navStatus._tag === "Success"
-                    ? previewPdfAssetUrl(url, environmentHttpBaseUrl)
-                    : null
-                }
-                visible={visible}
-                onFirstFrame={() => setServerStreamSettledTabId(runtimeTabId)}
-                onNoFrames={() => setServerStreamSettledTabId(runtimeTabId)}
-                onControl={(control) =>
-                  setServerControlledTabId(control?.controller === "you" ? runtimeTabId : null)
-                }
-                onPopup={(popupTabId) => showPreviewPopup(threadRef, popupTabId, "panel")}
-                // Stays connected under the empty state so a URL picked there reaches the page.
+                tabId={runtimeTabId}
+                visible={visible && !isUnreachable}
                 className="absolute inset-0 h-full w-full"
+              >
+                {pageOverlays}
+              </BrowserSurfaceSlot>
+            ) : (
+              <div className="flex h-full items-center justify-center p-8 text-center">
+                <p className="max-w-sm text-sm text-muted-foreground">
+                  <T>This tab is open in the T3 Code desktop app.</T>
+                </p>
+              </div>
+            )
+          ) : null}
+          {showEmptyState ? (
+            <PreviewEmptyState
+              threadRef={threadRef}
+              environmentId={threadRef.environmentId}
+              configuredUrls={configuredUrls}
+              recentEntries={recentHistoryEntries}
+              onRemoveRecent={(url) => removeUrlForThread(threadRef, url)}
+              onOpenUrl={(next) => void handleOpenServerUrl(next)}
+            />
+          ) : null}
+          {snapshot && desktopOverlay ? (
+            <ZoomIndicator zoomFactor={desktopOverlay.zoomFactor} />
+          ) : null}
+          {desktopSlotShown ? null : pageOverlays}
+          {navStatus._tag === "LoadFailed" && navStatus.download ? (
+            <div className="absolute inset-0 z-10 bg-background">
+              <ServerTabFileNotShown
+                threadRef={threadRef}
+                tabId={snapshot?.tabId ?? ""}
+                url={navStatus.url}
+                download={navStatus.download}
               />
             </div>
-          </>
-        ) : runtimeTabId && snapshot && !showEmptyState ? (
-          previewBridge ? (
-            <BrowserSurfaceSlot
-              key={runtimeTabId}
-              tabId={runtimeTabId}
-              visible={visible && !isUnreachable}
-              className="absolute inset-0 h-full w-full"
-            >
-              {pageOverlays}
-            </BrowserSurfaceSlot>
-          ) : (
-            <div className="flex h-full items-center justify-center p-8 text-center">
-              <p className="max-w-sm text-sm text-muted-foreground">
-                <T>This tab is open in the T3 Code desktop app.</T>
-              </p>
+          ) : navStatus._tag === "LoadFailed" ? (
+            <div className="absolute inset-0 z-10 bg-background">
+              <PreviewUnreachable
+                url={navStatus.url}
+                code={navStatus.code}
+                description={navStatus.description}
+                onReload={handleRefresh}
+                {...(moveTarget === "server"
+                  ? { move: { label: moveLabel, onMove: () => void handleMoveTab() } }
+                  : {})}
+              />
             </div>
-          )
-        ) : null}
-        {showEmptyState ? (
-          <PreviewEmptyState
-            threadRef={threadRef}
-            environmentId={threadRef.environmentId}
-            configuredUrls={configuredUrls}
-            recentEntries={recentHistoryEntries}
-            onRemoveRecent={(url) => removeUrlForThread(threadRef, url)}
-            onOpenUrl={(next) => void handleOpenServerUrl(next)}
-          />
-        ) : null}
-        {snapshot && desktopOverlay ? (
-          <ZoomIndicator zoomFactor={desktopOverlay.zoomFactor} />
-        ) : null}
-        {desktopSlotShown ? null : pageOverlays}
-        {navStatus._tag === "LoadFailed" && navStatus.download ? (
-          <div className="absolute inset-0 z-10 bg-background">
-            <ServerTabFileNotShown
-              threadRef={threadRef}
-              tabId={snapshot?.tabId ?? ""}
-              url={navStatus.url}
-              download={navStatus.download}
-            />
-          </div>
-        ) : navStatus._tag === "LoadFailed" ? (
-          <div className="absolute inset-0 z-10 bg-background">
-            <PreviewUnreachable
-              url={navStatus.url}
-              code={navStatus.code}
-              description={navStatus.description}
-              onReload={handleRefresh}
-              {...(moveTarget === "server"
-                ? { move: { label: moveLabel, onMove: () => void handleMoveTab() } }
+          ) : null}
+          {designMode ? <DesignFloatingComposer /> : null}
+        </div>
+        {designMode ? (
+          <Suspense fallback={null}>
+            <DesignInspectorBar
+              selectedKey={selectedDesignElement?.selector ?? selectedDesignElement?.label ?? null}
+              selectedSource={effectiveDesignSource}
+              selectedLabel={selectedDesignElement?.label ?? null}
+              selectedDisplayName={selectedDesignElement?.displayName ?? null}
+              selectedComponentName={selectedDesignElement?.componentName ?? null}
+              selectedText={selectedDesignElement?.textContent ?? null}
+              selectedStyles={selectedDesignElement?.computedStyles ?? null}
+              {...(selectedDesignElement?.breadcrumb
+                ? { selectedBreadcrumb: selectedDesignElement.breadcrumb }
                 : {})}
+              pickActive={
+                pickActive ||
+                (designMode &&
+                  designInteractionMode === "design" &&
+                  (isServerTab || isNativeDesktopDesign))
+              }
+              gitDiffSummary={designGitDiff || null}
+              onRefreshDiff={refreshDesignDiff}
+              onPickElement={() => {
+                if (previewBridge && tabId && !isServerTab && !isNativeDesktopDesign) {
+                  handlePickElement();
+                } else {
+                  setDesignInteractionMode("design");
+                }
+              }}
+              onApplyCss={applyDesignCss}
+              onApplyText={applyDesignText}
+              onReorderSibling={applyDesignReorder}
+              onClose={() => {
+                setDesignWorkspaceMode("code");
+                useRightPanelStore.getState().setMaximized(threadRef, false);
+              }}
             />
-          </div>
+          </Suspense>
         ) : null}
-      </div>
-      {designMode ? (
-        <Suspense fallback={null}>
-          <DesignInspectorBar
-            selectedSource={selectedDesignSource}
-            pickActive={pickActive}
-            onPickElement={handlePickElement}
-            onApplyStyle={(prop, value) => {
-              if (!selectedDesignSource) return;
-              const record = () =>
-                recordVisualEdit({
-                  file: selectedDesignSource.file,
-                  line: selectedDesignSource.line,
-                  summary: `set ${prop} -> ${value}`,
-                });
-              if (!activeWorkspaceRoot) {
-                record();
-                return;
-              }
-              postDesignApply(
-                environmentHttpBaseUrl,
-                {
-                  kind: "style",
-                  workspaceRoot: activeWorkspaceRoot,
-                  at: {
-                    file: selectedDesignSource.file,
-                    line: selectedDesignSource.line,
-                    col: selectedDesignSource.col,
-                  },
-                  change: { prop, value },
-                },
-                record,
-              );
-            }}
-            onApplyText={(nextText) => {
-              if (!selectedDesignSource) return;
-              const record = () =>
-                recordVisualEdit({
-                  file: selectedDesignSource.file,
-                  line: selectedDesignSource.line,
-                  summary: `edit text -> "${nextText.slice(0, 40)}"`,
-                });
-              if (!activeWorkspaceRoot) {
-                record();
-                return;
-              }
-              postDesignApply(
-                environmentHttpBaseUrl,
-                {
-                  kind: "text",
-                  workspaceRoot: activeWorkspaceRoot,
-                  at: {
-                    file: selectedDesignSource.file,
-                    line: selectedDesignSource.line,
-                    col: selectedDesignSource.col,
-                  },
-                  value: nextText,
-                },
-                record,
-              );
-            }}
-            onReorderSibling={(direction) => {
-              if (!selectedDesignSource) return;
-              recordVisualEdit({
-                file: selectedDesignSource.file,
-                line: selectedDesignSource.line,
-                summary: `reorder sibling ${direction}`,
-              });
-            }}
-            onClose={() => {
-              setDesignWorkspaceMode("code");
-              useRightPanelStore.getState().setMaximized(threadRef, false);
-            }}
-          />
-        </Suspense>
-      ) : null}
       </div>
     </div>
   );

@@ -160,6 +160,23 @@ export function ServerBrowserSurface(props: {
   readonly onViewport?: (viewport: PreviewStreamViewport) => void;
   readonly onControl?: (control: PreviewStreamControl | null) => void;
   readonly onPopup?: (tabId: string) => void;
+  readonly onDesignClick?: (point: { readonly x: number; readonly y: number }) => void;
+  readonly onDesignHover?: (point: { readonly x: number; readonly y: number } | null) => void;
+  readonly onDesignDragEnd?: (delta: { readonly dx: number; readonly dy: number }) => void;
+  readonly designHoverBox?: {
+    readonly left: number;
+    readonly top: number;
+    readonly width: number;
+    readonly height: number;
+    readonly label?: string | null;
+  } | null;
+  readonly designSelectedBox?: {
+    readonly left: number;
+    readonly top: number;
+    readonly width: number;
+    readonly height: number;
+    readonly label?: string | null;
+  } | null;
   readonly className?: string;
   readonly pdfUrl?: string | null;
   readonly ref?: Ref<ServerBrowserHandle>;
@@ -176,6 +193,11 @@ export function ServerBrowserSurface(props: {
     onViewport,
     onControl,
     onPopup,
+    onDesignClick,
+    onDesignHover,
+    onDesignDragEnd,
+    designHoverBox,
+    designSelectedBox,
     className,
     pdfUrl = null,
     ref,
@@ -228,6 +250,22 @@ export function ServerBrowserSurface(props: {
   const touchRef = useRef<TouchGesture | null>(null);
   const probeRef = useRef<TouchProbe | null>(null);
   const lastProbeRef = useRef<{ x: number; y: number; editable: boolean; at: number } | null>(null);
+  const designDragRef = useRef<{
+    startClientX: number;
+    startClientY: number;
+    startPoint: { readonly x: number; readonly y: number } | null;
+    canDrag: boolean;
+    dragging: boolean;
+  } | null>(null);
+  const [designDragOffset, setDesignDragOffset] = useState<{
+    readonly x: number;
+    readonly y: number;
+  } | null>(null);
+  const [designPendingDrop, setDesignPendingDrop] = useState<{
+    readonly anchorBox: typeof designSelectedBox;
+    readonly x: number;
+    readonly y: number;
+  } | null>(null);
   const firstFrame = useEffectEvent(() => onFirstFrame?.());
   const noFrames = useEffectEvent(() => onNoFrames?.());
   const [framesStalled, setFramesStalled] = useState(false);
@@ -284,10 +322,63 @@ export function ServerBrowserSurface(props: {
     scheduleFlush();
   };
 
-  const pagePoint = (clientX: number, clientY: number, clamp: boolean): PagePoint | null => {
+  const [designCanvasBounds, setDesignCanvasBounds] = useState<{
+    readonly offsetX: number;
+    readonly offsetY: number;
+    readonly width: number;
+    readonly height: number;
+  } | null>(null);
+
+  const canvasImageBounds = () => {
+    const canvas = canvasRef.current;
+    if (!canvas || !hasFrameRef.current || !(canvas.width > 0 && canvas.height > 0)) return null;
+    const rect = canvas.getBoundingClientRect();
+    const fit = Math.min(rect.width / canvas.width, rect.height / canvas.height);
+    const width = canvas.width * fit;
+    const height = canvas.height * fit;
+    if (!(width > 0 && height > 0)) return null;
+    const offsetX = (rect.width - width) / 2;
+    const offsetY = (rect.height - height) / 2;
+    return { rect, offsetX, offsetY, width, height };
+  };
+
+  const normalizedPagePoint = (clientX: number, clientY: number) => {
+    const bounds = canvasImageBounds();
+    if (!bounds) return null;
+    setDesignCanvasBounds((prev) =>
+      prev &&
+      prev.offsetX === bounds.offsetX &&
+      prev.offsetY === bounds.offsetY &&
+      prev.width === bounds.width &&
+      prev.height === bounds.height
+        ? prev
+        : {
+            offsetX: bounds.offsetX,
+            offsetY: bounds.offsetY,
+            width: bounds.width,
+            height: bounds.height,
+          },
+    );
+    const nx = (clientX - bounds.rect.left - bounds.offsetX) / bounds.width;
+    const ny = (clientY - bounds.rect.top - bounds.offsetY) / bounds.height;
+    if (nx < 0 || ny < 0 || nx > 1 || ny > 1) return null;
+    return { x: nx, y: ny };
+  };
+
+  const pagePoint = (
+    clientX: number,
+    clientY: number,
+    clamp: boolean,
+    requireControl = true,
+  ): PagePoint | null => {
     const canvas = canvasRef.current;
     const viewport = viewportRef.current;
-    if (!canvas || !viewport || !hasFrameRef.current || controlRef.current?.controller !== "you")
+    if (
+      !canvas ||
+      !viewport ||
+      !hasFrameRef.current ||
+      (requireControl && controlRef.current?.controller !== "you")
+    )
       return null;
     const rect = canvas.getBoundingClientRect();
     const fit = Math.min(rect.width / canvas.width, rect.height / canvas.height);
@@ -543,6 +634,81 @@ export function ServerBrowserSurface(props: {
   );
 
   const handlePointer = (event: PointerEvent<HTMLCanvasElement>) => {
+    if (onDesignClick && event.pointerType !== "touch") {
+      if (event.type === "pointerdown" && event.button === 0) {
+        const point = normalizedPagePoint(event.clientX, event.clientY);
+        const inSelected = Boolean(
+          point &&
+          designSelectedBox &&
+          point.x >= designSelectedBox.left &&
+          point.x <= designSelectedBox.left + designSelectedBox.width &&
+          point.y >= designSelectedBox.top &&
+          point.y <= designSelectedBox.top + designSelectedBox.height,
+        );
+        designDragRef.current = {
+          startClientX: event.clientX,
+          startClientY: event.clientY,
+          startPoint: point,
+          canDrag: inSelected && Boolean(onDesignDragEnd),
+          dragging: false,
+        };
+        if (inSelected && onDesignDragEnd) {
+          event.currentTarget.setPointerCapture(event.pointerId);
+        }
+        return;
+      }
+      if (event.type === "pointermove") {
+        const drag = designDragRef.current;
+        if (drag?.canDrag) {
+          const dx = event.clientX - drag.startClientX;
+          const dy = event.clientY - drag.startClientY;
+          if (drag.dragging || Math.hypot(dx, dy) > 5) {
+            drag.dragging = true;
+            setDesignDragOffset({ x: dx, y: dy });
+            return;
+          }
+        }
+        onDesignHover?.(normalizedPagePoint(event.clientX, event.clientY));
+        return;
+      }
+      if (event.type === "pointerup" || event.type === "pointercancel") {
+        const drag = designDragRef.current;
+        designDragRef.current = null;
+        setDesignDragOffset(null);
+        if (event.currentTarget.hasPointerCapture?.(event.pointerId)) {
+          event.currentTarget.releasePointerCapture(event.pointerId);
+        }
+        if (drag) {
+          if (drag.dragging && event.type === "pointerup" && onDesignDragEnd) {
+            const bounds = designCanvasBounds ?? canvasImageBounds();
+            if (bounds) {
+              const clientDx = event.clientX - drag.startClientX;
+              const clientDy = event.clientY - drag.startClientY;
+              const pageW = viewportRef.current?.width ?? canvasRef.current?.width ?? 1280;
+              const pageH = viewportRef.current?.height ?? canvasRef.current?.height ?? 800;
+              const dxPx = Math.round((clientDx / bounds.width) * pageW);
+              const dyPx = Math.round((clientDy / bounds.height) * pageH);
+              if (dxPx !== 0 || dyPx !== 0) {
+                setDesignPendingDrop({
+                  anchorBox: designSelectedBox,
+                  x: clientDx,
+                  y: clientDy,
+                });
+                onDesignDragEnd({ dx: dxPx, dy: dyPx });
+              }
+            }
+          } else if (!drag.dragging && event.type === "pointerup" && drag.startPoint) {
+            setDesignPendingDrop(null);
+            onDesignClick(drag.startPoint);
+          }
+          return;
+        }
+      }
+    }
+    if (onDesignHover && event.pointerType !== "touch" && event.type === "pointermove") {
+      onDesignHover(normalizedPagePoint(event.clientX, event.clientY));
+      return;
+    }
     if (controlRef.current?.controller !== "you") return;
     // Thumb buttons drive this tab's history in handleMouseUp, never the page.
     if (historyDeltaOf(event.button) !== null) return;
@@ -614,6 +780,10 @@ export function ServerBrowserSurface(props: {
       else if (probe?.editable === false) inputRef.current?.blur();
       if (probe && !probe.answered) probe.tapped = true;
       else probeRef.current = null;
+      if (onDesignClick) {
+        onDesignClick({ x: point.x, y: point.y });
+        return;
+      }
       flushInput();
       const clickCount = countClick("left", clientX, clientY, event.timeStamp);
       const at = { x: point.x, y: point.y, modifiers: 0 };
@@ -824,14 +994,81 @@ export function ServerBrowserSurface(props: {
         ) : null}
         <canvas
           ref={canvasRef}
-          className="block size-full touch-none object-contain"
+          className={cn(
+            "block size-full touch-none object-contain",
+            designDragOffset ? "cursor-grabbing" : onDesignClick && "cursor-crosshair",
+          )}
           onPointerDown={handlePointer}
           onPointerMove={handlePointer}
           onPointerUp={handlePointer}
           onPointerCancel={handlePointer}
+          onPointerLeave={() => onDesignHover?.(null)}
           onMouseDown={(event) => event.preventDefault()}
           onContextMenu={(event) => event.preventDefault()}
         />
+        {(designHoverBox || designSelectedBox) &&
+          designCanvasBounds &&
+          (() => {
+            const bounds = designCanvasBounds;
+            const renderBox = (
+              box: {
+                readonly left: number;
+                readonly top: number;
+                readonly width: number;
+                readonly height: number;
+                readonly label?: string | null;
+              },
+              kind: "hover" | "selected",
+            ) => {
+              const left = bounds.offsetX + box.left * bounds.width;
+              const top = bounds.offsetY + box.top * bounds.height;
+              const width = Math.max(2, box.width * bounds.width);
+              const height = Math.max(2, box.height * bounds.height);
+              return (
+                <div
+                  key={kind}
+                  className={cn(
+                    "pointer-events-none absolute rounded-xs",
+                    kind === "selected"
+                      ? "z-20 border-2 border-primary bg-primary/10"
+                      : "z-10 border border-dashed border-info bg-info/10",
+                  )}
+                  style={{
+                    left,
+                    top,
+                    width,
+                    height,
+                    ...(kind === "selected" &&
+                    (designDragOffset ||
+                      (designPendingDrop && designPendingDrop.anchorBox === designSelectedBox))
+                      ? {
+                          transform: `translate(${(designDragOffset ?? designPendingDrop)!.x}px, ${(designDragOffset ?? designPendingDrop)!.y}px)`,
+                        }
+                      : {}),
+                  }}
+                >
+                  {box.label ? (
+                    <span
+                      className={cn(
+                        "absolute -top-5 left-0 max-w-52 truncate rounded-xs px-1.5 py-0.5 font-mono text-2xs leading-none shadow-xs",
+                        kind === "selected"
+                          ? "bg-primary text-primary-foreground"
+                          : "bg-info text-info-foreground",
+                      )}
+                    >
+                      {box.label}
+                    </span>
+                  ) : null}
+                </div>
+              );
+            };
+            return (
+              <>
+                {designHoverBox ? renderBox(designHoverBox, "hover") : null}
+                {designSelectedBox ? renderBox(designSelectedBox, "selected") : null}
+              </>
+            );
+          })()}
         {!pdfUrl && agentCursor && control?.controller !== "you" ? (
           <AgentCursorMark
             {...agentCursor}

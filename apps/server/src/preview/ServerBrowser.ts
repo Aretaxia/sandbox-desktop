@@ -377,6 +377,393 @@ export interface ServerBrowserViewer {
 
 export type ProfileReporter = (input: PreviewReportProfilesInput) => Effect.Effect<void>;
 
+function escapeJsString(value: string): string {
+  return value
+    .replace(/\\/g, "\\\\")
+    .replace(/"/g, '\\"')
+    .replace(/\r/g, "\\r")
+    .replace(/\n/g, "\\n")
+    .replace(/\t/g, "\\t")
+    .replace(/\u2028/g, "\\u2028")
+    .replace(/\u2029/g, "\\u2029")
+    .replace(/[\x00-\x1f]/g, (c) => `\\u${c.charCodeAt(0).toString(16).padStart(4, "0")}`);
+}
+
+function encodeJsStringRecord(record: Readonly<Record<string, string>> | undefined): string {
+  if (!record) return "{}";
+  const entries = Object.entries(record).map(
+    ([k, v]) => `"${escapeJsString(k)}":"${escapeJsString(v)}"`,
+  );
+  return `{${entries.join(",")}}`;
+}
+
+const DESIGN_PAGE_HELPERS = `
+  const parseSrc = (raw) => {
+    if (!raw || typeof raw !== "string") return null;
+    const trimmed = raw.trim();
+    const last = trimmed.lastIndexOf(":");
+    if (last <= 0) return null;
+    const prev = trimmed.lastIndexOf(":", last - 1);
+    if (prev <= 0) return null;
+    const file = trimmed.slice(0, prev);
+    const line = Number.parseInt(trimmed.slice(prev + 1, last), 10);
+    const col = Number.parseInt(trimmed.slice(last + 1), 10);
+    if (!file || !Number.isFinite(line) || line < 1 || !Number.isFinite(col) || col < 1) return null;
+    return { file, line, col };
+  };
+
+  const readReactInfo = (el) => {
+    try {
+      const keys = Object.keys(el);
+      const fiberKey = keys.find((k) => k.startsWith("__reactFiber$") || k.startsWith("__reactInternalInstance$"));
+      if (!fiberKey) return { source: null, component: null };
+      let fiber = el[fiberKey];
+      let source = null;
+      let component = null;
+      for (let i = 0; i < 6 && fiber; i += 1) {
+        if (!source && fiber._debugSource && fiber._debugSource.fileName && fiber._debugSource.lineNumber >= 1) {
+          source = {
+            file: String(fiber._debugSource.fileName),
+            line: Number(fiber._debugSource.lineNumber),
+            col: Number(fiber._debugSource.columnNumber || 1),
+          };
+        }
+        if (!component && typeof fiber.type === "function") {
+          const name = fiber.type.displayName || fiber.type.name;
+          if (name && typeof name === "string" && name.length > 0 && !name.startsWith("_")) {
+            component = name;
+          }
+        }
+        if (source && component) break;
+        fiber = fiber._debugOwner || fiber.return;
+      }
+      return { source, component };
+    } catch {
+      return { source: null, component: null };
+    }
+  };
+
+  const hasDirectText = (el) => {
+    for (const node of el.childNodes) {
+      if (node.nodeType === 3 && node.textContent && node.textContent.trim().length > 0) {
+        return true;
+      }
+    }
+    return false;
+  };
+
+  const INTERACTIVE_OR_MEDIA = new Set([
+    "a", "button", "input", "textarea", "select", "label",
+    "img", "svg", "video", "canvas", "picture", "audio",
+  ]);
+
+  const isDecorative = (el) => {
+    const tag = el.tagName ? el.tagName.toLowerCase() : "";
+    if (tag === "html" || tag === "body") return true;
+    const style = window.getComputedStyle(el);
+    if (style.pointerEvents === "none" || style.visibility === "hidden") return true;
+    if (Number.parseFloat(style.opacity || "1") === 0) return true;
+    if (!INTERACTIVE_OR_MEDIA.has(tag) && !hasDirectText(el) && el.children.length === 0) {
+      return true;
+    }
+    return false;
+  };
+
+  const humanizeSlug = (raw) => {
+    if (!raw || typeof raw !== "string") return "";
+    const first = raw.trim().split(/\\s+/)[0] || "";
+    const part = first.includes("__") ? first.split("__").pop() || first : first;
+    return part
+      .replace(/[-_]+/g, " ")
+      .replace(/([a-z])([A-Z])/g, "$1 $2")
+      .trim()
+      .replace(/\\b\\w/g, (c) => c.toUpperCase())
+      .slice(0, 32);
+  };
+
+  const classifyElement = (el, componentName, parentComponent) => {
+    const tag = el.tagName.toLowerCase();
+    const rawClass = typeof el.className === "string" ? el.className.trim() : "";
+    const aria = (el.getAttribute("aria-label") || "").trim();
+    if (tag === "nav") return { kind: "nav", displayName: aria || "Navbar" };
+    if (tag === "footer") return { kind: "footer", displayName: "Footer" };
+    if (tag === "header") return { kind: "section", displayName: "Header" };
+    if (tag === "section" || tag === "main" || tag === "article" || tag === "aside") {
+      if (aria) return { kind: "section", displayName: aria.slice(0, 32) };
+      if (/hero/i.test(rawClass)) return { kind: "section", displayName: "Hero Section" };
+      if (el.id) return { kind: "section", displayName: humanizeSlug(el.id) || "Section" };
+      const fallbackTag = tag === "article" ? "Article" : tag === "aside" ? "Sidebar" : "Section";
+      return { kind: "section", displayName: fallbackTag };
+    }
+    if (tag === "h1" || tag === "h2" || tag === "h3" || tag === "h4" || tag === "h5" || tag === "h6") {
+      return { kind: "heading", displayName: "Heading" };
+    }
+    if (tag === "p" || tag === "blockquote" || tag === "figcaption" || tag === "li") {
+      return { kind: "text", displayName: "Text" };
+    }
+    if (tag === "button") return { kind: "button", displayName: "Button" };
+    if (tag === "a") return { kind: "link", displayName: "Link" };
+    if (tag === "img" || tag === "picture") return { kind: "image", displayName: "Image" };
+    if (tag === "svg") return { kind: "icon", displayName: "Icon" };
+    if (tag === "input" || tag === "textarea" || tag === "select" || tag === "form") {
+      return { kind: "input", displayName: "Input" };
+    }
+    if ((tag === "span" || tag === "label") && hasDirectText(el)) {
+      return { kind: "text", displayName: "Text" };
+    }
+    if (componentName && componentName !== parentComponent) {
+      return { kind: "component", displayName: componentName };
+    }
+    if (el.id === "root") return { kind: "container", displayName: "App Root" };
+    if (el.id) return { kind: "container", displayName: humanizeSlug(el.id) || "Container" };
+    if (rawClass) {
+      const slug = humanizeSlug(rawClass);
+      if (slug && !/^(flex|grid|block|inline|relative|absolute|fixed|w|h|p|m|gap|text|bg|border|rounded|max|min|items|justify)\\b/i.test(slug)) {
+        return { kind: "container", displayName: slug };
+      }
+    }
+    return { kind: "container", displayName: "Container" };
+  };
+
+  const elementTextPreview = (el, kind, maxLen) => {
+    const tag = el.tagName.toLowerCase();
+    if (kind === "image" || tag === "img") {
+      const alt = (el.getAttribute("alt") || "").trim();
+      if (alt) return alt.slice(0, maxLen);
+      const img = tag === "img" ? el : el.querySelector("img");
+      const src = img ? img.getAttribute("src") || "" : "";
+      const file = src.split("/").pop()?.split("?")[0] || "";
+      return file ? file.slice(0, maxLen) : null;
+    }
+    if (kind === "input" || tag === "input" || tag === "textarea") {
+      const val = el.getAttribute("placeholder") || el.value || "";
+      return val ? val.trim().slice(0, maxLen) : null;
+    }
+    if (kind === "heading" || kind === "text" || kind === "button" || kind === "link") {
+      const raw = (el.innerText || el.textContent || "").replace(/\\s+/g, " ").trim();
+      return raw ? raw.slice(0, maxLen) : null;
+    }
+    return null;
+  };
+
+  const escapeId = (id) => (typeof CSS !== "undefined" && CSS.escape ? CSS.escape(id) : id);
+
+  const buildSelector = (el) => {
+    const parts = [];
+    let cur = el;
+    while (cur && cur.nodeType === 1 && cur.tagName !== "HTML" && parts.length < 12) {
+      const t = cur.tagName.toLowerCase();
+      if (cur.id) {
+        parts.unshift(t + "#" + escapeId(cur.id));
+        break;
+      }
+      let seg = t;
+      const parent = cur.parentElement;
+      if (parent) {
+        const sameTag = Array.from(parent.children).filter((c) => c.tagName === cur.tagName);
+        if (sameTag.length > 1) {
+          seg += ":nth-of-type(" + (sameTag.indexOf(cur) + 1) + ")";
+        }
+      }
+      parts.unshift(seg);
+      if (cur.tagName === "BODY") break;
+      cur = parent;
+    }
+    return parts.join(" > ");
+  };
+
+  const toHexColor = (raw) => {
+    if (!raw || typeof raw !== "string") return "";
+    if (raw === "transparent") return "transparent";
+    const m = raw.match(/rgba?\\(\\s*(\\d+),\\s*(\\d+),\\s*(\\d+)(?:,\\s*([\\d.]+))?\\s*\\)/i);
+    if (!m) return "";
+    if (m[4] !== undefined && Number.parseFloat(m[4]) === 0) return "transparent";
+    const hex = (n) => Number.parseInt(n, 10).toString(16).padStart(2, "0");
+    return "#" + hex(m[1]) + hex(m[2]) + hex(m[3]);
+  };
+
+  const readComputedStyles = (el) => {
+    const cs = window.getComputedStyle(el);
+    let translateX = 0;
+    let translateY = 0;
+    const inlineTransform = el.style && el.style.transform ? el.style.transform : "";
+    const tm = inlineTransform.match(/translate\\(\\s*([-\\d.]+)px(?:,\\s*([-\\d.]+)px)?\\s*\\)/i);
+    if (tm) {
+      translateX = Math.round(Number.parseFloat(tm[1] || "0")) || 0;
+      translateY = Math.round(Number.parseFloat(tm[2] || "0")) || 0;
+    }
+    return {
+      fontSize: cs.fontSize || "16px",
+      fontWeight: cs.fontWeight || "400",
+      color: toHexColor(cs.color) || "#ffffff",
+      backgroundColor: toHexColor(cs.backgroundColor) || "transparent",
+      padding: cs.paddingTop || "0px",
+      margin: cs.marginTop || "0px",
+      gap: cs.gap === "normal" || !cs.gap ? "0px" : cs.gap,
+      borderRadius: cs.borderTopLeftRadius || "0px",
+      opacity: cs.opacity || "1",
+      width: (el.style && el.style.width) || "auto",
+      height: (el.style && el.style.height) || "auto",
+      translateX,
+      translateY,
+    };
+  };
+
+  const buildPickedPayload = (target) => {
+    const vw = window.innerWidth || document.documentElement.clientWidth || 1;
+    const vh = window.innerHeight || document.documentElement.clientHeight || 1;
+    const r = target.getBoundingClientRect();
+    const normRect = {
+      left: r.left / vw,
+      top: r.top / vh,
+      width: r.width / vw,
+      height: r.height / vh,
+    };
+    const tagName = target.tagName.toLowerCase();
+    const rawClass = typeof target.className === "string" ? target.className.trim() : "";
+    const firstClass = rawClass ? rawClass.split(/\\s+/).filter(Boolean)[0] || "" : "";
+    const reactInfo = readReactInfo(target);
+    const attrSource = parseSrc(
+      target.getAttribute("data-sandbox-src") || target.getAttribute("data-feega-src"),
+    );
+    const source = attrSource || reactInfo.source;
+    const { kind, displayName } = classifyElement(target, reactInfo.component, null);
+    const breadcrumb = [];
+    let cur = target;
+    while (cur && cur.nodeType === 1 && cur.tagName !== "HTML" && breadcrumb.length < 3) {
+      const t = cur.tagName.toLowerCase();
+      const cls = typeof cur.className === "string" ? cur.className.trim().split(/\\s+/).filter(Boolean)[0] : "";
+      breadcrumb.unshift(cls ? t + "." + cls : t);
+      if (cur.id) break;
+      cur = cur.parentElement;
+    }
+    const label = target.id
+      ? tagName + "#" + target.id
+      : firstClass
+        ? tagName + "." + firstClass
+        : tagName;
+    const rawText = (target.innerText || target.textContent || "").replace(/\\s+/g, " ").trim();
+    const leafEditable =
+      kind === "heading" ||
+      kind === "text" ||
+      kind === "button" ||
+      kind === "link" ||
+      (hasDirectText(target) && rawText.length <= 500);
+    const textContent = leafEditable && rawText ? rawText.slice(0, 500) : null;
+    const textPreview = elementTextPreview(target, kind, 160) || (rawText ? rawText.slice(0, 120) : null);
+
+    return {
+      label,
+      displayName,
+      componentName: reactInfo.component,
+      tagName,
+      className: rawClass || null,
+      selector: buildSelector(target) || tagName,
+      source,
+      breadcrumb,
+      textPreview,
+      textContent,
+      computedStyles: readComputedStyles(target),
+      rect: normRect,
+      viewportWidth: vw,
+      viewportHeight: vh,
+    };
+  };
+`;
+
+export interface ServerBrowserDesignSource {
+  readonly file: string;
+  readonly line: number;
+  readonly col: number;
+}
+
+export type ServerBrowserDesignLayerKind =
+  | "section"
+  | "nav"
+  | "footer"
+  | "heading"
+  | "text"
+  | "button"
+  | "link"
+  | "image"
+  | "icon"
+  | "input"
+  | "component"
+  | "container";
+
+export interface ServerBrowserDesignComputedStyles {
+  readonly fontSize?: string;
+  readonly fontWeight?: string;
+  readonly color?: string;
+  readonly backgroundColor?: string;
+  readonly padding?: string;
+  readonly margin?: string;
+  readonly gap?: string;
+  readonly borderRadius?: string;
+  readonly opacity?: string;
+  readonly width?: string;
+  readonly height?: string;
+  readonly translateX?: number;
+  readonly translateY?: number;
+}
+
+export interface ServerBrowserDesignLayerNode {
+  readonly id: string;
+  readonly tag: string;
+  readonly label: string;
+  readonly kind?: ServerBrowserDesignLayerKind | undefined;
+  readonly displayName?: string | undefined;
+  readonly textPreview?: string | null | undefined;
+  readonly componentName?: string | null | undefined;
+  readonly isWrapper?: boolean | undefined;
+  readonly className?: string;
+  readonly selector?: string;
+  readonly source?: ServerBrowserDesignSource | null;
+  readonly children?: ReadonlyArray<ServerBrowserDesignLayerNode>;
+}
+
+export interface ServerBrowserDesignPageEntry {
+  readonly path: string;
+  readonly label: string;
+}
+
+export interface ServerBrowserDesignLayersResult {
+  readonly layers: ReadonlyArray<ServerBrowserDesignLayerNode>;
+  readonly pages: ReadonlyArray<ServerBrowserDesignPageEntry>;
+}
+
+export interface ServerBrowserDesignRect {
+  readonly left: number;
+  readonly top: number;
+  readonly width: number;
+  readonly height: number;
+}
+
+export interface ServerBrowserDesignPickedElement {
+  readonly label: string;
+  readonly displayName?: string | null | undefined;
+  readonly componentName?: string | null | undefined;
+  readonly tagName: string;
+  readonly className: string | null;
+  readonly selector: string | null;
+  readonly source: ServerBrowserDesignSource | null;
+  readonly breadcrumb: ReadonlyArray<string>;
+  readonly textPreview: string | null;
+  readonly textContent?: string | null | undefined;
+  readonly computedStyles?: ServerBrowserDesignComputedStyles | null | undefined;
+  readonly rect?: ServerBrowserDesignRect | null;
+  readonly viewportWidth?: number | undefined;
+  readonly viewportHeight?: number | undefined;
+}
+
+export interface ServerBrowserDesignMutateResult {
+  readonly ok: boolean;
+  readonly selector?: string | null | undefined;
+  readonly rect?: ServerBrowserDesignRect | null | undefined;
+  readonly computedStyles?: ServerBrowserDesignComputedStyles | null | undefined;
+  readonly textContent?: string | null | undefined;
+}
+
 export class ServerBrowser extends Context.Service<
   ServerBrowser,
   {
@@ -412,6 +799,35 @@ export class ServerBrowser extends Context.Service<
     readonly clearProfile: (profileId: string) => Effect.Effect<void, PreviewClearProfileError>;
 
     readonly profileReporter: Effect.Effect<ProfileReporter, never, Scope.Scope>;
+
+    readonly inspectDesignLayers: (input: {
+      readonly threadId: string;
+      readonly tabId: string;
+    }) => Effect.Effect<ServerBrowserDesignLayersResult | null>;
+
+    readonly pickDesignElement: (input: {
+      readonly threadId: string;
+      readonly tabId: string;
+      readonly x: number;
+      readonly y: number;
+      readonly mode?: "pick" | "hover" | undefined;
+    }) => Effect.Effect<ServerBrowserDesignPickedElement | null>;
+
+    readonly selectDesignElement: (input: {
+      readonly threadId: string;
+      readonly tabId: string;
+      readonly selector: string;
+    }) => Effect.Effect<ServerBrowserDesignPickedElement | null>;
+
+    readonly mutateDesignElement: (input: {
+      readonly threadId: string;
+      readonly tabId: string;
+      readonly selector: string;
+      readonly kind: "css" | "text" | "reorder-sibling";
+      readonly css?: Readonly<Record<string, string>> | undefined;
+      readonly text?: string | undefined;
+      readonly direction?: "up" | "down" | undefined;
+    }) => Effect.Effect<ServerBrowserDesignMutateResult>;
   }
 >()("t3/preview/ServerBrowser") {}
 
@@ -4014,12 +4430,297 @@ const make = Effect.gen(function* () {
       catch: (cause) => new PreviewClearProfileError({ profileId, cause }),
     });
 
+  const inspectDesignLayers = (input: {
+    readonly threadId: string;
+    readonly tabId: string;
+  }): Effect.Effect<ServerBrowserDesignLayersResult | null> =>
+    Effect.tryPromise({
+      try: async () => {
+        const tab = tabs.get(tabKey(input.threadId, input.tabId));
+        if (!tab || tab.page.isClosed()) return null;
+        return await tab.page.evaluate<ServerBrowserDesignLayersResult>(`(() => {
+          const SKIP_TAGS = new Set(["SCRIPT", "STYLE", "NOSCRIPT", "LINK", "META", "TEMPLATE", "BR"]);
+          const MAX_DEPTH = 8;
+          const MAX_NODES = 220;
+          let nodeCount = 0;
+          ${DESIGN_PAGE_HELPERS}
+
+          const walk = (el, depth, parentComponent) => {
+            if (!el || el.nodeType !== 1 || nodeCount >= MAX_NODES || depth > MAX_DEPTH) return null;
+            if (el.id === "__sandbox_design_highlight__" || el.id === "__sandbox_design_hover__" || SKIP_TAGS.has(el.tagName)) return null;
+            const id = "layer-" + (++nodeCount);
+            const tag = el.tagName.toLowerCase();
+            const rawClass = typeof el.className === "string" ? el.className.trim() : "";
+            const classTokens = rawClass ? rawClass.split(/\\s+/).filter(Boolean).slice(0, 2) : [];
+            const className = classTokens.length > 0 ? classTokens.join(" ").slice(0, 48) : undefined;
+            const reactInfo = readReactInfo(el);
+            const attrSource = parseSrc(
+              el.getAttribute("data-sandbox-src") || el.getAttribute("data-feega-src"),
+            );
+            const source = attrSource || reactInfo.source;
+            const component = reactInfo.component;
+            const { kind, displayName } = classifyElement(el, component, parentComponent);
+            const textPreview = elementTextPreview(el, kind, 60);
+            const isWrapper =
+              (tag === "div" || tag === "span") &&
+              !el.id &&
+              !hasDirectText(el) &&
+              (!component || component === parentComponent) &&
+              el.children.length === 1;
+            const label =
+              component && component !== parentComponent
+                ? "<" + component + ">"
+                : el.id
+                  ? tag + "#" + el.id
+                  : classTokens.length > 0
+                    ? tag + "." + classTokens[0]
+                    : tag;
+            const children = [];
+            if (tag !== "svg" && depth < MAX_DEPTH) {
+              for (const child of el.children) {
+                if (nodeCount >= MAX_NODES) break;
+                const mapped = walk(child, depth + 1, component || parentComponent);
+                if (mapped) children.push(mapped);
+              }
+            }
+            return {
+              id,
+              tag,
+              label,
+              kind,
+              displayName,
+              ...(textPreview ? { textPreview } : {}),
+              ...(component ? { componentName: component } : {}),
+              ...(isWrapper ? { isWrapper: true } : {}),
+              ...(className ? { className } : {}),
+              selector: buildSelector(el),
+              ...(source ? { source } : {}),
+              ...(children.length > 0 ? { children } : {}),
+            };
+          };
+
+          const layers = [];
+          if (document.body) {
+            for (const child of document.body.children) {
+              if (nodeCount >= MAX_NODES) break;
+              const node = walk(child, 0, null);
+              if (node) layers.push(node);
+            }
+          }
+
+          const pagesMap = new Map();
+          const curPath = window.location.pathname || "/";
+          pagesMap.set(curPath, { path: curPath, label: document.title || (curPath === "/" ? "Home" : curPath) });
+          for (const anchor of document.querySelectorAll("a[href]")) {
+            if (pagesMap.size >= 15) break;
+            try {
+              const href = anchor.getAttribute("href");
+              if (!href || href.startsWith("#") || href.startsWith("mailto:") || href.startsWith("tel:")) continue;
+              const u = new URL(href, window.location.href);
+              if (u.origin !== window.location.origin) continue;
+              if (!pagesMap.has(u.pathname)) {
+                const text = (anchor.textContent || "").trim().slice(0, 32);
+                pagesMap.set(u.pathname, { path: u.pathname, label: text || u.pathname });
+              }
+            } catch {}
+          }
+
+          return { layers, pages: Array.from(pagesMap.values()) };
+        })()`);
+      },
+      catch: () => null,
+    }).pipe(Effect.orElseSucceed(() => null));
+
+  const pickDesignElement = (input: {
+    readonly threadId: string;
+    readonly tabId: string;
+    readonly x: number;
+    readonly y: number;
+    readonly mode?: "pick" | "hover" | undefined;
+  }): Effect.Effect<ServerBrowserDesignPickedElement | null> =>
+    Effect.tryPromise({
+      try: async () => {
+        const tab = tabs.get(tabKey(input.threadId, input.tabId));
+        if (!tab || tab.page.isClosed()) return null;
+        const mode = input.mode === "hover" ? "hover" : "pick";
+        return await tab.page.evaluate<ServerBrowserDesignPickedElement | null>(
+          `((x, y, mode) => {
+            const HIGHLIGHT_ID = "__sandbox_design_highlight__";
+            const HOVER_ID = "__sandbox_design_hover__";
+            const existingHighlight = document.getElementById(HIGHLIGHT_ID);
+            const existingHover = document.getElementById(HOVER_ID);
+            if (existingHighlight) existingHighlight.remove();
+            if (existingHover) existingHover.remove();
+            if (x < 0 || y < 0) {
+              return null;
+            }
+            const vw = window.innerWidth || document.documentElement.clientWidth || 1;
+            const vh = window.innerHeight || document.documentElement.clientHeight || 1;
+            const px = x <= 1 && y <= 1 ? x * vw : x;
+            const py = x <= 1 && y <= 1 ? y * vh : y;
+            ${DESIGN_PAGE_HELPERS}
+
+            const collectCandidates = (root, out) => {
+              const list = root.elementsFromPoint ? root.elementsFromPoint(px, py) : [];
+              for (const el of list) {
+                if (!el || el.id === HIGHLIGHT_ID || el.id === HOVER_ID) continue;
+                if (el.shadowRoot) {
+                  collectCandidates(el.shadowRoot, out);
+                }
+                out.push(el);
+              }
+            };
+
+            const candidates = [];
+            collectCandidates(document, candidates);
+            const target =
+              candidates.find((el) => !isDecorative(el)) ||
+              candidates[0] ||
+              document.elementFromPoint(px, py);
+            if (!target || target.id === HIGHLIGHT_ID || target.id === HOVER_ID) {
+              return null;
+            }
+
+            if (mode === "hover") {
+              const r = target.getBoundingClientRect();
+              const tagName = target.tagName.toLowerCase();
+              const { displayName } = classifyElement(target, null, null);
+              return {
+                label: displayName || tagName,
+                displayName,
+                tagName,
+                className: null,
+                selector: null,
+                source: null,
+                breadcrumb: [],
+                textPreview: null,
+                rect: {
+                  left: r.left / vw,
+                  top: r.top / vh,
+                  width: r.width / vw,
+                  height: r.height / vh,
+                },
+              };
+            }
+            return buildPickedPayload(target);
+          })(${Number.isFinite(input.x) ? input.x : -1}, ${Number.isFinite(input.y) ? input.y : -1}, ${mode === "hover" ? '"hover"' : '"pick"'})`,
+        );
+      },
+      catch: () => null,
+    }).pipe(Effect.orElseSucceed(() => null));
+
+  const selectDesignElement = (input: {
+    readonly threadId: string;
+    readonly tabId: string;
+    readonly selector: string;
+  }): Effect.Effect<ServerBrowserDesignPickedElement | null> =>
+    Effect.tryPromise({
+      try: async () => {
+        const tab = tabs.get(tabKey(input.threadId, input.tabId));
+        if (!tab || tab.page.isClosed() || !input.selector) return null;
+        return await tab.page.evaluate<ServerBrowserDesignPickedElement | null>(
+          `((selector) => {
+            ${DESIGN_PAGE_HELPERS}
+            const target = document.querySelector(selector);
+            if (!target || !(target instanceof Element)) return null;
+            target.scrollIntoView({ block: "nearest", inline: "nearest" });
+            return buildPickedPayload(target);
+          })("${escapeJsString(input.selector)}")`,
+        );
+      },
+      catch: () => null,
+    }).pipe(Effect.orElseSucceed(() => null));
+
+  const mutateDesignElement = (input: {
+    readonly threadId: string;
+    readonly tabId: string;
+    readonly selector: string;
+    readonly kind: "css" | "text" | "reorder-sibling";
+    readonly css?: Readonly<Record<string, string>> | undefined;
+    readonly text?: string | undefined;
+    readonly direction?: "up" | "down" | undefined;
+  }): Effect.Effect<ServerBrowserDesignMutateResult> =>
+    Effect.tryPromise({
+      try: async () => {
+        const tab = tabs.get(tabKey(input.threadId, input.tabId));
+        if (!tab || tab.page.isClosed() || !input.selector) return { ok: false };
+        const cssLiteral = encodeJsStringRecord(input.css);
+        const textLiteral = input.text !== undefined ? `"${escapeJsString(input.text)}"` : "null";
+        const dirLiteral = input.direction === "up" ? '"up"' : '"down"';
+        const kindLiteral =
+          input.kind === "css" ? '"css"' : input.kind === "text" ? '"text"' : '"reorder-sibling"';
+        return await tab.page.evaluate<ServerBrowserDesignMutateResult>(
+          `((selector, kind, css, text, direction) => {
+            ${DESIGN_PAGE_HELPERS}
+            const el = document.querySelector(selector);
+            if (!el || !(el instanceof HTMLElement || el instanceof SVGElement)) {
+              return { ok: false };
+            }
+            if (kind === "css" && css && typeof css === "object") {
+              for (const [prop, val] of Object.entries(css)) {
+                if (val === "") {
+                  el.style.removeProperty(prop);
+                } else {
+                  if (prop === "transform" && window.getComputedStyle(el).display === "inline") {
+                    el.style.setProperty("display", "inline-block", "important");
+                  }
+                  el.style.setProperty(prop, String(val), "important");
+                }
+              }
+            } else if (kind === "text" && typeof text === "string") {
+              const nonBrChildren = Array.from(el.children).filter((c) => c.tagName !== "BR");
+              if (nonBrChildren.length === 0) {
+                el.textContent = text;
+              } else {
+                let updated = false;
+                for (const node of el.childNodes) {
+                  if (node.nodeType === 3 && node.textContent && node.textContent.trim().length > 0) {
+                    node.textContent = text;
+                    updated = true;
+                    break;
+                  }
+                }
+                if (!updated) {
+                  el.insertBefore(document.createTextNode(text), el.firstChild);
+                }
+              }
+            } else if (kind === "reorder-sibling" && el.parentElement) {
+              const parent = el.parentElement;
+              const isVisual = (n) => n && n.tagName !== "SCRIPT" && n.tagName !== "STYLE";
+              if (direction === "up") {
+                let prev = el.previousElementSibling;
+                while (prev && !isVisual(prev)) prev = prev.previousElementSibling;
+                if (prev) parent.insertBefore(el, prev);
+              } else {
+                let next = el.nextElementSibling;
+                while (next && !isVisual(next)) next = next.nextElementSibling;
+                if (next) parent.insertBefore(next, el);
+              }
+            }
+            const picked = buildPickedPayload(el);
+            return {
+              ok: true,
+              selector: picked.selector,
+              rect: picked.rect ?? null,
+              computedStyles: picked.computedStyles ?? null,
+              textContent: picked.textContent ?? null,
+            };
+          })("${escapeJsString(input.selector)}", ${kindLiteral}, ${cssLiteral}, ${textLiteral}, ${dirLiteral})`,
+        );
+      },
+      catch: () => ({ ok: false }),
+    }).pipe(Effect.orElseSucceed(() => ({ ok: false })));
+
   return ServerBrowser.of({
     attachViewer,
     clearProfile,
     profileReporter,
     openDownload,
     answerFileChooser,
+    inspectDesignLayers,
+    pickDesignElement,
+    selectDesignElement,
+    mutateDesignElement,
   });
 });
 

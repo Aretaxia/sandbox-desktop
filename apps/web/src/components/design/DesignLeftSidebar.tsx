@@ -1,0 +1,518 @@
+import {
+  BoxIcon,
+  ChevronDownIcon,
+  ChevronRightIcon,
+  ComponentIcon,
+  FileTextIcon,
+  GlobeIcon,
+  HeadingIcon,
+  ImageIcon,
+  LayersIcon,
+  LayoutGridIcon,
+  LayoutTemplateIcon,
+  Link2Icon,
+  MousePointerClickIcon,
+  PanelBottomIcon,
+  PanelTopIcon,
+  PlusIcon,
+  RectangleHorizontalIcon,
+  RefreshCwIcon,
+  ShapesIcon,
+  SquareIcon,
+  TextCursorInputIcon,
+  TypeIcon,
+} from "lucide-react";
+import { msg, T, useGT, useMessages } from "gt-react";
+import { useState } from "react";
+import {
+  type DesignLayerKind,
+  type DesignLayerNode,
+  requestDesignInsert,
+  requestDesignLayersRefresh,
+  requestDesignNavigate,
+  requestDesignSelectLayer,
+  setDesignSelectedElement,
+  useDesignWorkspaceState,
+} from "@sandbox/design/react/designWorkspaceStore";
+import { isElectron } from "~/env";
+import { cn } from "~/lib/utils";
+import { SidebarChromeHeader } from "../sidebar/SidebarChrome";
+import { SidebarContent } from "../ui/sidebar";
+
+type DesignLeftTab = "layers" | "pages" | "insert";
+
+interface InsertElementPreset {
+  readonly id: string;
+  readonly group: "Layout" | "Typography" | "Interactive";
+  readonly label: string;
+  readonly description: string;
+  readonly promptHint: string;
+}
+
+const INSERT_GROUP_LABELS = {
+  Layout: msg("Layout"),
+  Typography: msg("Typography"),
+  Interactive: msg("Interactive"),
+} as const;
+
+const INSERT_PRESETS: ReadonlyArray<InsertElementPreset> = [
+  {
+    id: "section",
+    group: "Layout",
+    label: msg("Section"),
+    description: msg("Full-width content block"),
+    // oxlint-disable-next-line t3code/no-untranslated-copy -- agent prompt stays English
+    promptHint: "Insert a responsive section container with balanced vertical padding",
+  },
+  {
+    id: "stack",
+    group: "Layout",
+    label: msg("Flex Stack"),
+    description: msg("Vertical or horizontal group"),
+    // oxlint-disable-next-line t3code/no-untranslated-copy -- agent prompt stays English
+    promptHint: "Insert a flex stack container with consistent gap spacing",
+  },
+  {
+    id: "grid",
+    group: "Layout",
+    label: msg("Grid"),
+    description: msg("Responsive multi-column grid"),
+    // oxlint-disable-next-line t3code/no-untranslated-copy -- agent prompt stays English
+    promptHint: "Insert a 3-column responsive grid layout",
+  },
+  {
+    id: "heading",
+    group: "Typography",
+    label: msg("Heading"),
+    description: msg("Section title (h2)"),
+    // oxlint-disable-next-line t3code/no-untranslated-copy -- agent prompt stays English
+    promptHint: "Insert a clean section heading",
+  },
+  {
+    id: "paragraph",
+    group: "Typography",
+    label: msg("Paragraph"),
+    description: msg("Body copy block"),
+    // oxlint-disable-next-line t3code/no-untranslated-copy -- agent prompt stays English
+    promptHint: "Insert a muted body copy paragraph",
+  },
+  {
+    id: "badge",
+    group: "Typography",
+    label: msg("Badge"),
+    description: msg("Compact status pill"),
+    // oxlint-disable-next-line t3code/no-untranslated-copy -- agent prompt stays English
+    promptHint: "Insert a compact status badge pill",
+  },
+  {
+    id: "button",
+    group: "Interactive",
+    label: msg("Button"),
+    description: msg("Primary action button"),
+    // oxlint-disable-next-line t3code/no-untranslated-copy -- agent prompt stays English
+    promptHint: "Insert a primary action button",
+  },
+  {
+    id: "card",
+    group: "Interactive",
+    label: msg("Card"),
+    description: msg("Bordered surface card"),
+    // oxlint-disable-next-line t3code/no-untranslated-copy -- agent prompt stays English
+    promptHint: "Insert a bordered card component with header and body",
+  },
+  {
+    id: "input",
+    group: "Interactive",
+    label: msg("Input"),
+    description: msg("Labeled text field"),
+    // oxlint-disable-next-line t3code/no-untranslated-copy -- agent prompt stays English
+    promptHint: "Insert a labeled text input field",
+  },
+];
+
+const DEFAULT_ROUTES = [
+  { path: "/", label: msg("Home") },
+  { path: "/dashboard", label: msg("Dashboard") },
+  { path: "/settings", label: msg("Settings") },
+] as const;
+
+function LayerKindGlyph(props: { readonly kind: DesignLayerKind | undefined }) {
+  const cls = "size-3.5 shrink-0 opacity-75";
+  switch (props.kind) {
+    case "nav":
+      return <PanelTopIcon className={cls} />;
+    case "footer":
+      return <PanelBottomIcon className={cls} />;
+    case "section":
+      return <LayoutTemplateIcon className={cls} />;
+    case "heading":
+      return <HeadingIcon className={cls} />;
+    case "text":
+      return <TypeIcon className={cls} />;
+    case "button":
+      return <RectangleHorizontalIcon className={cls} />;
+    case "link":
+      return <Link2Icon className={cls} />;
+    case "image":
+      return <ImageIcon className={cls} />;
+    case "icon":
+      return <ShapesIcon className={cls} />;
+    case "input":
+      return <TextCursorInputIcon className={cls} />;
+    case "component":
+      return <ComponentIcon className={cls} />;
+    default:
+      return <BoxIcon className={cls} />;
+  }
+}
+
+function flattenCleanLayers(nodes: ReadonlyArray<DesignLayerNode>): ReadonlyArray<DesignLayerNode> {
+  const out: DesignLayerNode[] = [];
+  for (const node of nodes) {
+    const flattenedChildren = node.children ? flattenCleanLayers(node.children) : [];
+    if (node.isWrapper && flattenedChildren.length > 0) {
+      out.push(...flattenedChildren);
+    } else {
+      out.push(node.children ? { ...node, children: flattenedChildren } : node);
+    }
+  }
+  return out;
+}
+
+function LayerTreeRow(props: {
+  readonly node: DesignLayerNode;
+  readonly depth: number;
+  readonly rawDom: boolean;
+  readonly selectedSelector: string | null;
+  readonly selectedLabel: string | null;
+}) {
+  const [expanded, setExpanded] = useState(true);
+  const hasChildren = (props.node.children?.length ?? 0) > 0;
+  const isSelected = props.node.selector
+    ? props.selectedSelector === props.node.selector
+    : props.selectedLabel === props.node.label;
+  const titleText = props.rawDom ? props.node.label : (props.node.displayName ?? props.node.label);
+
+  return (
+    <div>
+      <button
+        type="button"
+        onClick={() => {
+          setDesignSelectedElement({
+            source: props.node.source ?? null,
+            label: props.node.label,
+            displayName: props.node.displayName ?? null,
+            componentName: props.node.componentName ?? null,
+            textContent: props.node.textPreview ?? null,
+            tagName: props.node.tag,
+            className: props.node.className ?? null,
+            selector: props.node.selector ?? null,
+          });
+          if (props.node.selector) {
+            requestDesignSelectLayer(props.node.selector);
+          }
+        }}
+        style={{ paddingLeft: `${8 + props.depth * 12}px` }}
+        className={cn(
+          "flex h-7 w-full items-center gap-1.5 rounded-md pr-2 text-left text-xs transition-colors",
+          isSelected
+            ? "bg-accent text-accent-foreground font-medium"
+            : "text-muted-foreground hover:bg-muted/60 hover:text-foreground",
+        )}
+      >
+        {hasChildren ? (
+          <span
+            role="presentation"
+            onClick={(event) => {
+              event.stopPropagation();
+              setExpanded((prev) => !prev);
+            }}
+            className="flex size-4 shrink-0 items-center justify-center rounded hover:bg-background/60"
+          >
+            {expanded ? (
+              <ChevronDownIcon className="size-3" />
+            ) : (
+              <ChevronRightIcon className="size-3" />
+            )}
+          </span>
+        ) : (
+          <span className="size-4 shrink-0" />
+        )}
+        <LayerKindGlyph kind={props.node.kind} />
+        <span className={cn("shrink-0 truncate text-2xs", props.rawDom && "font-mono")}>
+          {titleText}
+        </span>
+        {!props.rawDom && props.node.textPreview ? (
+          <span className="min-w-0 truncate text-3xs text-muted-foreground/80">
+            {props.node.textPreview}
+          </span>
+        ) : null}
+      </button>
+      {hasChildren && expanded
+        ? props.node.children?.map((child) => (
+            <LayerTreeRow
+              key={child.id}
+              node={child}
+              depth={props.depth + 1}
+              rawDom={props.rawDom}
+              selectedSelector={props.selectedSelector}
+              selectedLabel={props.selectedLabel}
+            />
+          ))
+        : null}
+    </div>
+  );
+}
+
+export function DesignLeftSidebar() {
+  const gt = useGT();
+  const m = useMessages();
+  const [activeTab, setActiveTab] = useState<DesignLeftTab>("layers");
+  const [rawDom, setRawDom] = useState(false);
+  const workspace = useDesignWorkspaceState();
+  const [customRoute, setCustomRoute] = useState("");
+  const visibleLayers = rawDom ? workspace.layers : flattenCleanLayers(workspace.layers);
+
+  const pages: ReadonlyArray<{
+    readonly path: string;
+    readonly label: string;
+    readonly url?: string;
+  }> =
+    workspace.pages.length > 0
+      ? workspace.pages
+      : DEFAULT_ROUTES.map((route) => ({ path: route.path, label: m(route.label) }));
+
+  const activePathname = (() => {
+    if (!workspace.activeUrl) return "/";
+    try {
+      return new URL(workspace.activeUrl).pathname || "/";
+    } catch {
+      return workspace.activeUrl;
+    }
+  })();
+
+  const handleNavigateRoute = (path: string) => {
+    if (!path.trim()) return;
+    if (path.startsWith("http://") || path.startsWith("https://")) {
+      requestDesignNavigate(path);
+      return;
+    }
+    const normalized = path.startsWith("/") ? path : `/${path}`;
+    if (workspace.activeUrl) {
+      try {
+        const origin = new URL(workspace.activeUrl).origin;
+        requestDesignNavigate(`${origin}${normalized}`);
+        return;
+      } catch {
+        // fall through
+      }
+    }
+    requestDesignNavigate(normalized);
+  };
+
+  return (
+    <div className="flex h-full min-h-0 flex-col" data-sandbox-design-left-sidebar>
+      <SidebarChromeHeader isElectron={isElectron} />
+      <div className="px-2.5 pb-2">
+        <div
+          role="tablist"
+          aria-label={gt`Design panels`}
+          className="grid grid-cols-3 rounded-lg border border-border/70 bg-muted/40 p-0.5 text-2xs font-medium"
+        >
+          {(
+            [
+              { id: "layers", label: gt`Layers`, icon: LayersIcon },
+              { id: "pages", label: gt`Pages`, icon: FileTextIcon },
+              { id: "insert", label: gt`Insert`, icon: PlusIcon },
+            ] as const
+          ).map((tab) => {
+            const Icon = tab.icon;
+            const selected = activeTab === tab.id;
+            return (
+              <button
+                key={tab.id}
+                type="button"
+                role="tab"
+                aria-selected={selected}
+                onClick={() => setActiveTab(tab.id)}
+                className={cn(
+                  "flex h-6 items-center justify-center gap-1 rounded-md transition-colors",
+                  selected
+                    ? "bg-background text-foreground shadow-xs"
+                    : "text-muted-foreground hover:text-foreground",
+                )}
+              >
+                <Icon className="size-3" />
+                <span>{tab.label}</span>
+              </button>
+            );
+          })}
+        </div>
+      </div>
+
+      <SidebarContent>
+        <div className="px-2.5 pb-3">
+          {activeTab === "layers" ? (
+            <div className="flex flex-col gap-1">
+              <div className="flex items-center justify-between gap-1 px-1 py-1 text-3xs font-semibold tracking-wider text-muted-foreground uppercase">
+                <span>{rawDom ? <T>DOM Tree</T> : <T>Page Layers</T>}</span>
+                <div className="flex items-center gap-1">
+                  {workspace.selectedElement?.displayName || workspace.selectedElement?.label ? (
+                    <span className="max-w-24 truncate font-mono text-primary normal-case">
+                      {workspace.selectedElement.displayName ?? workspace.selectedElement.label}
+                    </span>
+                  ) : null}
+                  <button
+                    type="button"
+                    onClick={() => setRawDom((prev) => !prev)}
+                    className={cn(
+                      "rounded border border-border/70 px-1.5 py-0.5 text-3xs font-medium normal-case transition-colors",
+                      rawDom
+                        ? "bg-accent text-accent-foreground"
+                        : "bg-muted/40 text-muted-foreground hover:text-foreground",
+                    )}
+                  >
+                    {rawDom ? <T>Raw</T> : <T>Clean</T>}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => requestDesignLayersRefresh()}
+                    aria-label={gt`Refresh layers`}
+                    className="flex size-5 items-center justify-center rounded text-muted-foreground hover:bg-muted hover:text-foreground"
+                  >
+                    <RefreshCwIcon className="size-3" />
+                  </button>
+                </div>
+              </div>
+              {visibleLayers.length > 0 ? (
+                <div className="flex flex-col gap-0.5">
+                  {visibleLayers.map((node) => (
+                    <LayerTreeRow
+                      key={node.id}
+                      node={node}
+                      depth={0}
+                      rawDom={rawDom}
+                      selectedSelector={workspace.selectedElement?.selector ?? null}
+                      selectedLabel={workspace.selectedElement?.label ?? null}
+                    />
+                  ))}
+                </div>
+              ) : (
+                <div className="flex flex-col items-center justify-center gap-2 rounded-lg border border-dashed border-border/70 bg-muted/20 px-3 py-6 text-center">
+                  <MousePointerClickIcon className="size-4 text-muted-foreground" />
+                  <p className="text-xs text-muted-foreground">
+                    <T>
+                      Click any element on the canvas to inspect its component tree and properties.
+                    </T>
+                  </p>
+                </div>
+              )}
+            </div>
+          ) : null}
+
+          {activeTab === "pages" ? (
+            <div className="flex flex-col gap-2">
+              <form
+                className="flex gap-1"
+                onSubmit={(event) => {
+                  event.preventDefault();
+                  if (!customRoute.trim()) return;
+                  handleNavigateRoute(customRoute.trim());
+                  setCustomRoute("");
+                }}
+              >
+                <input
+                  type="text"
+                  value={customRoute}
+                  onChange={(event) => setCustomRoute(event.target.value)}
+                  placeholder={gt`/route or URL…`}
+                  aria-label={gt`Navigate to route`}
+                  className="h-7 min-w-0 flex-1 rounded-md border border-border bg-background px-2 font-mono text-2xs text-foreground outline-none focus:border-primary"
+                />
+                <button
+                  type="submit"
+                  className="h-7 rounded-md border border-border bg-muted/50 px-2 text-2xs font-medium text-foreground hover:bg-muted"
+                >
+                  <T>Go</T>
+                </button>
+              </form>
+              <div className="flex flex-col gap-0.5">
+                {pages.map((page) => {
+                  const isActive = activePathname === page.path;
+                  return (
+                    <button
+                      key={page.url ?? page.path}
+                      type="button"
+                      onClick={() => handleNavigateRoute(page.url ?? page.path)}
+                      className={cn(
+                        "flex h-7 w-full items-center gap-2 rounded-md px-2 text-left text-xs transition-colors",
+                        isActive
+                          ? "bg-accent text-accent-foreground font-medium"
+                          : "text-muted-foreground hover:bg-muted/60 hover:text-foreground",
+                      )}
+                    >
+                      <GlobeIcon className="size-3.5 shrink-0 opacity-70" />
+                      <span className="truncate">{page.label}</span>
+                      <span className="ml-auto truncate font-mono text-3xs opacity-60">
+                        {page.path}
+                      </span>
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+          ) : null}
+
+          {activeTab === "insert" ? (
+            <div className="flex flex-col gap-3">
+              {(["Layout", "Typography", "Interactive"] as const).map((group) => (
+                <div key={group} className="flex flex-col gap-1">
+                  <div className="px-1 text-3xs font-semibold tracking-wider text-muted-foreground uppercase">
+                    {m(INSERT_GROUP_LABELS[group])}
+                  </div>
+                  <div className="grid grid-cols-1 gap-1">
+                    {INSERT_PRESETS.filter((item) => item.group === group).map((item) => {
+                      const Icon =
+                        group === "Layout"
+                          ? LayoutGridIcon
+                          : group === "Typography"
+                            ? TypeIcon
+                            : SquareIcon;
+                      return (
+                        <button
+                          key={item.id}
+                          type="button"
+                          draggable
+                          onDragStart={(event) => {
+                            event.dataTransfer.setData(
+                              "application/x-sandbox-insert",
+                              JSON.stringify({ kind: item.id, promptHint: item.promptHint }),
+                            );
+                          }}
+                          onClick={() => requestDesignInsert(item.id, item.promptHint)}
+                          className="flex items-center gap-2 rounded-md border border-border/60 bg-background/70 px-2 py-1.5 text-left transition-colors hover:border-primary/50 hover:bg-muted/50"
+                        >
+                          <span className="flex size-6 shrink-0 items-center justify-center rounded bg-muted/70 text-muted-foreground">
+                            <Icon className="size-3.5" />
+                          </span>
+                          <span className="min-w-0 flex-1">
+                            <span className="block truncate text-xs font-medium text-foreground">
+                              {m(item.label)}
+                            </span>
+                            <span className="block truncate text-3xs text-muted-foreground">
+                              {m(item.description)}
+                            </span>
+                          </span>
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
+              ))}
+            </div>
+          ) : null}
+        </div>
+      </SidebarContent>
+    </div>
+  );
+}

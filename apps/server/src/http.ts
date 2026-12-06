@@ -72,6 +72,7 @@ import {
 import { requestUrl } from "./requestUrl.ts";
 import {
   applySandboxDesignEdit,
+  readSandboxDesignDiff,
   SandboxDesignApplyRequestSchema,
 } from "./sandboxDesignApply.ts";
 
@@ -373,7 +374,7 @@ function resolveDevRedirectUrl(devUrl: URL, requestUrl: URL): string {
   return redirectUrl.toString();
 }
 
-const authenticateRawRouteWithScope =
+export const authenticateRawRouteWithScope =
   /* Request instrumentation already owns the span; keep this helper in that context. */
   Effect.fnUntraced(function* (
     scope: typeof AuthOrchestrationReadScope | typeof AuthOrchestrationOperateScope,
@@ -494,9 +495,7 @@ export const layerOtlpTracesProxyRoute = HttpRouter.add(
   ),
 );
 
-const decodeSandboxDesignApplyRequest = Schema.decodeUnknownEffect(
-  SandboxDesignApplyRequestSchema,
-);
+const decodeSandboxDesignApplyRequest = Schema.decodeUnknownEffect(SandboxDesignApplyRequestSchema);
 
 export const layerSandboxDesignApplyRoute = HttpRouter.add(
   "POST",
@@ -526,10 +525,44 @@ export const layerSandboxDesignApplyRoute = HttpRouter.add(
       }
       const message = error instanceof Error ? error.message : String(error);
       return Effect.succeed(
-        HttpServerResponse.jsonUnsafe(
-          { ok: false, reason: message },
-          { status: 400 },
-        ),
+        HttpServerResponse.jsonUnsafe({ ok: false, reason: message }, { status: 400 }),
+      );
+    }),
+  ),
+);
+
+const decodeSandboxDesignDiffRequest = Schema.decodeUnknownEffect(
+  Schema.Struct({
+    workspaceRoot: Schema.String,
+  }),
+);
+
+export const layerSandboxDesignDiffRoute = HttpRouter.add(
+  "POST",
+  "/api/sandbox-design/diff",
+  Effect.gen(function* () {
+    yield* authenticateRawRouteWithScope(AuthOrchestrationReadScope);
+    const request = yield* HttpServerRequest.HttpServerRequest;
+    const payload = yield* decodeSandboxDesignDiffRequest(yield* request.json);
+    const result = yield* readSandboxDesignDiff(payload.workspaceRoot);
+    return HttpServerResponse.jsonUnsafe(result, { status: 200 });
+  }).pipe(
+    Effect.catch((error) => {
+      if (
+        error &&
+        typeof error === "object" &&
+        "_tag" in error &&
+        (error._tag === "EnvironmentAuthInvalidError" ||
+          error._tag === "EnvironmentInternalError" ||
+          error._tag === "EnvironmentScopeRequiredError")
+      ) {
+        return HttpServerRespondable.toResponse(
+          error as Parameters<typeof HttpServerRespondable.toResponse>[0],
+        );
+      }
+      const message = error instanceof Error ? error.message : String(error);
+      return Effect.succeed(
+        HttpServerResponse.jsonUnsafe({ ok: false, diff: "", reason: message }, { status: 400 }),
       );
     }),
   ),

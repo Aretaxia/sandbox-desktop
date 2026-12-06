@@ -12,6 +12,11 @@ import type {
   DesktopPreviewAnnotationVoiceConfig,
   DesktopPreviewAnnotationVoiceState,
   DesktopPreviewColorScheme,
+  DesktopPreviewDesignComputedStyles,
+  DesktopPreviewDesignElementPayload,
+  DesktopPreviewDesignLayerNode,
+  DesktopPreviewDesignMutation,
+  DesktopPreviewDesignPageEntry,
   DesktopPreviewFavicon,
   DesktopPreviewFindResultEvent,
   DesktopPreviewOpenLinkEvent,
@@ -46,6 +51,7 @@ import * as Context from "effect/Context";
 import * as SecureRandom from "effect/crypto/SecureRandom";
 import * as DateTime from "effect/DateTime";
 import * as Deferred from "effect/Deferred";
+import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
 import * as FileSystem from "effect/FileSystem";
@@ -70,6 +76,8 @@ import * as DesktopRendererHistory from "../telemetry/DesktopRendererHistory.ts"
 import {
   MENU_ACTION_CHANNEL,
   PREVIEW_ANNOTATION_VOICE_EVENT_CHANNEL,
+  PREVIEW_DESIGN_DRAG_COMMIT_CHANNEL,
+  PREVIEW_DESIGN_ELEMENT_SELECTED_CHANNEL,
   PREVIEW_PICTURE_IN_PICTURE_FRAME_CHANNEL,
 } from "../ipc/channels.ts";
 import * as DesktopBrowserHost from "./DesktopBrowserHost.ts";
@@ -82,6 +90,11 @@ import {
   ANNOTATION_VOICE_STATE_CHANNEL,
   ANNOTATION_THEME_CHANNEL,
   CANCEL_PICK_CHANNEL,
+  DESIGN_DRAG_COMMIT_CHANNEL,
+  DESIGN_MODE_CHANNEL,
+  DESIGN_RPC_CHANNEL,
+  DESIGN_RPC_RESULT_CHANNEL,
+  DESIGN_SELECTED_CHANNEL,
   ELEMENT_PICKED_CHANNEL,
   HUMAN_INPUT_CHANNEL,
   PAGE_UNHANDLED_SHORTCUT_CHANNEL,
@@ -1207,6 +1220,107 @@ const makeNativeOperations = Effect.fn("PreviewManager.makeOperations")(function
     if (session) yield* session.cancel;
   });
 
+  const designModeTabs = new Set<string>();
+  let designRpcSeq = 0;
+
+  const invokeDesignGuestRpc = Effect.fn("PreviewManager.invokeDesignGuestRpc")(function* <T>(
+    tabId: string,
+    payload: {
+      readonly op: "get-layers" | "select" | "mutate";
+      readonly selector?: string;
+      readonly mutation?: DesktopPreviewDesignMutation;
+    },
+    fallback: T,
+  ) {
+    const tab = (yield* SynchronizedRef.get(tabsRef)).get(tabId);
+    if (tab?.webContentsId == null) return fallback;
+    const wc = webContents.fromId(tab.webContentsId);
+    if (!wc || wc.isDestroyed()) return fallback;
+    const requestId = `design-rpc-${++designRpcSeq}`;
+    return yield* Effect.callback<T>((resume) => {
+      const onReply = (
+        _event: unknown,
+        reply: { readonly requestId?: string; readonly ok?: boolean; readonly value?: T },
+      ) => {
+        if (!reply || reply.requestId !== requestId) return;
+        wc.ipc.off(DESIGN_RPC_RESULT_CHANNEL, onReply);
+        resume(Effect.succeed(reply.ok && reply.value !== undefined ? reply.value : fallback));
+      };
+      const onDestroyed = () => {
+        wc.ipc.off(DESIGN_RPC_RESULT_CHANNEL, onReply);
+        resume(Effect.succeed(fallback));
+      };
+      wc.ipc.on(DESIGN_RPC_RESULT_CHANNEL, onReply);
+      wc.once("destroyed", onDestroyed);
+      try {
+        wc.send(DESIGN_RPC_CHANNEL, { requestId, ...payload });
+      } catch {
+        wc.ipc.off(DESIGN_RPC_RESULT_CHANNEL, onReply);
+        wc.off("destroyed", onDestroyed);
+        resume(Effect.succeed(fallback));
+      }
+      return Effect.sync(() => {
+        if (!wc.isDestroyed()) {
+          wc.ipc.off(DESIGN_RPC_RESULT_CHANNEL, onReply);
+          wc.off("destroyed", onDestroyed);
+        }
+      });
+    }).pipe(
+      Effect.timeoutOrElse({
+        duration: Duration.seconds(4),
+        orElse: () => Effect.succeed(fallback),
+      }),
+    );
+  });
+
+  const designSetMode = Effect.fn("PreviewManager.designSetMode")(function* (
+    tabId: string,
+    active: boolean,
+  ) {
+    if (active) {
+      designModeTabs.add(tabId);
+    } else {
+      designModeTabs.delete(tabId);
+    }
+    const tab = (yield* SynchronizedRef.get(tabsRef)).get(tabId);
+    if (tab?.webContentsId == null) return;
+    const wc = webContents.fromId(tab.webContentsId);
+    if (!wc || wc.isDestroyed()) return;
+    yield* attempt({ operation: "designSetMode", tabId, webContentsId: wc.id }, () => {
+      wc.send(DESIGN_MODE_CHANNEL, active);
+    }).pipe(Effect.ignore);
+  });
+
+  const designGetLayers = Effect.fn("PreviewManager.designGetLayers")(function* (tabId: string) {
+    return yield* invokeDesignGuestRpc<{
+      readonly layers: ReadonlyArray<DesktopPreviewDesignLayerNode>;
+      readonly pages: ReadonlyArray<DesktopPreviewDesignPageEntry>;
+    }>(tabId, { op: "get-layers" }, { layers: [], pages: [] });
+  });
+
+  const designSelectElement = Effect.fn("PreviewManager.designSelectElement")(function* (
+    tabId: string,
+    selector: string,
+  ) {
+    return yield* invokeDesignGuestRpc<DesktopPreviewDesignElementPayload | null>(
+      tabId,
+      { op: "select", selector },
+      null,
+    );
+  });
+
+  const designMutateElement = Effect.fn("PreviewManager.designMutateElement")(function* (
+    tabId: string,
+    mutation: DesktopPreviewDesignMutation,
+  ) {
+    return yield* invokeDesignGuestRpc<{
+      readonly ok: boolean;
+      readonly selector?: string | null;
+      readonly computedStyles?: DesktopPreviewDesignComputedStyles | null;
+      readonly textContent?: string | null;
+    }>(tabId, { op: "mutate", mutation }, { ok: false });
+  });
+
   const detachListeners = Effect.fn("PreviewManager.detachListeners")(function* (
     webContentsId: number,
   ) {
@@ -1313,6 +1427,26 @@ const makeNativeOperations = Effect.fn("PreviewManager.makeOperations")(function
           }
         }),
       );
+    const restoreDesignMode = () => {
+      if (!designModeTabs.has(tabId) || wc.isDestroyed()) return;
+      try {
+        wc.send(DESIGN_MODE_CHANNEL, true);
+      } catch {}
+    };
+    const designElementSelected = (_event: unknown, payload: unknown): void => {
+      if (typeof payload !== "object" || payload === null) return;
+      if (!currentMainWindow || currentMainWindow.isDestroyed()) return;
+      try {
+        currentMainWindow.webContents.send(PREVIEW_DESIGN_ELEMENT_SELECTED_CHANNEL, tabId, payload);
+      } catch {}
+    };
+    const designDragCommit = (_event: unknown, payload: unknown): void => {
+      if (typeof payload !== "object" || payload === null) return;
+      if (!currentMainWindow || currentMainWindow.isDestroyed()) return;
+      try {
+        currentMainWindow.webContents.send(PREVIEW_DESIGN_DRAG_COMMIT_CHANNEL, tabId, payload);
+      } catch {}
+    };
     const navigationStarted = (
       event: Electron.Event<Electron.WebContentsDidStartNavigationEventParams>,
     ) => {
@@ -1692,6 +1826,7 @@ const makeNativeOperations = Effect.fn("PreviewManager.makeOperations")(function
         wc.off("did-start-loading", sync);
         wc.off("did-stop-loading", sync);
         wc.off("dom-ready", restoreRecordingCursor);
+        wc.off("dom-ready", restoreDesignMode);
         wc.off("did-fail-load", failed as never);
         wc.off("audio-state-changed", audioStateChanged);
         wc.off("found-in-page", foundInPage as never);
@@ -1701,6 +1836,8 @@ const makeNativeOperations = Effect.fn("PreviewManager.makeOperations")(function
         wc.ipc.off(HUMAN_INPUT_CHANNEL, humanInput);
         wc.ipc.off(RECORDING_INPUT_CHANNEL, recordingInput);
         wc.ipc.off(PAGE_UNHANDLED_SHORTCUT_CHANNEL, pageUnhandledShortcut);
+        wc.ipc.off(DESIGN_SELECTED_CHANNEL, designElementSelected);
+        wc.ipc.off(DESIGN_DRAG_COMMIT_CHANNEL, designDragCommit);
         detachPasskeys();
       }).pipe(Effect.ignore),
     );
@@ -1715,12 +1852,15 @@ const makeNativeOperations = Effect.fn("PreviewManager.makeOperations")(function
         wc.on("did-start-loading", sync);
         wc.on("did-stop-loading", sync);
         wc.on("dom-ready", restoreRecordingCursor);
+        wc.on("dom-ready", restoreDesignMode);
         wc.on("did-fail-load", failed as never);
         wc.on("audio-state-changed", audioStateChanged);
         wc.on("found-in-page", foundInPage as never);
         wc.ipc.on(HUMAN_INPUT_CHANNEL, humanInput);
         wc.ipc.on(RECORDING_INPUT_CHANNEL, recordingInput);
         wc.ipc.on(PAGE_UNHANDLED_SHORTCUT_CHANNEL, pageUnhandledShortcut);
+        wc.ipc.on(DESIGN_SELECTED_CHANNEL, designElementSelected);
+        wc.ipc.on(DESIGN_DRAG_COMMIT_CHANNEL, designDragCommit);
         detachPasskeys = passkeys.attachGuest(wc);
         wc.setWindowOpenHandler((details) => {
           const action = previewWindowOpenAction(details);
@@ -1858,9 +1998,7 @@ const makeNativeOperations = Effect.fn("PreviewManager.makeOperations")(function
   ) {
     const state = yield* withTabLifecycleLock(tabId, createTabUnlocked(tabId, defaults));
     // 8 GB MacBook guardrail: keep only 1 active preview webview alive at a time.
-    const openTabs = [...(yield* SynchronizedRef.get(tabsRef)).keys()].filter(
-      (id) => id !== tabId,
-    );
+    const openTabs = [...(yield* SynchronizedRef.get(tabsRef)).keys()].filter((id) => id !== tabId);
     const excess = openTabs.length + 1 - MAX_ACTIVE_PREVIEW_TABS;
     for (const staleId of openTabs.slice(0, Math.max(0, excess))) {
       yield* closeTab(staleId);
@@ -3871,6 +4009,10 @@ const makeNativeOperations = Effect.fn("PreviewManager.makeOperations")(function
 
   return {
     cancelPickElement,
+    designSetMode,
+    designGetLayers,
+    designSelectElement,
+    designMutateElement,
     captureScreenshot,
     closeTab,
     copyArtifactToClipboard,
@@ -4164,6 +4306,24 @@ export class PreviewManager extends Context.Service<
       state: DesktopPreviewAnnotationVoiceState,
     ) => Effect.Effect<void, PreviewManagerError>;
     readonly cancelPickElement: (tabId: string) => Effect.Effect<void, PreviewManagerError>;
+    readonly designSetMode: (tabId: string, active: boolean) => Effect.Effect<void>;
+    readonly designGetLayers: (tabId: string) => Effect.Effect<{
+      readonly layers: ReadonlyArray<DesktopPreviewDesignLayerNode>;
+      readonly pages: ReadonlyArray<DesktopPreviewDesignPageEntry>;
+    }>;
+    readonly designSelectElement: (
+      tabId: string,
+      selector: string,
+    ) => Effect.Effect<DesktopPreviewDesignElementPayload | null>;
+    readonly designMutateElement: (
+      tabId: string,
+      mutation: DesktopPreviewDesignMutation,
+    ) => Effect.Effect<{
+      readonly ok: boolean;
+      readonly selector?: string | null;
+      readonly computedStyles?: DesktopPreviewDesignComputedStyles | null;
+      readonly textContent?: string | null;
+    }>;
     readonly captureScreenshot: (
       tabId: string,
     ) => Effect.Effect<DesktopPreviewScreenshotArtifact, PreviewManagerError>;
@@ -4335,6 +4495,10 @@ export const make = Effect.gen(function* PreviewManagerMake() {
     pickElement: operations.pickElement,
     updateAnnotationVoice: operations.updateAnnotationVoice,
     cancelPickElement: operations.cancelPickElement,
+    designSetMode: operations.designSetMode,
+    designGetLayers: operations.designGetLayers,
+    designSelectElement: operations.designSelectElement,
+    designMutateElement: operations.designMutateElement,
     captureScreenshot: operations.captureScreenshot,
     revealArtifact: operations.revealArtifact,
     copyArtifactToClipboard: operations.copyArtifactToClipboard,

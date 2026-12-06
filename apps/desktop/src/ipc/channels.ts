@@ -157,3 +157,10 @@ export const COMPLETE_LEGACY_LOCAL_STORAGE_CHANNEL = "desktop:complete-legacy-lo
 export const RESTART_AUDIO_SERVICE_CHANNEL = "desktop:restart-audio-service";
 
 export const START_FILE_DRAG_CHANNEL = "desktop:start-file-drag";
+
+export const PREVIEW_DESIGN_SET_MODE_CHANNEL = "desktop:preview-design-set-mode";
+export const PREVIEW_DESIGN_GET_LAYERS_CHANNEL = "desktop:preview-design-get-layers";
+export const PREVIEW_DESIGN_SELECT_ELEMENT_CHANNEL = "desktop:preview-design-select-element";
+export const PREVIEW_DESIGN_MUTATE_ELEMENT_CHANNEL = "desktop:preview-design-mutate-element";
+export const PREVIEW_DESIGN_ELEMENT_SELECTED_CHANNEL = "desktop:preview-design-element-selected";
+export const PREVIEW_DESIGN_DRAG_COMMIT_CHANNEL = "desktop:preview-design-drag-commit";

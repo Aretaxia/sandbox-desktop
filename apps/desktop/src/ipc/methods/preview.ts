@@ -2,6 +2,12 @@ import {
   DesktopPreviewAnnotationSendEnabledInputSchema,
   DesktopPreviewAnnotationThemeInputSchema,
   DesktopPreviewAnnotationVoiceStateSchema,
+  DesktopPreviewDesignComputedStylesSchema,
+  DesktopPreviewDesignElementPayloadSchema,
+  DesktopPreviewDesignMutateInputSchema,
+  DesktopPreviewDesignPageEntrySchema,
+  DesktopPreviewDesignSelectInputSchema,
+  DesktopPreviewDesignSetModeInputSchema,
   DesktopPreviewPickElementInputSchema,
   DesktopPreviewArtifactInputSchema,
   DesktopPreviewConfigInputSchema,
@@ -556,6 +562,54 @@ const saveRecording = DesktopIpc.makeIpcMethod({
   }),
 });
 
+const designSetMode = DesktopIpc.makeIpcMethod({
+  channel: IpcChannels.PREVIEW_DESIGN_SET_MODE_CHANNEL,
+  payload: DesktopPreviewDesignSetModeInputSchema,
+  result: Schema.Void,
+  handler: Effect.fn("desktop.ipc.preview.designSetMode")(function* ({ tabId, active }) {
+    const manager = yield* PreviewManager.PreviewManager;
+    yield* manager.designSetMode(tabId, active);
+  }),
+});
+
+const designGetLayers = DesktopIpc.makeIpcMethod({
+  channel: IpcChannels.PREVIEW_DESIGN_GET_LAYERS_CHANNEL,
+  payload: DesktopPreviewTabInputSchema,
+  result: Schema.Struct({
+    layers: Schema.Array(Schema.Unknown),
+    pages: Schema.Array(DesktopPreviewDesignPageEntrySchema),
+  }),
+  handler: Effect.fn("desktop.ipc.preview.designGetLayers")(function* ({ tabId }) {
+    const manager = yield* PreviewManager.PreviewManager;
+    return yield* manager.designGetLayers(tabId);
+  }),
+});
+
+const designSelectElement = DesktopIpc.makeIpcMethod({
+  channel: IpcChannels.PREVIEW_DESIGN_SELECT_ELEMENT_CHANNEL,
+  payload: DesktopPreviewDesignSelectInputSchema,
+  result: Schema.NullOr(DesktopPreviewDesignElementPayloadSchema),
+  handler: Effect.fn("desktop.ipc.preview.designSelectElement")(function* ({ tabId, selector }) {
+    const manager = yield* PreviewManager.PreviewManager;
+    return yield* manager.designSelectElement(tabId, selector);
+  }),
+});
+
+const designMutateElement = DesktopIpc.makeIpcMethod({
+  channel: IpcChannels.PREVIEW_DESIGN_MUTATE_ELEMENT_CHANNEL,
+  payload: DesktopPreviewDesignMutateInputSchema,
+  result: Schema.Struct({
+    ok: Schema.Boolean,
+    selector: Schema.optional(Schema.NullOr(Schema.String)),
+    computedStyles: Schema.optional(Schema.NullOr(DesktopPreviewDesignComputedStylesSchema)),
+    textContent: Schema.optional(Schema.NullOr(Schema.String)),
+  }),
+  handler: Effect.fn("desktop.ipc.preview.designMutateElement")(function* ({ tabId, mutation }) {
+    const manager = yield* PreviewManager.PreviewManager;
+    return yield* manager.designMutateElement(tabId, mutation);
+  }),
+});
+
 export const methods = [
   setForwardedShortcuts,
   updateAnnotationVoice,
@@ -591,6 +645,10 @@ export const methods = [
   setAnnotationSendEnabled,
   pickElement,
   cancelPickElement,
+  designSetMode,
+  designGetLayers,
+  designSelectElement,
+  designMutateElement,
   captureScreenshot,
   revealArtifact,
   copyArtifactToClipboard,

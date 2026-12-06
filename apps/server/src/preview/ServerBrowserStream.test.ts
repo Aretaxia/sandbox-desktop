@@ -104,6 +104,10 @@ it.effect.each([
       profileReporter: Effect.succeed(() => Effect.void),
       openDownload: () => Effect.succeedNone,
       answerFileChooser: () => Effect.succeed(false),
+      inspectDesignLayers: () => Effect.succeed(null),
+      pickDesignElement: () => Effect.succeed(null),
+      selectDesignElement: () => Effect.succeed(null),
+      mutateDesignElement: () => Effect.succeed({ ok: false }),
       attachViewer: (input) =>
         Effect.sync(() => {
           attachments.push(input);
@@ -202,6 +206,10 @@ it.effect("sends replies ahead of stale frames and only the newest frame after a
       profileReporter: Effect.succeed(() => Effect.void),
       openDownload: () => Effect.succeedNone,
       answerFileChooser: () => Effect.succeed(false),
+      inspectDesignLayers: () => Effect.succeed(null),
+      pickDesignElement: () => Effect.succeed(null),
+      selectDesignElement: () => Effect.succeed(null),
+      mutateDesignElement: () => Effect.succeed({ ok: false }),
       attachViewer: () => Effect.succeed({ output, input: () => Effect.void }),
     });
     const services = yield* Layer.build(
@@ -315,6 +323,10 @@ it.effect.each([
       profileReporter: Effect.succeed(() => Effect.void),
       openDownload: () => Effect.succeedNone,
       answerFileChooser: () => Effect.succeed(false),
+      inspectDesignLayers: () => Effect.succeed(null),
+      pickDesignElement: () => Effect.succeed(null),
+      selectDesignElement: () => Effect.succeed(null),
+      mutateDesignElement: () => Effect.succeed({ ok: false }),
       attachViewer: () => {
         attachments++;
         return Effect.die("unauthorized viewer must not attach");
@@ -362,6 +374,10 @@ it.effect("serves a tab's download only to an authorized session", () =>
             : Option.none();
         }),
       answerFileChooser: () => Effect.succeed(false),
+      inspectDesignLayers: () => Effect.succeed(null),
+      pickDesignElement: () => Effect.succeed(null),
+      selectDesignElement: () => Effect.succeed(null),
+      mutateDesignElement: () => Effect.succeed({ ok: false }),
       attachViewer: () => Effect.die("unused"),
     });
     const serve = (scopes: ReadonlyArray<AuthEnvironmentScope>, url: string) =>
@@ -403,6 +419,10 @@ it.effect("passes uploaded files to the page's open picker and needs operate sco
       clearProfile: () => Effect.void,
       profileReporter: Effect.succeed(() => Effect.void),
       openDownload: () => Effect.succeedNone,
+      inspectDesignLayers: () => Effect.succeed(null),
+      pickDesignElement: () => Effect.succeed(null),
+      selectDesignElement: () => Effect.succeed(null),
+      mutateDesignElement: () => Effect.succeed({ ok: false }),
       answerFileChooser: (input) =>
         Effect.sync(() => {
           answers.push({
@@ -482,6 +502,10 @@ it.effect.each([
       profileReporter: Effect.succeed(() => Effect.void),
       openDownload: () => Effect.succeedNone,
       answerFileChooser: () => Effect.succeed(false),
+      inspectDesignLayers: () => Effect.succeed(null),
+      pickDesignElement: () => Effect.succeed(null),
+      selectDesignElement: () => Effect.succeed(null),
+      mutateDesignElement: () => Effect.succeed({ ok: false }),
       attachViewer: () => Effect.fail(new ServerBrowser.ServerBrowserLaunchError({ cause: error })),
     });
     const services = yield* Layer.build(

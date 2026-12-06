@@ -1341,6 +1341,141 @@ export const DesktopPreviewAnnotationVoiceStateSchema = Schema.Struct({
 export type DesktopPreviewAnnotationVoiceState =
   typeof DesktopPreviewAnnotationVoiceStateSchema.Type;
 
+export const DesktopPreviewDesignLayerKindSchema = Schema.Literals([
+  "section",
+  "nav",
+  "footer",
+  "heading",
+  "text",
+  "button",
+  "link",
+  "image",
+  "icon",
+  "input",
+  "component",
+  "container",
+]);
+
+export const DesktopPreviewDesignComputedStylesSchema = Schema.Struct({
+  fontSize: Schema.optional(Schema.String),
+  fontWeight: Schema.optional(Schema.String),
+  color: Schema.optional(Schema.String),
+  backgroundColor: Schema.optional(Schema.String),
+  padding: Schema.optional(Schema.String),
+  margin: Schema.optional(Schema.String),
+  gap: Schema.optional(Schema.String),
+  borderRadius: Schema.optional(Schema.String),
+  opacity: Schema.optional(Schema.String),
+  width: Schema.optional(Schema.String),
+  height: Schema.optional(Schema.String),
+  translateX: Schema.optional(Schema.Number),
+  translateY: Schema.optional(Schema.Number),
+});
+export type DesktopPreviewDesignComputedStyles =
+  typeof DesktopPreviewDesignComputedStylesSchema.Type;
+
+export interface DesktopPreviewDesignLayerNode {
+  readonly id: string;
+  readonly label: string;
+  readonly tag: string;
+  readonly displayName?: string;
+  readonly kind?: typeof DesktopPreviewDesignLayerKindSchema.Type;
+  readonly textPreview?: string;
+  readonly isWrapper?: boolean;
+  readonly tagName: string;
+  readonly componentName?: string;
+  readonly selector?: string;
+  readonly children?: ReadonlyArray<DesktopPreviewDesignLayerNode>;
+}
+
+export const DesktopPreviewDesignPageEntrySchema = Schema.Struct({
+  path: Schema.String,
+  label: Schema.String,
+});
+export type DesktopPreviewDesignPageEntry = typeof DesktopPreviewDesignPageEntrySchema.Type;
+
+export const DesktopPreviewDesignSourceLocationSchema = Schema.Struct({
+  file: Schema.String,
+  line: Schema.Number,
+  col: Schema.Number,
+});
+
+export const DesktopPreviewDesignElementPayloadSchema = Schema.Struct({
+  label: Schema.String,
+  displayName: Schema.NullOr(Schema.String),
+  kind: Schema.optional(DesktopPreviewDesignLayerKindSchema),
+  tagName: Schema.String,
+  componentName: Schema.NullOr(Schema.String),
+  className: Schema.NullOr(Schema.String),
+  textContent: Schema.NullOr(Schema.String),
+  selector: Schema.String,
+  breadcrumb: Schema.Array(Schema.String),
+  source: Schema.NullOr(DesktopPreviewDesignSourceLocationSchema),
+  computedStyles: Schema.NullOr(DesktopPreviewDesignComputedStylesSchema),
+});
+export type DesktopPreviewDesignElementPayload =
+  typeof DesktopPreviewDesignElementPayloadSchema.Type;
+
+export const DesktopPreviewDesignDragCommitEventSchema = Schema.Struct({
+  selector: Schema.String,
+  translateX: Schema.Number,
+  translateY: Schema.Number,
+  element: DesktopPreviewDesignElementPayloadSchema,
+});
+export type DesktopPreviewDesignDragCommitEvent =
+  typeof DesktopPreviewDesignDragCommitEventSchema.Type;
+
+export const DesktopPreviewDesignSetModeInputSchema = Schema.Struct({
+  tabId: DesktopPreviewTabIdSchema,
+  active: Schema.Boolean,
+});
+
+export const DesktopPreviewDesignSelectInputSchema = Schema.Struct({
+  tabId: DesktopPreviewTabIdSchema,
+  selector: Schema.String,
+});
+
+export const DesktopPreviewDesignMutationSchema = Schema.Struct({
+  selector: Schema.String,
+  kind: Schema.Literals(["css", "text", "reorder-sibling"]),
+  css: Schema.optional(Schema.Record(Schema.String, Schema.String)),
+  text: Schema.optional(Schema.String),
+  direction: Schema.optional(Schema.Literals(["up", "down"])),
+});
+export type DesktopPreviewDesignMutation = typeof DesktopPreviewDesignMutationSchema.Type;
+
+export const DesktopPreviewDesignMutateInputSchema = Schema.Struct({
+  tabId: DesktopPreviewTabIdSchema,
+  mutation: DesktopPreviewDesignMutationSchema,
+});
+
+export interface DesktopPreviewDesignBridge {
+  setMode: (tabId: string, active: boolean) => Promise<void>;
+  getLayers: (tabId: string) => Promise<{
+    readonly layers: ReadonlyArray<DesktopPreviewDesignLayerNode>;
+    readonly pages: ReadonlyArray<DesktopPreviewDesignPageEntry>;
+  }>;
+  selectElement: (
+    tabId: string,
+    selector: string,
+  ) => Promise<DesktopPreviewDesignElementPayload | null>;
+  mutateElement: (
+    tabId: string,
+    mutation: DesktopPreviewDesignMutation,
+  ) => Promise<{
+    readonly ok: boolean;
+    readonly selector?: string | null;
+    readonly computedStyles?: DesktopPreviewDesignComputedStyles | null;
+    readonly textContent?: string | null;
+  }>;
+  onElementSelected: (
+    listener: (tabId: string, element: DesktopPreviewDesignElementPayload) => void,
+  ) => () => void;
+  onDragCommit: (
+    listener: (tabId: string, event: DesktopPreviewDesignDragCommitEvent) => void,
+  ) => () => void;
+}
+
 export const DesktopPreviewPickElementInputSchema = Schema.Struct({
   tabId: DesktopPreviewTabIdSchema,
   voice: Schema.optional(DesktopPreviewAnnotationVoiceConfigSchema),
@@ -1439,6 +1574,8 @@ export interface DesktopPreviewBridge {
   onPointerEvent: (listener: (event: DesktopPreviewPointerEvent) => void) => () => void;
   onOpenLink: (listener: (event: DesktopPreviewOpenLinkEvent) => void) => () => void;
   onFindResult: (listener: (event: DesktopPreviewFindResultEvent) => void) => () => void;
+  /** Native Design Mode overlay, layer inspection, and live DOM mutations inside the desktop webview. */
+  design?: DesktopPreviewDesignBridge;
 }
 
 export type ConfirmDialogVariant = "default" | "destructive";

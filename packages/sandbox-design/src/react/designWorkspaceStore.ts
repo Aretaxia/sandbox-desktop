@@ -1,17 +1,118 @@
-import { useSyncExternalStore } from 'react';
+import { useSyncExternalStore } from "react";
+import type { SourceLocation } from "../source-map/readSourceAttr";
 
-export type SandboxWorkspaceMode = 'code' | 'design';
+export type SandboxWorkspaceMode = "code" | "design";
+export type SandboxDesignInteractionMode = "design" | "navigate";
 
-let currentMode: SandboxWorkspaceMode = 'code';
-const listeners = new Set<() => void>();
+export type DesignLayerKind =
+  | "section"
+  | "nav"
+  | "footer"
+  | "heading"
+  | "text"
+  | "button"
+  | "link"
+  | "image"
+  | "icon"
+  | "input"
+  | "component"
+  | "container";
 
-export function getDesignWorkspaceMode(): SandboxWorkspaceMode {
-  return currentMode;
+export interface DesignElementComputedStyles {
+  readonly fontSize?: string;
+  readonly fontWeight?: string;
+  readonly color?: string;
+  readonly backgroundColor?: string;
+  readonly padding?: string;
+  readonly margin?: string;
+  readonly gap?: string;
+  readonly borderRadius?: string;
+  readonly opacity?: string;
+  readonly width?: string;
+  readonly height?: string;
+  readonly translateX?: number;
+  readonly translateY?: number;
 }
 
-export function setDesignWorkspaceMode(next: SandboxWorkspaceMode): void {
-  if (currentMode === next) return;
-  currentMode = next;
+export interface DesignSelectedElement {
+  readonly source: SourceLocation | null;
+  readonly label: string | null;
+  readonly displayName?: string | null;
+  readonly componentName?: string | null;
+  readonly textContent?: string | null;
+  readonly computedStyles?: DesignElementComputedStyles | null;
+  readonly tagName?: string | null;
+  readonly className?: string | null;
+  readonly selector?: string | null;
+  readonly breadcrumb?: ReadonlyArray<string>;
+}
+
+export interface DesignLayerNode {
+  readonly id: string;
+  readonly tag: string;
+  readonly label: string;
+  readonly kind?: DesignLayerKind;
+  readonly displayName?: string;
+  readonly textPreview?: string | null;
+  readonly componentName?: string | null;
+  readonly isWrapper?: boolean;
+  readonly className?: string;
+  readonly selector?: string | null;
+  readonly source?: SourceLocation | null;
+  readonly children?: ReadonlyArray<DesignLayerNode>;
+}
+
+export interface DesignPageEntry {
+  readonly path: string;
+  readonly label: string;
+  readonly url?: string;
+}
+
+export interface DesignEditHistoryFile {
+  readonly path: string;
+  readonly before: string;
+  readonly after: string;
+}
+
+export interface DesignEditHistoryEntry {
+  readonly summary: string;
+  readonly files: ReadonlyArray<DesignEditHistoryFile>;
+}
+
+export interface DesignWorkspaceState {
+  readonly mode: SandboxWorkspaceMode;
+  readonly interactionMode: SandboxDesignInteractionMode;
+  readonly selectedElement: DesignSelectedElement | null;
+  readonly layers: ReadonlyArray<DesignLayerNode>;
+  readonly pages: ReadonlyArray<DesignPageEntry>;
+  readonly activeUrl: string | null;
+  readonly agentWorking: boolean;
+  readonly undoStack: ReadonlyArray<DesignEditHistoryEntry>;
+  readonly redoStack: ReadonlyArray<DesignEditHistoryEntry>;
+}
+
+const MAX_UNDO_HISTORY = 50;
+
+let state: DesignWorkspaceState = {
+  mode: "code",
+  interactionMode: "design",
+  selectedElement: null,
+  layers: [],
+  pages: [],
+  activeUrl: null,
+  agentWorking: false,
+  undoStack: [],
+  redoStack: [],
+};
+
+const listeners = new Set<() => void>();
+const navigateListeners = new Set<(urlOrPath: string) => void>();
+const insertListeners = new Set<(elementKind: string, promptHint: string) => void>();
+const promptListeners = new Set<(prompt: string) => void>();
+const layersRefreshListeners = new Set<() => void>();
+const selectLayerListeners = new Set<(selector: string) => void>();
+
+function emit(): void {
   for (const listener of listeners) {
     listener();
   }
@@ -24,6 +125,178 @@ function subscribe(listener: () => void): () => void {
   };
 }
 
+export function getDesignWorkspaceState(): DesignWorkspaceState {
+  return state;
+}
+
+export function getDesignWorkspaceMode(): SandboxWorkspaceMode {
+  return state.mode;
+}
+
+export function setDesignWorkspaceMode(next: SandboxWorkspaceMode): void {
+  if (state.mode === next) return;
+  state = { ...state, mode: next };
+  emit();
+}
+
+export function setDesignInteractionMode(next: SandboxDesignInteractionMode): void {
+  if (state.interactionMode === next) return;
+  state = { ...state, interactionMode: next };
+  emit();
+}
+
+export function setDesignSelectedElement(next: DesignSelectedElement | null): void {
+  if (state.selectedElement === next) return;
+  state = { ...state, selectedElement: next };
+  emit();
+}
+
+export function setDesignLayers(layers: ReadonlyArray<DesignLayerNode>): void {
+  state = { ...state, layers };
+  emit();
+}
+
+export function setDesignPages(pages: ReadonlyArray<DesignPageEntry>): void {
+  state = { ...state, pages };
+  emit();
+}
+
+export function setDesignActiveUrl(activeUrl: string | null): void {
+  if (state.activeUrl === activeUrl) return;
+  state = { ...state, activeUrl };
+  emit();
+}
+
+export function setDesignAgentWorking(agentWorking: boolean): void {
+  if (state.agentWorking === agentWorking) return;
+  state = { ...state, agentWorking };
+  emit();
+}
+
+export function requestDesignNavigate(urlOrPath: string): void {
+  for (const listener of navigateListeners) {
+    listener(urlOrPath);
+  }
+}
+
+export function subscribeDesignNavigate(listener: (urlOrPath: string) => void): () => void {
+  navigateListeners.add(listener);
+  return () => {
+    navigateListeners.delete(listener);
+  };
+}
+
+export function requestDesignInsert(elementKind: string, promptHint: string): void {
+  for (const listener of insertListeners) {
+    listener(elementKind, promptHint);
+  }
+}
+
+export function subscribeDesignInsert(
+  listener: (elementKind: string, promptHint: string) => void,
+): () => void {
+  insertListeners.add(listener);
+  return () => {
+    insertListeners.delete(listener);
+  };
+}
+
+export function requestDesignPrompt(prompt: string): void {
+  for (const listener of promptListeners) {
+    listener(prompt);
+  }
+}
+
+export function subscribeDesignPrompt(listener: (prompt: string) => void): () => void {
+  promptListeners.add(listener);
+  return () => {
+    promptListeners.delete(listener);
+  };
+}
+
+export function pushDesignEditHistory(entry: DesignEditHistoryEntry): void {
+  if (entry.files.length === 0) return;
+  const nextUndo = [entry, ...state.undoStack].slice(0, MAX_UNDO_HISTORY);
+  state = { ...state, undoStack: nextUndo, redoStack: [] };
+  emit();
+}
+
+export function popDesignUndo(): DesignEditHistoryEntry | null {
+  const [entry, ...rest] = state.undoStack;
+  if (!entry) return null;
+  state = {
+    ...state,
+    undoStack: rest,
+    redoStack: [entry, ...state.redoStack].slice(0, MAX_UNDO_HISTORY),
+  };
+  emit();
+  return entry;
+}
+
+export function popDesignRedo(): DesignEditHistoryEntry | null {
+  const [entry, ...rest] = state.redoStack;
+  if (!entry) return null;
+  state = {
+    ...state,
+    redoStack: rest,
+    undoStack: [entry, ...state.undoStack].slice(0, MAX_UNDO_HISTORY),
+  };
+  emit();
+  return entry;
+}
+
+export function clearDesignEditHistory(): void {
+  if (state.undoStack.length === 0 && state.redoStack.length === 0) return;
+  state = { ...state, undoStack: [], redoStack: [] };
+  emit();
+}
+
+export function requestDesignLayersRefresh(): void {
+  for (const listener of layersRefreshListeners) {
+    listener();
+  }
+}
+
+export function subscribeDesignLayersRefresh(listener: () => void): () => void {
+  layersRefreshListeners.add(listener);
+  return () => {
+    layersRefreshListeners.delete(listener);
+  };
+}
+
+export function requestDesignSelectLayer(selector: string): void {
+  for (const listener of selectLayerListeners) {
+    listener(selector);
+  }
+}
+
+export function subscribeDesignSelectLayer(listener: (selector: string) => void): () => void {
+  selectLayerListeners.add(listener);
+  return () => {
+    selectLayerListeners.delete(listener);
+  };
+}
+
+export function useDesignWorkspaceState(): DesignWorkspaceState {
+  return useSyncExternalStore(subscribe, getDesignWorkspaceState, getDesignWorkspaceState);
+}
+
 export function useDesignWorkspaceMode(): SandboxWorkspaceMode {
   return useSyncExternalStore(subscribe, getDesignWorkspaceMode, getDesignWorkspaceMode);
+}
+
+export function useDesignInteractionMode(): SandboxDesignInteractionMode {
+  return useSyncExternalStore(
+    subscribe,
+    () => state.interactionMode,
+    () => state.interactionMode,
+  );
+}
+
+export function useDesignSelectedElement(): DesignSelectedElement | null {
+  return useSyncExternalStore(
+    subscribe,
+    () => state.selectedElement,
+    () => state.selectedElement,
+  );
 }

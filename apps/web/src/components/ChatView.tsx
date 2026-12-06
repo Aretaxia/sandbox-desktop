@@ -39,6 +39,11 @@ import { useTimelineRewind } from "./chat/useTimelineRewind";
 import { useThreadLifecycle } from "./chat/useThreadLifecycle";
 import { useRightPanelActions } from "./chat/useRightPanelActions";
 import { type TerminalLaunchContext, useChatTerminalActions } from "./chat/useChatTerminalActions";
+import {
+  setDesignAgentWorking,
+  subscribeDesignInsert,
+  subscribeDesignPrompt,
+} from "@sandbox/design/react/designWorkspaceStore";
 import { useComposerSend } from "./chat/useComposerSend";
 import { useComposerResume } from "./chat/useComposerResume";
 import { ThreadFind, ThreadFindCanvas } from "./chat/ThreadFindProvider";
@@ -357,6 +362,7 @@ import {
   type PanelLayoutControlsProps,
   RightPanelMaximizeControl,
   ThreadPanelHeaderControl,
+  WorkspaceCenterModeSwitcher,
   WorkspaceTitlebarControls,
 } from "./chat/PanelLayoutControls";
 import type { ExpandedImagePreview } from "./chat/ExpandedImagePreview";
@@ -3387,6 +3393,28 @@ export default function ChatView(props: ChatViewProps) {
   };
   const onWorktreeSetupWorkLocallyStable = useStableCallback(onWorktreeSetupWorkLocally);
   const onComposerSendStable = useStableCallback(onSend);
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- subscribes to external Design mode floating composer and insert palette prompts
+  useEffect(() => {
+    if (embedded) return;
+    const sendDesignText = (text: string) => {
+      useComposerDraftStore.getState().setPrompt(composerDraftTarget, text);
+      void onComposerSendStable(undefined, "auto", "foreground");
+    };
+    const unsubPrompt = subscribeDesignPrompt(sendDesignText);
+    const unsubInsert = subscribeDesignInsert((_kind, promptHint) => {
+      sendDesignText(promptHint);
+    });
+    return () => {
+      unsubPrompt();
+      unsubInsert();
+    };
+  }, [composerDraftTarget, embedded, onComposerSendStable]);
+
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- mirrors thread working state to external design workspace store
+  useEffect(() => {
+    if (embedded) return;
+    setDesignAgentWorking(isWorking);
+  }, [embedded, isWorking]);
   const sendPreviewAnnotation = (
     annotation: PreviewAnnotationPayload,
     image: ComposerImageAttachment | null,
@@ -3819,6 +3847,12 @@ export default function ChatView(props: ChatViewProps) {
         />
       )}
       {rightPanelControlsAtRoot && !embedded ? panelLayoutControls : null}
+      {!embedded ? (
+        <WorkspaceCenterModeSwitcher
+          visible={activeProject !== null}
+          onDesignModeChange={panelToggleControlProps.onDesignModeChange}
+        />
+      ) : null}
       <div
         className={cn(
           "flex min-h-0 min-w-0 flex-col overflow-x-hidden",

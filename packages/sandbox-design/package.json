@@ -35,7 +35,7 @@
     }
   },
   "scripts": {
-    "build": "vp pack src/live-edit/class-patch.ts src/live-edit/literal-text.ts src/live-edit/move-node.ts src/live-edit/files.ts --dts --format esm --out-dir dist/live-edit",
+    "build": "vp pack src/live-edit/class-patch.ts src/live-edit/literal-text.ts src/live-edit/move-node.ts src/live-edit/style-attr.ts src/live-edit/files.ts --dts --format esm --out-dir dist/live-edit",
     "typecheck": "tsc --noEmit",
     "test": "vp test run --config ../../vite.config.ts --dir ."
   },

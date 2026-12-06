@@ -1,6 +1,8 @@
 import type {
   DesktopBridge,
   DesktopPreviewAnnotationVoiceEvent,
+  DesktopPreviewDesignDragCommitEvent,
+  DesktopPreviewDesignElementPayload,
   DesktopPreviewFindResultEvent,
   DesktopPreviewOpenLinkEvent,
   DesktopPreviewPointerEvent,
@@ -577,6 +579,34 @@ contextBridge.exposeInMainWorld("desktopBridge", {
       ipcRenderer.on(IpcChannels.PREVIEW_FIND_RESULT_CHANNEL, wrappedListener);
       return () =>
         ipcRenderer.removeListener(IpcChannels.PREVIEW_FIND_RESULT_CHANNEL, wrappedListener);
+    },
+    design: {
+      setMode: (tabId, active) =>
+        ipcRenderer.invoke(IpcChannels.PREVIEW_DESIGN_SET_MODE_CHANNEL, { tabId, active }),
+      getLayers: (tabId) =>
+        ipcRenderer.invoke(IpcChannels.PREVIEW_DESIGN_GET_LAYERS_CHANNEL, { tabId }),
+      selectElement: (tabId, selector) =>
+        ipcRenderer.invoke(IpcChannels.PREVIEW_DESIGN_SELECT_ELEMENT_CHANNEL, { tabId, selector }),
+      mutateElement: (tabId, mutation) =>
+        ipcRenderer.invoke(IpcChannels.PREVIEW_DESIGN_MUTATE_ELEMENT_CHANNEL, { tabId, mutation }),
+      onElementSelected: (listener) => {
+        const wrapped = (_event: Electron.IpcRendererEvent, tabId: unknown, element: unknown) => {
+          if (typeof tabId !== "string" || typeof element !== "object" || element === null) return;
+          listener(tabId, element as DesktopPreviewDesignElementPayload);
+        };
+        ipcRenderer.on(IpcChannels.PREVIEW_DESIGN_ELEMENT_SELECTED_CHANNEL, wrapped);
+        return () =>
+          ipcRenderer.removeListener(IpcChannels.PREVIEW_DESIGN_ELEMENT_SELECTED_CHANNEL, wrapped);
+      },
+      onDragCommit: (listener) => {
+        const wrapped = (_event: Electron.IpcRendererEvent, tabId: unknown, payload: unknown) => {
+          if (typeof tabId !== "string" || typeof payload !== "object" || payload === null) return;
+          listener(tabId, payload as DesktopPreviewDesignDragCommitEvent);
+        };
+        ipcRenderer.on(IpcChannels.PREVIEW_DESIGN_DRAG_COMMIT_CHANNEL, wrapped);
+        return () =>
+          ipcRenderer.removeListener(IpcChannels.PREVIEW_DESIGN_DRAG_COMMIT_CHANNEL, wrapped);
+      },
     },
   },
 } satisfies DesktopBridge);
