@@ -463,6 +463,9 @@ function onPointerMove(event: PointerEvent): void {
       const nextTy = Math.round(dragState.baseTy + dy);
       dragState.lastTx = nextTx;
       dragState.lastTy = nextTy;
+      if (window.getComputedStyle(dragState.el).display === "inline") {
+        dragState.el.style.display = "inline-block";
+      }
       dragState.el.style.transform = `translate(${nextTx}px, ${nextTy}px)`;
       hoveredEl = null;
       scheduleOverlaySync();
@@ -602,6 +605,9 @@ function applyMutation(mutation: DesktopPreviewDesignMutation): {
   if (!el) return { ok: false };
 
   if (mutation.kind === "css" && mutation.css && el instanceof HTMLElement) {
+    if (mutation.css.transform !== undefined && window.getComputedStyle(el).display === "inline") {
+      el.style.display = "inline-block";
+    }
     for (const [prop, value] of Object.entries(mutation.css)) {
       if (value === "") {
         el.style.removeProperty(prop);

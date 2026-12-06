@@ -102,6 +102,12 @@ export function useEnvironmentHttpBaseUrl(environmentId: EnvironmentId | null): 
   return Option.isSome(prepared) ? prepared.value.httpBaseUrl : null;
 }
 
+export function useEnvironmentBearerToken(environmentId: EnvironmentId | null): string | null {
+  const prepared = usePreparedConnection(environmentId);
+  const auth = Option.isSome(prepared) ? prepared.value.httpAuthorization : null;
+  return auth?._tag === "Bearer" ? auth.token : null;
+}
+
 export function useRelayEnvironmentDiscovery(): Discovery.RelayEnvironmentDiscoveryState {
   return useAtomValue(relayEnvironmentDiscovery.stateValueAtom);
 }

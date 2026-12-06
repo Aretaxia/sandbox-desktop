@@ -91,6 +91,7 @@ import {
 import { useEnvironmentSupportsServerBrowser, useProject, useThreadShell } from "~/state/entities";
 import {
   useEnvironment,
+  useEnvironmentBearerToken,
   useEnvironmentHttpBaseUrl,
   usePrimaryEnvironmentId,
 } from "~/state/environments";
@@ -215,6 +216,7 @@ function postDesignApply(
   environmentHttpBaseUrl: string | null,
   body: Record<string, unknown>,
   onSuccess: (snapshots: ReadonlyArray<DesignEditHistoryFile>, resolvedAt?: SourceLocation) => void,
+  authHeaders?: Record<string, string>,
 ) {
   if (!environmentHttpBaseUrl) {
     onSuccess([]);
@@ -227,7 +229,7 @@ function postDesignApply(
         {
           method: "POST",
           credentials: "include",
-          headers: { "Content-Type": "application/json" },
+          headers: { "Content-Type": "application/json", ...authHeaders },
           body: JSON.stringify(body),
         },
       );
@@ -349,13 +351,21 @@ export function PreviewView({
   const addImage = useComposerDraftStore((store) => store.addImage);
   const composerRef = useComposerHandleContext();
   const environmentHttpBaseUrl = useEnvironmentHttpBaseUrl(threadRef.environmentId);
+  const environmentBearerToken = useEnvironmentBearerToken(threadRef.environmentId);
+  const designAuthHeaders: Record<string, string> = environmentBearerToken
+    ? { Authorization: ["Bearer", environmentBearerToken].join(" ") }
+    : {};
   const threadShell = useThreadShell(threadRef);
+  const draftThread = useComposerDraftStore((store) => store.getDraftSessionByRef(threadRef));
   const threadProject = useProject(
     threadShell
       ? { environmentId: threadRef.environmentId, projectId: threadShell.projectId }
-      : null,
+      : draftThread
+        ? { environmentId: threadRef.environmentId, projectId: draftThread.projectId }
+        : null,
   );
-  const activeWorkspaceRoot = threadShell?.worktreePath ?? threadProject?.workspaceRoot ?? null;
+  const activeWorkspaceRoot =
+    threadShell?.worktreePath ?? draftThread?.worktreePath ?? threadProject?.workspaceRoot ?? null;
   const open = useAtomCommand(previewEnvironment.open);
   const closePreview = useAtomCommand(previewEnvironment.close, "preview close");
   const environmentLabel = useEnvironment(threadRef.environmentId)?.label ?? null;
@@ -1189,7 +1199,7 @@ export function PreviewView({
     void fetch(designEndpointUrl(environmentHttpBaseUrl, "/api/sandbox-design/diff"), {
       method: "POST",
       credentials: "include",
-      headers: { "Content-Type": "application/json" },
+      headers: { "Content-Type": "application/json", ...designAuthHeaders },
       body: JSON.stringify({ workspaceRoot: activeWorkspaceRoot }),
     })
       .then(async (res) => {
@@ -1580,10 +1590,16 @@ export function PreviewView({
           workspaceRoot: activeWorkspaceRoot,
           ...(at ? { at: { file: at.file, line: at.line, col: at.col } } : {}),
           target: buildDesignTarget(el),
-          css: { transform: `translate(${payload.translateX}px, ${payload.translateY}px)` },
+          css: {
+            transform: `translate(${payload.translateX}px, ${payload.translateY}px)`,
+            ...(payload.element.tagName === "span" || payload.element.tagName === "a"
+              ? { display: "inline-block" }
+              : {}),
+          },
         },
         (snapshots, resolvedAt) =>
           recordDesignPersistOutcome(summary, at, snapshots, resolvedAt, true, false),
+        designAuthHeaders,
       );
     },
   );
@@ -1642,6 +1658,7 @@ export function PreviewView({
       },
       (snapshots, resolvedAt) =>
         recordDesignPersistOutcome(summary, at, snapshots, resolvedAt, true, false),
+      designAuthHeaders,
     );
   };
 
@@ -1671,6 +1688,7 @@ export function PreviewView({
       },
       (snapshots, resolvedAt) =>
         recordDesignPersistOutcome(summary, at, snapshots, resolvedAt, false),
+      designAuthHeaders,
     );
   };
 
@@ -1699,6 +1717,7 @@ export function PreviewView({
       },
       (snapshots, resolvedAt) =>
         recordDesignPersistOutcome(summary, at, snapshots, resolvedAt, false),
+      designAuthHeaders,
     );
   };
 
@@ -1766,6 +1785,7 @@ export function PreviewView({
                 const sel = getDesignWorkspaceState().selectedElement?.selector;
                 if (sel) setTimeout(() => handleServerDesignSelectLayer(sel), 350);
               },
+              designAuthHeaders,
             );
           }}
           onRedo={() => {
@@ -1784,6 +1804,7 @@ export function PreviewView({
                 const sel = getDesignWorkspaceState().selectedElement?.selector;
                 if (sel) setTimeout(() => handleServerDesignSelectLayer(sel), 350);
               },
+              designAuthHeaders,
             );
           }}
         />
