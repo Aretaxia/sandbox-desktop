@@ -43,6 +43,7 @@ export interface DesignSelectedElement {
   readonly computedStyles?: DesignElementComputedStyles | null;
   readonly tagName?: string | null;
   readonly className?: string | null;
+  readonly alt?: string | null;
   readonly selector?: string | null;
   readonly breadcrumb?: ReadonlyArray<string>;
 }

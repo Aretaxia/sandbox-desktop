@@ -212,14 +212,28 @@ function designEndpointUrl(environmentHttpBaseUrl: string, pathname: string) {
 
 let designApplyQueue: Promise<void> = Promise.resolve();
 
+interface DesignApplyOutcome {
+  readonly status: "saved" | "css-fallback";
+  readonly mode?: "jsx" | "css-fallback" | "text-fallback" | "restore";
+  readonly written: ReadonlyArray<string>;
+  readonly snapshots: ReadonlyArray<DesignEditHistoryFile>;
+  readonly resolvedAt?: SourceLocation;
+  readonly selector?: string;
+  readonly fallbackReason?: string;
+}
+
 function postDesignApply(
   environmentHttpBaseUrl: string | null,
   body: Record<string, unknown>,
-  onSuccess: (snapshots: ReadonlyArray<DesignEditHistoryFile>, resolvedAt?: SourceLocation) => void,
+  onSuccess: (outcome: DesignApplyOutcome) => void,
   authHeaders?: Record<string, string>,
 ) {
   if (!environmentHttpBaseUrl) {
-    onSuccess([]);
+    toastManager.add({
+      type: "warning",
+      title: m(msg("Edit applied in preview only")),
+      description: m(msg("Preview environment is not connected to save changes.")),
+    });
     return;
   }
   const run = async () => {
@@ -235,23 +249,55 @@ function postDesignApply(
       );
       const data = (await res.json().catch(() => null)) as {
         ok?: boolean;
+        status?: "saved" | "css-fallback" | "unmatched" | "skipped";
+        mode?: "jsx" | "css-fallback" | "text-fallback" | "restore";
         reason?: string;
+        written?: ReadonlyArray<string>;
         snapshots?: ReadonlyArray<DesignEditHistoryFile>;
         resolvedAt?: SourceLocation;
+        selector?: string;
+        fallbackReason?: string;
       } | null;
       if (!res.ok || !data?.ok) {
         const reason = data?.reason ?? m(msg("Could not apply design edit"));
+        const previewOnly =
+          data?.status === "unmatched" ||
+          data?.status === "skipped" ||
+          reason.startsWith("Applied live in preview");
         toastManager.add({
-          type: reason.startsWith("Applied live in preview") ? "info" : "error",
-          title: reason,
+          type: previewOnly ? "warning" : "error",
+          title: previewOnly
+            ? m(msg("Edit applied in preview only"))
+            : m(msg("Could not save design edit")),
+          description: reason,
         });
         return;
       }
-      onSuccess(data.snapshots ?? [], data.resolvedAt);
+      const isCssFallback = data.status === "css-fallback" || data.mode === "css-fallback";
+      if (isCssFallback) {
+        const rawPath = data.resolvedAt?.file ?? data.written?.[0] ?? "";
+        const fileName = rawPath.split(/[\\/]/).pop() || rawPath;
+        const details = [fileName, data.selector, data.fallbackReason].filter(Boolean).join(" · ");
+        toastManager.add({
+          type: "info",
+          title: m(msg("Saved via CSS fallback")),
+          ...(details ? { description: details } : {}),
+        });
+      }
+      onSuccess({
+        status: isCssFallback ? "css-fallback" : "saved",
+        ...(data.mode !== undefined ? { mode: data.mode } : {}),
+        written: data.written ?? [],
+        snapshots: data.snapshots ?? [],
+        ...(data.resolvedAt !== undefined ? { resolvedAt: data.resolvedAt } : {}),
+        ...(data.selector !== undefined ? { selector: data.selector } : {}),
+        ...(data.fallbackReason !== undefined ? { fallbackReason: data.fallbackReason } : {}),
+      });
     } catch (error) {
       toastManager.add({
         type: "error",
-        title: thrownErrorMessage(error),
+        title: m(msg("Could not save design edit")),
+        description: thrownErrorMessage(error),
       });
     }
   };
@@ -1270,6 +1316,7 @@ export function PreviewView({
     readonly componentName?: string | null;
     readonly tagName: string;
     readonly className: string | null;
+    readonly alt?: string | null | undefined;
     readonly selector: string | null;
     readonly source: SourceLocation | null;
     readonly breadcrumb: ReadonlyArray<string>;
@@ -1297,6 +1344,7 @@ export function PreviewView({
       computedStyles: el.computedStyles ?? null,
       tagName: el.tagName,
       className: el.className,
+      alt: el.alt ?? null,
       selector: el.selector,
       ...(el.breadcrumb.length > 0 ? { breadcrumb: el.breadcrumb } : {}),
     });
@@ -1537,23 +1585,33 @@ export function PreviewView({
     componentName: el.componentName ?? null,
     tagName: el.tagName || "div",
     className: el.className ?? null,
+    alt: el.alt ?? null,
     textPreview: el.textContent ?? null,
     selector: el.selector ?? null,
   });
 
+  const notifyPreviewOnlyNoWorkspace = () => {
+    toastManager.add({
+      type: "warning",
+      title: gt`Edit applied in preview only`,
+      description: gt`No workspace folder is linked to save changes to disk.`,
+    });
+  };
+
   const recordDesignPersistOutcome = (
     summary: string,
     fallbackAt: SourceLocation | null,
-    snapshots: ReadonlyArray<DesignEditHistoryFile>,
-    resolvedAt?: SourceLocation,
+    outcome: DesignApplyOutcome,
     updateSource = true,
     refreshLayers = true,
   ) => {
-    if (updateSource && resolvedAt) setSelectedDesignSource(resolvedAt);
-    if (snapshots.length > 0) {
-      pushDesignEditHistory({ summary, files: snapshots });
+    if (updateSource && outcome.resolvedAt && outcome.status !== "css-fallback") {
+      setSelectedDesignSource(outcome.resolvedAt);
     }
-    const at = resolvedAt ?? fallbackAt;
+    if (outcome.snapshots.length > 0) {
+      pushDesignEditHistory({ summary, files: outcome.snapshots });
+    }
+    const at = outcome.resolvedAt ?? fallbackAt;
     recordVisualEdit({
       file: at?.file ?? "live-preview",
       line: at?.line ?? 1,
@@ -1580,7 +1638,11 @@ export function PreviewView({
     }) => {
       applyPickedElement({ ...payload.element, rect: null });
       const el = getDesignWorkspaceState().selectedElement;
-      if (!el || !activeWorkspaceRoot) return;
+      if (!el) return;
+      if (!activeWorkspaceRoot) {
+        notifyPreviewOnlyNoWorkspace();
+        return;
+      }
       const summary = `move (${payload.translateX}px, ${payload.translateY}px)`;
       const at = el.source ?? selectedDesignSource;
       postDesignApply(
@@ -1597,8 +1659,7 @@ export function PreviewView({
               : {}),
           },
         },
-        (snapshots, resolvedAt) =>
-          recordDesignPersistOutcome(summary, at, snapshots, resolvedAt, true, false),
+        (outcome) => recordDesignPersistOutcome(summary, at, outcome, true, false),
         designAuthHeaders,
       );
     },
@@ -1644,7 +1705,7 @@ export function PreviewView({
     mutateDesignPreview(el.selector, { kind: "css", css });
     const at = el.source ?? selectedDesignSource;
     if (!activeWorkspaceRoot) {
-      recordDesignPersistOutcome(summary, at, [], undefined, true, false);
+      notifyPreviewOnlyNoWorkspace();
       return;
     }
     postDesignApply(
@@ -1656,8 +1717,7 @@ export function PreviewView({
         target: buildDesignTarget(el),
         css,
       },
-      (snapshots, resolvedAt) =>
-        recordDesignPersistOutcome(summary, at, snapshots, resolvedAt, true, false),
+      (outcome) => recordDesignPersistOutcome(summary, at, outcome, true, false),
       designAuthHeaders,
     );
   };
@@ -1673,7 +1733,7 @@ export function PreviewView({
     const summary = `edit text -> "${nextText.slice(0, 40)}"`;
     const at = el.source ?? selectedDesignSource;
     if (!activeWorkspaceRoot) {
-      recordDesignPersistOutcome(summary, at, []);
+      notifyPreviewOnlyNoWorkspace();
       return;
     }
     postDesignApply(
@@ -1686,8 +1746,7 @@ export function PreviewView({
         value: nextText,
         ...(previousText ? { was: previousText } : {}),
       },
-      (snapshots, resolvedAt) =>
-        recordDesignPersistOutcome(summary, at, snapshots, resolvedAt, false),
+      (outcome) => recordDesignPersistOutcome(summary, at, outcome, false),
       designAuthHeaders,
     );
   };
@@ -1703,7 +1762,7 @@ export function PreviewView({
     mutateDesignPreview(el.selector, { kind: "reorder-sibling", direction });
     const summary = `reorder sibling ${direction}`;
     if (!activeWorkspaceRoot) {
-      recordDesignPersistOutcome(summary, at, [], undefined, false);
+      notifyPreviewOnlyNoWorkspace();
       return;
     }
     postDesignApply(
@@ -1715,8 +1774,7 @@ export function PreviewView({
         target: buildDesignTarget(el),
         direction,
       },
-      (snapshots, resolvedAt) =>
-        recordDesignPersistOutcome(summary, at, snapshots, resolvedAt, false),
+      (outcome) => recordDesignPersistOutcome(summary, at, outcome, false),
       designAuthHeaders,
     );
   };

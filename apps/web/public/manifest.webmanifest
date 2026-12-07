@@ -1,7 +1,7 @@
 {
   "id": "/",
-  "name": "T3 Code",
-  "short_name": "T3 Code",
+  "name": "Sandbox",
+  "short_name": "Sandbox",
   "start_url": "/",
   "scope": "/",
   "display": "standalone",

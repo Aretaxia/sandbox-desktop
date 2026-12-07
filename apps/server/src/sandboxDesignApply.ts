@@ -7,6 +7,7 @@ import * as Schema from "effect/Schema";
 import * as ChildProcess from "effect/process/ChildProcess";
 import * as ChildProcessSpawner from "effect/process/ChildProcessSpawner";
 import {
+  offsetOf,
   openTagEnd,
   stylePatch,
   type LiveAt,
@@ -51,6 +52,7 @@ const LiveTargetSchema = Schema.Struct({
   componentName: Schema.optional(Schema.NullOr(Schema.String)),
   tagName: Schema.String,
   className: Schema.optional(Schema.NullOr(Schema.String)),
+  alt: Schema.optional(Schema.NullOr(Schema.String)),
   textPreview: Schema.optional(Schema.NullOr(Schema.String)),
   selector: Schema.optional(Schema.NullOr(Schema.String)),
 });
@@ -120,14 +122,24 @@ export interface SandboxDesignFileSnapshot {
   readonly after: string;
 }
 
+export type SandboxDesignSaveMode = "jsx" | "css-fallback" | "text-fallback" | "restore";
+
 export type SandboxDesignApplyResponse =
   | {
       readonly ok: true;
+      readonly status: "saved" | "css-fallback";
+      readonly mode: SandboxDesignSaveMode;
       readonly written: ReadonlyArray<string>;
       readonly snapshots: ReadonlyArray<SandboxDesignFileSnapshot>;
       readonly resolvedAt?: LiveAt | undefined;
+      readonly selector?: string | undefined;
+      readonly fallbackReason?: string | undefined;
     }
-  | { readonly ok: false; readonly reason: string };
+  | {
+      readonly ok: false;
+      readonly status: "unmatched" | "skipped";
+      readonly reason: string;
+    };
 
 function isWithinRoot(
   pathSvc: Path.Path,
@@ -319,8 +331,81 @@ function sourceContainsNeedle(source: string, propName: string, needlePrefix: st
   return false;
 }
 
+function hasTopLevelComma(openTag: string): boolean {
+  let quote = "";
+  let depth = 0;
+  for (let i = 1; i < openTag.length - 1; i += 1) {
+    const ch = openTag[i]!;
+    if (quote) {
+      if (ch === "\\" && i + 1 < openTag.length) {
+        i += 1;
+        continue;
+      }
+      if (ch === quote) quote = "";
+      continue;
+    }
+    if (ch === '"' || ch === "'" || ch === "`") {
+      quote = ch;
+    } else if (ch === "{" || ch === "(" || ch === "[") {
+      depth += 1;
+    } else if ((ch === "}" || ch === ")" || ch === "]") && depth > 0) {
+      depth -= 1;
+    } else if (ch === "," && depth === 0) {
+      return true;
+    }
+  }
+  return false;
+}
+
+function matchAttrValueNeedle(
+  openTag: string,
+  source: string,
+  attrNames: ReadonlyArray<string>,
+  needle: string,
+  needlePrefix: string,
+): boolean {
+  if (needlePrefix.length < 2) return false;
+  const namesGroup = attrNames.map(escapeRegExp).join("|");
+  const attrPattern = new RegExp(
+    `\\b(?:${namesGroup})=(?:(['"])((?:\\\\.|(?!\\1)[^\\\\\\r\\n])*?)\\1|\\{\\s*(['"\`])((?:\\\\.|(?!\\3)[^\\\\\\r\\n])*?)\\3\\s*\\}|\\{([A-Za-z_$][\\w$.]*)\\})`,
+    "g",
+  );
+  for (const match of openTag.matchAll(attrPattern)) {
+    const literal = match[2] ?? match[4];
+    if (literal !== undefined) {
+      const norm = normalizeMatchText(literal);
+      if (
+        norm.length >= 2 &&
+        (norm.includes(needlePrefix) || (norm.length >= 4 && needle.includes(norm.slice(0, 32))))
+      ) {
+        return true;
+      }
+      continue;
+    }
+    const expr = match[5];
+    const propName = expr?.split(".").pop();
+    if (
+      propName &&
+      needlePrefix.length >= 3 &&
+      sourceContainsNeedle(source, propName, needlePrefix)
+    ) {
+      return true;
+    }
+  }
+  return false;
+}
+
+interface ResolvedJsxTarget {
+  readonly at: LiveAt;
+  readonly tagName: string;
+  readonly isCustomComponent: boolean;
+  readonly fileSource: string;
+  readonly offset: number;
+}
+
 const JSX_EXTENSIONS = new Set([".tsx", ".jsx"]);
 const TEXT_FALLBACK_EXTENSIONS = new Set([".tsx", ".jsx", ".ts", ".js"]);
+const CSS_EXTENSIONS = new Set([".css"]);
 
 const resolveTargetInWorkspace = Effect.fnUntraced(function* (
   realRoot: string,
@@ -348,12 +433,18 @@ const resolveTargetInWorkspace = Effect.fnUntraced(function* (
   const classTokens = (target.className ?? "").split(/\s+/).filter((c) => c.length >= 2);
   const needle = normalizeMatchText(target.textPreview ?? "").slice(0, 80);
   const needlePrefix = needle.slice(0, 36);
+  const altNeedle = normalizeMatchText(target.alt ?? "").slice(0, 80);
+  const altPrefix = altNeedle.slice(0, 36);
 
-  const tagPattern = new RegExp(`<${escapeRegExp(tagName)}(?=[\\s/>])`, "g");
+  // Match either the literal HTML tag or any PascalCase custom React component (including Member.Sub).
+  const tagPattern = new RegExp(
+    `<(${escapeRegExp(tagName)}|[A-Z][A-Za-z0-9_]*(?:\\.[A-Z][A-Za-z0-9_]*)*)(?=[\\s/>])`,
+    "g",
+  );
   let bestScore = 0;
   let bestFile = "";
   let bestSource = "";
-  let bestMatches: Array<{ start: number; score: number }> = [];
+  let bestMatches: Array<{ start: number; score: number; matchedTag: string }> = [];
 
   for (const relPath of sortedFiles) {
     const fullPath = pathSvc.resolve(realRoot, relPath);
@@ -375,62 +466,108 @@ const resolveTargetInWorkspace = Effect.fnUntraced(function* (
       }
     }
 
-    const candidates: Array<{ start: number; score: number }> = [];
+    const candidates: Array<{ start: number; score: number; matchedTag: string }> = [];
     for (const match of source.matchAll(tagPattern)) {
+      const matchedTag = match[1]!;
+      const isCustom = /^[A-Z]/.test(matchedTag);
       const start = match.index;
       if (start > 0 && /[A-Za-z0-9_$]/.test(source[start - 1]!)) continue;
       const tagEnd = openTagEnd(source, start);
       if (tagEnd < 0) continue;
       const openTag = source.slice(start, tagEnd + 1);
+      if (isCustom && hasTopLevelComma(openTag)) continue;
+
       const isSelfClosing = openTag.endsWith("/>");
-      const closeIdx = isSelfClosing ? -1 : source.indexOf(`</${tagName}>`, tagEnd + 1);
+      const closeIdx = isSelfClosing ? -1 : source.indexOf(`</${matchedTag}>`, tagEnd + 1);
+      if (isCustom && !isSelfClosing && closeIdx < 0 && !openTag.includes("=")) continue;
+
       const innerSnippet = isSelfClosing
         ? ""
         : source.slice(tagEnd + 1, closeIdx >= 0 ? Math.min(closeIdx, tagEnd + 400) : tagEnd + 400);
 
-      let score = fileBonus;
+      let identifierScore = 0;
       if (
         targetId &&
         new RegExp(`\\bid=(?:"${escapeRegExp(targetId)}"|'${escapeRegExp(targetId)}')`).test(
           openTag,
         )
       ) {
-        score += 80;
+        identifierScore += 80;
       }
 
-      let matchedClass = false;
+      let matchedClasses = 0;
       for (const tok of classTokens) {
         if (new RegExp(`(?:^|[\\s"'\`{])${escapeRegExp(tok)}(?:$|[\\s"'\`}])`).test(openTag)) {
-          if (!matchedClass) {
-            score += 100;
-            matchedClass = true;
-          }
-          if (tok.length >= 10) score += 5;
+          matchedClasses += 1;
+          identifierScore += matchedClasses === 1 ? 100 : 10;
+          if (tok.length >= 10) identifierScore += 5;
         }
       }
 
-      if (needlePrefix.length >= 3 && innerSnippet) {
-        const plainInner = normalizeMatchText(innerSnippet.replace(/<[^>]*>/g, " "));
-        if (
-          plainInner.length >= 3 &&
-          (plainInner.includes(needlePrefix) ||
-            (plainInner.length >= 6 && needle.includes(plainInner.slice(0, 32))))
-        ) {
-          score += 65;
-        } else {
-          for (const expr of innerSnippet.matchAll(/\{([A-Za-z_$][\w$.]*)\}/g)) {
-            const propName = expr[1]!.split(".").pop();
-            if (propName && sourceContainsNeedle(source, propName, needlePrefix)) {
-              score += 110;
-              break;
+      if (
+        altPrefix.length >= 2 &&
+        matchAttrValueNeedle(openTag, source, ["alt"], altNeedle, altPrefix)
+      ) {
+        identifierScore += 85;
+      } else if (
+        tagName === "img" &&
+        needlePrefix.length >= 3 &&
+        matchAttrValueNeedle(openTag, source, ["alt"], needle, needlePrefix)
+      ) {
+        identifierScore += 80;
+      }
+
+      if (needlePrefix.length >= 3) {
+        let matchedText = false;
+        if (innerSnippet) {
+          const plainInner = normalizeMatchText(innerSnippet.replace(/<[^>]*>/g, " "));
+          if (
+            plainInner.length >= 3 &&
+            (plainInner.includes(needlePrefix) ||
+              (plainInner.length >= 6 && needle.includes(plainInner.slice(0, 32))))
+          ) {
+            identifierScore += 65;
+            matchedText = true;
+          } else {
+            for (const expr of innerSnippet.matchAll(/\{([A-Za-z_$][\w$.]*)\}/g)) {
+              const propName = expr[1]!.split(".").pop();
+              if (propName && sourceContainsNeedle(source, propName, needlePrefix)) {
+                identifierScore += 110;
+                matchedText = true;
+                break;
+              }
             }
           }
         }
+        if (
+          !matchedText &&
+          isCustom &&
+          matchAttrValueNeedle(
+            openTag,
+            source,
+            ["label", "title", "text", "caption", "placeholder", "aria-label"],
+            needle,
+            needlePrefix,
+          )
+        ) {
+          identifierScore += 60;
+        }
       }
 
-      if (score > fileBonus) {
-        candidates.push({ start, score });
+      if (identifierScore <= 0) continue;
+
+      let score = fileBonus + identifierScore;
+      if (isCustom && compName) {
+        if (matchedTag === compName) {
+          score += 55;
+        } else if (matchedTag.endsWith(`.${compName}`)) {
+          score += 45;
+        }
+      } else if (!isCustom && matchedTag === tagName) {
+        score += 20;
       }
+
+      candidates.push({ start, score, matchedTag });
     }
 
     if (candidates.length === 0) continue;
@@ -448,7 +585,515 @@ const resolveTargetInWorkspace = Effect.fnUntraced(function* (
     bestMatches.length > 1 && nthIndex >= 1
       ? bestMatches[Math.min(nthIndex - 1, bestMatches.length - 1)]!
       : bestMatches[0]!;
-  return offsetToLiveAt(bestSource, picked.start, bestFile);
+  return {
+    at: offsetToLiveAt(bestSource, picked.start, bestFile),
+    tagName: picked.matchedTag,
+    isCustomComponent: /^[A-Z]/.test(picked.matchedTag),
+    fileSource: bestSource,
+    offset: picked.start,
+  } satisfies ResolvedJsxTarget;
+});
+
+function isInsideMapCallback(source: string, targetOffset: number): boolean {
+  const limit = Math.min(source.length, Math.max(0, targetOffset));
+  const parenStack: boolean[] = [];
+  let i = 0;
+
+  while (i < limit) {
+    const ch = source[i]!;
+    if (ch === "'" || ch === '"' || ch === "`") {
+      const quote = ch;
+      i += 1;
+      while (i < limit) {
+        if (source[i] === "\\") {
+          i += 2;
+          continue;
+        }
+        if (source[i] === quote) {
+          i += 1;
+          break;
+        }
+        i += 1;
+      }
+      continue;
+    }
+    if (ch === "/" && source[i + 1] === "/") {
+      i += 2;
+      while (i < limit && source[i] !== "\n") i += 1;
+      continue;
+    }
+    if (ch === "/" && source[i + 1] === "*") {
+      i += 2;
+      while (i < limit && !(source[i] === "*" && source[i + 1] === "/")) i += 1;
+      i += 2;
+      continue;
+    }
+    if (ch === "(") {
+      const before = source.slice(Math.max(0, i - 24), i);
+      const isMapCall = /\.\s*(?:map|flatMap)\s*$/.test(before);
+      parenStack.push(isMapCall);
+      i += 1;
+      continue;
+    }
+    if (ch === ")") {
+      parenStack.pop();
+      i += 1;
+      continue;
+    }
+    i += 1;
+  }
+
+  return parenStack.some(Boolean);
+}
+
+function readBalanced(
+  source: string,
+  openIndex: number,
+  openChar: string,
+  closeChar: string,
+): string | null {
+  if (source[openIndex] !== openChar) return null;
+  let depth = 0;
+  let quote = "";
+  for (let i = openIndex; i < source.length; i += 1) {
+    const ch = source[i]!;
+    if (quote) {
+      if (ch === "\\") {
+        i += 1;
+        continue;
+      }
+      if (ch === quote) quote = "";
+      continue;
+    }
+    if (ch === "'" || ch === '"' || ch === "`") {
+      quote = ch;
+    } else if (ch === openChar) {
+      depth += 1;
+    } else if (ch === closeChar) {
+      depth -= 1;
+      if (depth === 0) {
+        return source.slice(openIndex, i + 1);
+      }
+    }
+  }
+  return null;
+}
+
+function checkComponentSignatureAcceptsProp(
+  source: string,
+  componentName: string,
+  propName: "style" | "className",
+): boolean | null {
+  const simpleName = componentName.split(".").pop() ?? componentName;
+  const escapedName = escapeRegExp(simpleName);
+  const patterns = [
+    new RegExp(`\\bfunction\\s+${escapedName}\\s*(?:<[^>]*>)?\\s*\\(`),
+    new RegExp(
+      `\\bconst\\s+${escapedName}\\s*(?::[^=]+)?=\\s*(?:(?:React\\.)?(?:memo|forwardRef)\\s*(?:<[^>]*>)?\\s*\\(\\s*)*(?:function(?:\\s+[A-Za-z_$][\\w$]*)?\\s*)?(?:<[^>]*>)?\\s*\\(`,
+    ),
+  ];
+
+  for (const pattern of patterns) {
+    const match = source.match(pattern);
+    if (!match || match.index === undefined) continue;
+    const parenIdx = match.index + match[0].length - 1;
+    const paramsBlock = readBalanced(source, parenIdx, "(", ")");
+    if (!paramsBlock) continue;
+    const inner = paramsBlock.slice(1, -1).trim();
+    if (!inner) return false;
+
+    if (inner.startsWith("{")) {
+      const destructured = readBalanced(inner, 0, "{", "}");
+      if (!destructured) return true;
+      if (/\.\.\.\s*[A-Za-z_$][\w$]*/.test(destructured)) return true;
+      return new RegExp(`\\b${escapeRegExp(propName)}\\b`).test(destructured);
+    }
+
+    const firstParamMatch = inner.match(/^([A-Za-z_$][\w$]*)/);
+    if (!firstParamMatch?.[1]) return true;
+    const paramName = firstParamMatch[1];
+    const bodyWindow = source.slice(
+      parenIdx + paramsBlock.length,
+      parenIdx + paramsBlock.length + 2500,
+    );
+    const escapedParam = escapeRegExp(paramName);
+    if (
+      new RegExp(`\\.\\.\\.\\s*${escapedParam}\\b`).test(bodyWindow) ||
+      new RegExp(`\\b${escapedParam}\\s*\\??\\.\\s*${escapeRegExp(propName)}\\b`).test(
+        bodyWindow,
+      ) ||
+      new RegExp(`\\b${escapedParam}\\s*\\[\\s*['"]${escapeRegExp(propName)}['"]\\s*\\]`).test(
+        bodyWindow,
+      )
+    ) {
+      return true;
+    }
+    const destructFromParam = bodyWindow.match(
+      new RegExp(`\\{([\\s\\S]{0,400}?)\\}\\s*=\\s*${escapedParam}\\b`),
+    );
+    if (destructFromParam?.[1]) {
+      const fields = destructFromParam[1];
+      if (/\.\.\.\s*[A-Za-z_$][\w$]*/.test(fields)) return true;
+      if (new RegExp(`\\b${escapeRegExp(propName)}\\b`).test(fields)) return true;
+    }
+    return false;
+  }
+
+  return null;
+}
+
+const IMPORT_RESOLUTION_CANDIDATES = [
+  "",
+  ".tsx",
+  ".ts",
+  ".jsx",
+  ".js",
+  "/index.tsx",
+  "/index.ts",
+  "/index.jsx",
+  "/index.js",
+] as const;
+
+const componentAcceptsProp = Effect.fnUntraced(function* (
+  realRoot: string,
+  usageFile: string,
+  usageSource: string,
+  componentName: string,
+  propName: "style" | "className",
+) {
+  const inlineResult = checkComponentSignatureAcceptsProp(usageSource, componentName, propName);
+  if (inlineResult !== null) return inlineResult;
+
+  const fs = yield* FileSystem.FileSystem;
+  const pathSvc = yield* Path.Path;
+  const rootName = componentName.split(".")[0]!;
+  const escapedRoot = escapeRegExp(rootName);
+
+  const importPattern = new RegExp(
+    `import\\s+(?:${escapedRoot}\\b(?:\\s*,\\s*\\{[^}]*\\})?|\\{[^}]*\\b(?:(?:[A-Za-z_$][\\w$]*\\s+as\\s+)?${escapedRoot})\\b[^}]*\\})\\s+from\\s+['"]([^'"]+)['"]`,
+  );
+  const importMatch = usageSource.match(importPattern);
+  const spec = importMatch?.[1];
+  if (!spec) return true;
+
+  const isRelative = spec.startsWith("./") || spec.startsWith("../");
+  const isAlias = spec.startsWith("@/") || spec.startsWith("~/");
+  if (!isRelative && !isAlias) return true;
+
+  const usageDir = pathSvc.dirname(usageFile);
+  const basePath = isAlias
+    ? `src/${spec.slice(2)}`
+    : pathSvc.join(usageDir, spec).replace(/\\/g, "/");
+
+  for (const suffix of IMPORT_RESOLUTION_CANDIDATES) {
+    const candidateRel = `${basePath}${suffix}`;
+    const resolved = yield* resolveContainedSourceFile(realRoot, candidateRel).pipe(
+      Effect.orElseSucceed(() => ""),
+    );
+    if (!resolved) continue;
+    const defSource = yield* fs.readFileString(resolved).pipe(Effect.orElseSucceed(() => ""));
+    if (!defSource) continue;
+    const defResult = checkComponentSignatureAcceptsProp(defSource, componentName, propName);
+    if (defResult !== null) return defResult;
+  }
+
+  return true;
+});
+
+const UTILITY_CLASS_RE =
+  /^(?:flex|inline-flex|grid|inline-grid|block|inline-block|inline|hidden|contents|relative|absolute|fixed|sticky|static|container|mx-auto|my-auto|sr-only|not-sr-only|truncate|(?:min-|max-)?(?:w|h|size)-|(?:p|px|py|pt|pr|pb|pl|m|mx|my|mt|mr|mb|ml|gap|space-[xy]|inset|top|right|bottom|left|z|order|col|row|flex|grow|shrink|basis|items|justify|self|content|place|text|font|leading|tracking|bg|border|rounded|shadow|ring|outline|opacity|transition|duration|ease|animate|scale|rotate|translate|cursor|select|pointer-events|overflow|whitespace|break|align)(?:$|-))/i;
+
+const UNSAFE_SELECTOR_RE = /[{};@\r\n]|\/\*|\*\//;
+
+function isSemanticClassToken(token: string): boolean {
+  const clean = token.replace(/\\(.)/g, "$1").trim();
+  if (clean.length < 2) return false;
+  if (clean.includes(":")) return false;
+  return !UTILITY_CLASS_RE.test(clean);
+}
+
+function buildSafeCssFallbackSelector(target: SandboxDesignTarget | undefined): string | null {
+  if (!target) return null;
+  const rawSelector = target.selector?.trim() ?? "";
+  if (rawSelector && rawSelector.length <= 240 && !UNSAFE_SELECTOR_RE.test(rawSelector)) {
+    const hasId = /#[A-Za-z_-][\w\\-]*/.test(rawSelector);
+    if (hasId) return rawSelector;
+
+    const classMatches = [...rawSelector.matchAll(/\.([A-Za-z_-][\w\\-]*)/g)].map((m) => m[1]!);
+    const hasSemanticClass = classMatches.some(isSemanticClassToken);
+    if (hasSemanticClass) return rawSelector;
+  }
+
+  const classTokens = (target.className ?? "").split(/\s+/).filter(Boolean);
+  const semantic = classTokens.find(isSemanticClassToken);
+  if (semantic && !UNSAFE_SELECTOR_RE.test(semantic)) {
+    const tag = target.tagName.trim().toLowerCase();
+    const safeTag = /^[a-z][a-z0-9-]*$/.test(tag) ? tag : "";
+    return safeTag ? `${safeTag}.${semantic}` : `.${semantic}`;
+  }
+
+  return null;
+}
+
+const PREFERRED_GLOBAL_SHEETS = [
+  "src/index.css",
+  "src/app.css",
+  "src/App.css",
+  "src/styles.css",
+  "src/style.css",
+  "src/global.css",
+  "src/styles/global.css",
+  "src/styles/globals.css",
+  "src/styles/app.css",
+  "src/assets/main.css",
+  "app/globals.css",
+  "src/app/globals.css",
+  "styles/globals.css",
+  "app/app.css",
+] as const;
+
+const ENTRY_FILES = [
+  "src/main.tsx",
+  "src/main.ts",
+  "src/main.jsx",
+  "src/main.js",
+  "src/App.tsx",
+  "src/App.jsx",
+  "app/layout.tsx",
+  "app/layout.jsx",
+  "src/app/layout.tsx",
+  "src/app/layout.jsx",
+] as const;
+
+const CSS_IMPORT_RE = /import\s+['"]([^'"]+\.css)['"]/g;
+
+function resolveImportedRelPath(fromFile: string, spec: string): string | null {
+  if (spec.endsWith(".module.css")) return null;
+  if (spec.startsWith("@/") || spec.startsWith("~/")) {
+    return `src/${spec.slice(2)}`;
+  }
+  if (!spec.startsWith("./") && !spec.startsWith("../")) {
+    return null;
+  }
+  const parts = fromFile.replace(/\\/g, "/").split("/").slice(0, -1);
+  for (const piece of spec.split("/")) {
+    if (piece === "..") {
+      if (parts.length === 0) return null;
+      parts.pop();
+    } else if (piece !== "." && piece !== "") {
+      parts.push(piece);
+    }
+  }
+  return parts.join("/");
+}
+
+const resolveFallbackStylesheet = Effect.fnUntraced(function* (
+  realRoot: string,
+  preferredSourceFile: string | null,
+) {
+  const fs = yield* FileSystem.FileSystem;
+
+  const tryExistingSheet = Effect.fnUntraced(function* (relPath: string) {
+    if (!relPath || relPath.endsWith(".module.css")) return null;
+    const resolved = yield* resolveContainedSourceFile(realRoot, relPath).pipe(
+      Effect.orElseSucceed(() => ""),
+    );
+    if (!resolved) return null;
+    return relPath.replace(/\\/g, "/");
+  });
+
+  if (preferredSourceFile) {
+    const sourcePath = yield* resolveContainedSourceFile(realRoot, preferredSourceFile).pipe(
+      Effect.orElseSucceed(() => ""),
+    );
+    if (sourcePath) {
+      const source = yield* fs.readFileString(sourcePath).pipe(Effect.orElseSucceed(() => ""));
+      for (const match of source.matchAll(CSS_IMPORT_RE)) {
+        const rel = resolveImportedRelPath(preferredSourceFile, match[1]!);
+        if (!rel) continue;
+        const found = yield* tryExistingSheet(rel);
+        if (found) return found;
+      }
+    }
+  }
+
+  for (const candidate of PREFERRED_GLOBAL_SHEETS) {
+    const found = yield* tryExistingSheet(candidate);
+    if (found) return found;
+  }
+
+  for (const entry of ENTRY_FILES) {
+    const entryPath = yield* resolveContainedSourceFile(realRoot, entry).pipe(
+      Effect.orElseSucceed(() => ""),
+    );
+    if (!entryPath) continue;
+    const entrySource = yield* fs.readFileString(entryPath).pipe(Effect.orElseSucceed(() => ""));
+    for (const match of entrySource.matchAll(CSS_IMPORT_RE)) {
+      const rel = resolveImportedRelPath(entry, match[1]!);
+      if (!rel) continue;
+      const found = yield* tryExistingSheet(rel);
+      if (found) return found;
+    }
+  }
+
+  const allCss = yield* walkWorkspaceFiles(realRoot, CSS_EXTENSIONS);
+  const nonModuleCss = allCss.filter((f) => !f.endsWith(".module.css"));
+  if (nonModuleCss.length === 0) return null;
+
+  const ranked = [...nonModuleCss].sort((a, b) => {
+    const score = (p: string) => {
+      const base = p.split("/").pop()?.toLowerCase() ?? "";
+      if (base === "index.css" || base === "globals.css" || base === "global.css") return 0;
+      if (
+        base === "app.css" ||
+        base === "styles.css" ||
+        base === "style.css" ||
+        base === "main.css"
+      ) {
+        return 1;
+      }
+      return 2;
+    };
+    const diff = score(a) - score(b);
+    return diff !== 0 ? diff : a.length - b.length;
+  });
+  return ranked[0] ?? null;
+});
+
+function parseCssDeclarations(block: string): Map<string, string> {
+  const decls = new Map<string, string>();
+  for (const part of block.split(";")) {
+    const colon = part.indexOf(":");
+    if (colon <= 0) continue;
+    const prop = part.slice(0, colon).trim();
+    const val = part.slice(colon + 1).trim();
+    if (prop && val) decls.set(prop, val);
+  }
+  return decls;
+}
+
+function formatCssRule(selector: string, decls: ReadonlyMap<string, string>, indent = ""): string {
+  const lines = [...decls].map(([prop, value]) => `${indent}  ${prop}: ${value};`);
+  return `${indent}${selector} {\n${lines.join("\n")}\n${indent}}`;
+}
+
+function upsertCssRule(body: string, selector: string, css: Record<string, string>): string {
+  const rulePattern = new RegExp(`(^|\\n)([ \\t]*)${escapeRegExp(selector)}\\s*\\{([^}]*)\\}`, "g");
+  const matches = [...body.matchAll(rulePattern)];
+  // Only match top-level rules (not inside @media blocks).
+  const topLevel = matches
+    .filter((m) => {
+      let depth = 0;
+      for (let i = 0; i < m.index; i += 1) {
+        if (body[i] === "{") depth += 1;
+        else if (body[i] === "}" && depth > 0) depth -= 1;
+      }
+      return depth === 0;
+    })
+    .pop();
+
+  const decls = topLevel ? parseCssDeclarations(topLevel[3]!) : new Map<string, string>();
+  for (const [prop, value] of Object.entries(css)) {
+    if (value === "") decls.delete(prop);
+    else decls.set(prop, value);
+  }
+
+  if (topLevel) {
+    if (decls.size === 0) {
+      return (
+        body.slice(0, topLevel.index) +
+        body.slice(topLevel.index + topLevel[0].length).replace(/^\n(?=\s*\n)/, "")
+      );
+    }
+    const replacement = formatCssRule(selector, decls, topLevel[2]!);
+    return (
+      body.slice(0, topLevel.index) +
+      topLevel[1]! +
+      replacement +
+      body.slice(topLevel.index + topLevel[0].length)
+    );
+  }
+
+  if (decls.size === 0) return body;
+  const head = body.trimEnd();
+  return `${head}${head ? "\n\n" : ""}${formatCssRule(selector, decls)}\n`;
+}
+
+const applyCssFallback = Effect.fnUntraced(function* (
+  realRoot: string,
+  target: SandboxDesignTarget | undefined,
+  css: Record<string, string> | undefined,
+  preferredSourceFile: string | null,
+  fallbackReason: string,
+) {
+  if (!css || Object.keys(css).length === 0) {
+    return {
+      ok: false as const,
+      status: "skipped" as const,
+      reason: `Applied live in preview. ${fallbackReason} (no CSS properties to fall back).`,
+    };
+  }
+
+  const selector = buildSafeCssFallbackSelector(target);
+  if (!selector) {
+    return {
+      ok: false as const,
+      status: "unmatched" as const,
+      reason: `Applied live in preview. ${fallbackReason} and no specific CSS selector is available.`,
+    };
+  }
+
+  const sheetRelPath = yield* resolveFallbackStylesheet(realRoot, preferredSourceFile);
+  if (!sheetRelPath) {
+    return {
+      ok: false as const,
+      status: "skipped" as const,
+      reason: `Applied live in preview. ${fallbackReason} and no project stylesheet was found for CSS fallback.`,
+    };
+  }
+
+  const fs = yield* FileSystem.FileSystem;
+  const fullSheetPath = yield* resolveContainedSourceFile(realRoot, sheetRelPath);
+  const before = yield* fs
+    .readFileString(fullSheetPath)
+    .pipe(
+      Effect.mapError(
+        (cause) => new SandboxDesignApplyError({ message: "Failed to read stylesheet", cause }),
+      ),
+    );
+  const after = upsertCssRule(before, selector, css);
+  if (after === before) {
+    return {
+      ok: true as const,
+      status: "css-fallback" as const,
+      mode: "css-fallback" as const,
+      written: [] as ReadonlyArray<string>,
+      snapshots: [] as ReadonlyArray<SandboxDesignFileSnapshot>,
+      resolvedAt: { file: sheetRelPath, line: 1, col: 1 },
+      selector,
+      fallbackReason,
+    };
+  }
+
+  const { written, snapshots } = yield* writeChanges(realRoot, [
+    { path: sheetRelPath, before, after },
+  ]);
+  const ruleIdx = after.lastIndexOf(selector);
+  const resolvedAt =
+    ruleIdx >= 0
+      ? offsetToLiveAt(after, ruleIdx, sheetRelPath)
+      : ({ file: sheetRelPath, line: 1, col: 1 } satisfies LiveAt);
+
+  return {
+    ok: true as const,
+    status: "css-fallback" as const,
+    mode: "css-fallback" as const,
+    written,
+    snapshots,
+    resolvedAt,
+    selector,
+    fallbackReason,
+  };
 });
 
 function escapeForQuote(value: string, quote: string): string {
@@ -513,6 +1158,8 @@ const replaceTextLiteralFallback = Effect.fnUntraced(function* (
       ]);
       return {
         ok: true as const,
+        status: "saved" as const,
+        mode: "text-fallback" as const,
         written,
         snapshots,
         resolvedAt: offsetToLiveAt(after, match.index, relPath),
@@ -533,6 +1180,8 @@ const replaceTextLiteralFallback = Effect.fnUntraced(function* (
       ]);
       return {
         ok: true as const,
+        status: "saved" as const,
+        mode: "text-fallback" as const,
         written,
         snapshots,
         resolvedAt: offsetToLiveAt(after, match.index, relPath),
@@ -543,6 +1192,66 @@ const replaceTextLiteralFallback = Effect.fnUntraced(function* (
   return null;
 });
 
+function normalizeExplicitAtFile(rawFile: string): string {
+  let file = rawFile.trim();
+  if (/^https?:\/\//i.test(file)) {
+    try {
+      const url = new URL(file);
+      file = decodeURIComponent(url.pathname).replace(/^\/+/, "");
+    } catch {
+      return file;
+    }
+  }
+  const queryIdx = file.indexOf("?");
+  if (queryIdx >= 0) file = file.slice(0, queryIdx);
+  return file;
+}
+
+function inspectTagAtLocation(
+  source: string,
+  at: LiveAt,
+): {
+  readonly at: LiveAt;
+  readonly offset: number;
+  readonly tagName: string;
+  readonly isCustomComponent: boolean;
+} | null {
+  const initial = offsetOf(source, at);
+  let start = initial;
+  if (start < 0 || source[start] !== "<") {
+    const lines = source.split("\n");
+    const lineText = lines[at.line - 1];
+    if (!lineText) return null;
+    const lineStart = lines.slice(0, at.line - 1).reduce((sum, l) => sum + l.length + 1, 0);
+    const targetCol = Math.max(0, at.col - 1);
+    let bestOffset = -1;
+    let bestDist = Number.POSITIVE_INFINITY;
+    for (let idx = lineText.indexOf("<"); idx >= 0; idx = lineText.indexOf("<", idx + 1)) {
+      const nextCh = lineText[idx + 1];
+      if (!nextCh || !/[A-Za-z]/.test(nextCh)) continue;
+      const dist = Math.abs(idx - targetCol);
+      if (dist < bestDist) {
+        bestDist = dist;
+        bestOffset = lineStart + idx;
+      }
+    }
+    if (bestOffset < 0) return null;
+    start = bestOffset;
+  }
+  const end = openTagEnd(source, start);
+  if (end < 0) return null;
+  const openTag = source.slice(start, end + 1);
+  const tagMatch = openTag.match(/^<([A-Za-z][A-Za-z0-9_.-]*)/);
+  if (!tagMatch?.[1]) return null;
+  const adjustedAt = start === initial ? at : offsetToLiveAt(source, start, at.file);
+  return {
+    at: adjustedAt,
+    offset: start,
+    tagName: tagMatch[1],
+    isCustomComponent: /^[A-Z]/.test(tagMatch[1]),
+  };
+}
+
 const UNRESOLVED_SOURCE_REASON =
   "Applied live in preview. Could not match a static JSX element on disk.";
 
@@ -550,6 +1259,7 @@ export const applySandboxDesignEdit = Effect.fnUntraced(function* (
   payload: SandboxDesignApplyRequest,
 ) {
   const fs = yield* FileSystem.FileSystem;
+  const pathSvc = yield* Path.Path;
   const realRoot = yield* resolveWorkspaceRoot(payload.workspaceRoot);
 
   const services = yield* Effect.context<FileSystem.FileSystem | Path.Path>();
@@ -562,24 +1272,123 @@ export const applySandboxDesignEdit = Effect.fnUntraced(function* (
       }),
     );
 
-  const resolveAt = Effect.fnUntraced(function* (
+  const resolveExplicitOrWorkspaceTarget = Effect.fnUntraced(function* (
     explicitAt: LiveAt | undefined,
     target: SandboxDesignTarget | undefined,
   ) {
-    if (explicitAt) return explicitAt;
+    if (explicitAt) {
+      const normalizedFile = normalizeExplicitAtFile(explicitAt.file);
+      const isNodeModules = /(?:^|[\\/])node_modules(?:[\\/]|$)/.test(normalizedFile);
+      if (!isNodeModules) {
+        const candidateFile =
+          !target || !normalizedFile.startsWith("/")
+            ? normalizedFile
+            : normalizedFile.replace(/^\/+/, "");
+        const resolvedPath = yield* resolveContainedSourceFile(realRoot, candidateFile).pipe(
+          Effect.catch((err) => {
+            // Preserve strict containment failure when explicit `at` is used without target fallback.
+            if (!target) return Effect.fail(err);
+            return Effect.succeed("");
+          }),
+        );
+        if (resolvedPath) {
+          const relFile = pathSvc.relative(realRoot, resolvedPath).replace(/\\/g, "/");
+          const fileSource = yield* fs
+            .readFileString(resolvedPath)
+            .pipe(Effect.orElseSucceed(() => ""));
+          const inspected = inspectTagAtLocation(fileSource, {
+            file: relFile,
+            line: explicitAt.line,
+            col: explicitAt.col,
+          });
+          if (inspected) {
+            // If explicit `at` points inside a reusable wrapper component whose open tag
+            // doesn't contain the element's className, prefer a matching callsite in the workspace.
+            if (!inspected.isCustomComponent && target?.componentName && target.className) {
+              const tagEnd = openTagEnd(fileSource, inspected.offset);
+              const openTag = tagEnd >= 0 ? fileSource.slice(inspected.offset, tagEnd + 1) : "";
+              const semanticClasses = target.className
+                .split(/\s+/)
+                .filter((tok) => tok.length >= 2 && isSemanticClassToken(tok));
+              const openTagHasClass = semanticClasses.some((tok) => openTag.includes(tok));
+              if (semanticClasses.length > 0 && !openTagHasClass) {
+                const callsite = yield* resolveTargetInWorkspace(realRoot, target);
+                if (callsite && callsite.isCustomComponent) {
+                  return callsite;
+                }
+              }
+            }
+            return {
+              at: inspected.at,
+              tagName: inspected.tagName,
+              isCustomComponent: inspected.isCustomComponent,
+              fileSource,
+              offset: inspected.offset,
+            };
+          }
+          if (!target) {
+            return {
+              at: { file: relFile, line: explicitAt.line, col: explicitAt.col },
+              tagName: "",
+              isCustomComponent: false,
+              fileSource,
+              offset: Math.max(0, offsetOf(fileSource, explicitAt)),
+            };
+          }
+        }
+      }
+    }
     if (!target) return null;
     return yield* resolveTargetInWorkspace(realRoot, target);
   });
 
   if (payload.kind === "style") {
-    const resolvedAt = yield* resolveAt(payload.at, payload.target);
-    if (!resolvedAt) {
-      return { ok: false as const, reason: UNRESOLVED_SOURCE_REASON };
+    const resolved = yield* resolveExplicitOrWorkspaceTarget(payload.at, payload.target);
+    if (!resolved) {
+      if (payload.css && Object.keys(payload.css).length > 0) {
+        return yield* applyCssFallback(
+          realRoot,
+          payload.target,
+          payload.css,
+          null,
+          "Could not match a static JSX element on disk",
+        );
+      }
+      return { ok: false as const, status: "unmatched" as const, reason: UNRESOLVED_SOURCE_REASON };
     }
+
+    const propToCheck = payload.css && Object.keys(payload.css).length > 0 ? "style" : "className";
+    let unsafeJsxReason: string | null = null;
+
+    if (resolved.fileSource && isInsideMapCallback(resolved.fileSource, resolved.offset)) {
+      unsafeJsxReason = "Element is rendered inside a .map() loop";
+    } else if (resolved.isCustomComponent && resolved.fileSource) {
+      const forwards = yield* componentAcceptsProp(
+        realRoot,
+        resolved.at.file,
+        resolved.fileSource,
+        resolved.tagName,
+        propToCheck,
+      );
+      if (!forwards) {
+        unsafeJsxReason = `<${resolved.tagName}> does not forward ${propToCheck}`;
+      }
+    }
+
+    if (unsafeJsxReason) {
+      return yield* applyCssFallback(
+        realRoot,
+        payload.target,
+        payload.css,
+        resolved.at.file,
+        unsafeJsxReason,
+      );
+    }
+
     if (payload.css && Object.keys(payload.css).length > 0) {
       const css = { ...payload.css };
       const result = yield* Effect.tryPromise({
-        try: () => styleAttr(read, resolvedAt, css),
+        try: () => styleAttr(read, resolved.at, css),
         catch: (cause) =>
           new SandboxDesignApplyError({
             message: cause instanceof Error ? cause.message : String(cause),
@@ -587,17 +1396,31 @@ export const applySandboxDesignEdit = Effect.fnUntraced(function* (
           }),
       });
       if (!result.ok) {
-        return { ok: false as const, reason: result.reason };
+        return yield* applyCssFallback(
+          realRoot,
+          payload.target,
+          payload.css,
+          resolved.at.file,
+          result.reason,
+        );
       }
       const { written, snapshots } = yield* writeChanges(realRoot, [result.change]);
-      return { ok: true as const, written, snapshots, resolvedAt };
+      return {
+        ok: true as const,
+        status: "saved" as const,
+        mode: "jsx" as const,
+        written,
+        snapshots,
+        resolvedAt: resolved.at,
+      };
     }
+
     if (!payload.change) {
-      return { ok: false as const, reason: "Missing style change." };
+      return { ok: false as const, status: "skipped" as const, reason: "Missing style change." };
     }
     const change = payload.change;
     const result = yield* Effect.tryPromise({
-      try: () => stylePatch(read, resolvedAt, change as LiveChange),
+      try: () => stylePatch(read, resolved.at, change as LiveChange),
       catch: (cause) =>
         new SandboxDesignApplyError({
           message: cause instanceof Error ? cause.message : String(cause),
@@ -607,18 +1430,26 @@ export const applySandboxDesignEdit = Effect.fnUntraced(function* (
     if (result.files.length === 0) {
       return {
         ok: false as const,
+        status: "skipped" as const,
         reason: result.skipped[0] ?? "No matching element or style change.",
       };
     }
     const { written, snapshots } = yield* writeChanges(realRoot, result.files);
-    return { ok: true as const, written, snapshots, resolvedAt };
+    return {
+      ok: true as const,
+      status: "saved" as const,
+      mode: "jsx" as const,
+      written,
+      snapshots,
+      resolvedAt: resolved.at,
+    };
   }
 
   if (payload.kind === "text") {
-    const resolvedAt = yield* resolveAt(payload.at, payload.target);
-    if (resolvedAt) {
+    const resolved = yield* resolveExplicitOrWorkspaceTarget(payload.at, payload.target);
+    if (resolved) {
       const result = yield* Effect.tryPromise({
-        try: () => literalText(read, resolvedAt, payload.value, payload.was, payload.instance),
+        try: () => literalText(read, resolved.at, payload.value, payload.was, payload.instance),
         catch: (cause) =>
           new SandboxDesignApplyError({
             message: cause instanceof Error ? cause.message : String(cause),
@@ -627,13 +1458,20 @@ export const applySandboxDesignEdit = Effect.fnUntraced(function* (
       });
       if (result.ok) {
         const { written, snapshots } = yield* writeChanges(realRoot, result.changes);
-        return { ok: true as const, written, snapshots, resolvedAt };
+        return {
+          ok: true as const,
+          status: "saved" as const,
+          mode: "jsx" as const,
+          written,
+          snapshots,
+          resolvedAt: resolved.at,
+        };
       }
     }
     if (payload.was) {
       const fallback = yield* replaceTextLiteralFallback(
         realRoot,
-        resolvedAt?.file ?? null,
+        resolved?.at.file ?? null,
         payload.target,
         payload.was,
         payload.value,
@@ -642,7 +1480,7 @@ export const applySandboxDesignEdit = Effect.fnUntraced(function* (
         return fallback;
       }
     }
-    return { ok: false as const, reason: UNRESOLVED_SOURCE_REASON };
+    return { ok: false as const, status: "unmatched" as const, reason: UNRESOLVED_SOURCE_REASON };
   }
 
   if (payload.kind === "restore") {
@@ -660,16 +1498,31 @@ export const applySandboxDesignEdit = Effect.fnUntraced(function* (
       changes.push({ path: targetPath, before, after: file.content });
     }
     const { written, snapshots } = yield* writeChanges(realRoot, changes);
-    return { ok: true as const, written, snapshots, resolvedAt: undefined };
+    return {
+      ok: true as const,
+      status: "saved" as const,
+      mode: "restore" as const,
+      written,
+      snapshots,
+      resolvedAt: undefined,
+    };
   }
 
   if (payload.kind === "reorder-sibling") {
-    const resolvedAt = yield* resolveAt(payload.at, payload.target);
-    if (!resolvedAt) {
-      return { ok: false as const, reason: UNRESOLVED_SOURCE_REASON };
+    const resolved = yield* resolveExplicitOrWorkspaceTarget(payload.at, payload.target);
+    if (!resolved) {
+      return { ok: false as const, status: "unmatched" as const, reason: UNRESOLVED_SOURCE_REASON };
+    }
+    if (resolved.fileSource && isInsideMapCallback(resolved.fileSource, resolved.offset)) {
+      return {
+        ok: false as const,
+        status: "skipped" as const,
+        reason:
+          "Applied live in preview. Reordering items inside a .map() loop is not supported directly in JSX.",
+      };
     }
     const result = yield* Effect.tryPromise({
-      try: () => reorderSibling(read, resolvedAt, payload.direction),
+      try: () => reorderSibling(read, resolved.at, payload.direction),
       catch: (cause) =>
         new SandboxDesignApplyError({
           message: cause instanceof Error ? cause.message : String(cause),
@@ -677,10 +1530,17 @@ export const applySandboxDesignEdit = Effect.fnUntraced(function* (
         }),
     });
     if (!result.ok) {
-      return { ok: false as const, reason: result.reason };
+      return { ok: false as const, status: "skipped" as const, reason: result.reason };
     }
     const { written, snapshots } = yield* writeChanges(realRoot, [result.change]);
-    return { ok: true as const, written, snapshots, resolvedAt };
+    return {
+      ok: true as const,
+      status: "saved" as const,
+      mode: "jsx" as const,
+      written,
+      snapshots,
+      resolvedAt: resolved.at,
+    };
   }
 
   const result = yield* Effect.tryPromise({
@@ -692,10 +1552,17 @@ export const applySandboxDesignEdit = Effect.fnUntraced(function* (
       }),
   });
   if (!result.ok) {
-    return { ok: false as const, reason: result.reason };
+    return { ok: false as const, status: "skipped" as const, reason: result.reason };
   }
   const { written, snapshots } = yield* writeChanges(realRoot, [result.change]);
-  return { ok: true as const, written, snapshots, resolvedAt: undefined };
+  return {
+    ok: true as const,
+    status: "saved" as const,
+    mode: "jsx" as const,
+    written,
+    snapshots,
+    resolvedAt: undefined,
+  };
 });
 
 const MAX_DIFF_CHARS = 32_768;

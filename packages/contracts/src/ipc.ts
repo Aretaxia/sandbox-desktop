@@ -1407,6 +1407,7 @@ export const DesktopPreviewDesignElementPayloadSchema = Schema.Struct({
   tagName: Schema.String,
   componentName: Schema.NullOr(Schema.String),
   className: Schema.NullOr(Schema.String),
+  alt: Schema.optional(Schema.NullOr(Schema.String)),
   textContent: Schema.NullOr(Schema.String),
   selector: Schema.String,
   breadcrumb: Schema.Array(Schema.String),

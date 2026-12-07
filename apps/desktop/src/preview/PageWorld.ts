@@ -1,6 +1,7 @@
 import { getElementContext } from "react-grab/primitives";
 
 import { installPasskeyBridge } from "./PasskeyBridge.ts";
+import { extractReactFiberInfo } from "./ReactFiberInfo.ts";
 
 export interface PageWorldHost {
   /** Absent when this guest has no passkey bridge. */
@@ -16,6 +17,7 @@ export interface PageWorldHost {
 export function installPageWorld(host: PageWorldHost) {
   if (host.invokePasskey) installPasskeyBridge(host.invokePasskey);
   return {
+    reactFiberInfo: (element: Element) => extractReactFiberInfo(element),
     elementContext: async (element: Element) => {
       const context = await getElementContext(element);
       const feegaSrc = element.closest("[data-feega-src]")?.getAttribute("data-feega-src") ?? null;

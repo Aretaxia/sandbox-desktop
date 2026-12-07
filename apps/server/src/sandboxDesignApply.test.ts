@@ -235,3 +235,274 @@ it.effect("replaces referenced constant text literals and auto-resolves sibling 
     );
   }).pipe(Effect.provide(NodeServices.layer)),
 );
+
+const CUSTOM_COMPONENT_SITE_TSX = `import { MarketingImage } from "./MarketingImage";
+import { FeatureBadge } from "./FeatureBadge";
+
+export function MarketingHero() {
+  return (
+    <section className="reader-feature">
+      <MarketingImage
+        className="reader-feature__reads"
+        src="/reads.png"
+        alt="Your reading shelf"
+      />
+      <FeatureBadge className="reader-feature__badge" label="New release" />
+    </section>
+  );
+}
+`;
+
+const MARKETING_IMAGE_TSX = `import type { CSSProperties } from "react";
+
+export function MarketingImage({
+  className,
+  src,
+  alt,
+  style,
+}: {
+  className?: string;
+  src: string;
+  alt: string;
+  style?: CSSProperties;
+}) {
+  return <img className={className} src={src} alt={alt} style={style} />;
+}
+`;
+
+const FEATURE_BADGE_NO_STYLE_TSX = `export function FeatureBadge({ className, label }: { className?: string; label: string }) {
+  return <span className={className}>{label}</span>;
+}
+`;
+
+it.effect("matches custom PascalCase components by componentName, className, and alt", () =>
+  Effect.gen(function* () {
+    const fs = yield* FileSystem.FileSystem;
+    const path = yield* Path.Path;
+    const root = yield* fs.makeTempDirectoryScoped({ prefix: "t3-design-custom-comp-" });
+    const srcDir = path.join(root, "src", "components");
+    yield* fs.makeDirectory(srcDir, { recursive: true });
+    const heroFile = path.join(srcDir, "MarketingHero.tsx");
+    yield* fs.writeFileString(heroFile, CUSTOM_COMPONENT_SITE_TSX);
+    yield* fs.writeFileString(path.join(srcDir, "MarketingImage.tsx"), MARKETING_IMAGE_TSX);
+    yield* fs.writeFileString(path.join(srcDir, "FeatureBadge.tsx"), FEATURE_BADGE_NO_STYLE_TSX);
+
+    const edited = yield* applySandboxDesignEdit({
+      kind: "style",
+      workspaceRoot: root,
+      target: {
+        componentName: "MarketingImage",
+        tagName: "img",
+        className: "reader-feature__reads",
+        alt: "Your reading shelf",
+        selector: "section.reader-feature > img.reader-feature__reads",
+      },
+      css: { "border-radius": "16px" },
+    });
+    expect(edited.ok).toBe(true);
+    if (!edited.ok) return;
+    expect(edited.status).toBe("saved");
+    expect(edited.mode).toBe("jsx");
+    expect(edited.resolvedAt?.file).toBe("src/components/MarketingHero.tsx");
+    expect(yield* fs.readFileString(heroFile)).toContain(`style={{ borderRadius: '16px' }}`);
+
+    // Also matches when componentName is absent (e.g. production build) using alt/className.
+    const editedProd = yield* applySandboxDesignEdit({
+      kind: "style",
+      workspaceRoot: root,
+      target: {
+        componentName: null,
+        tagName: "img",
+        className: null,
+        alt: "Your reading shelf",
+        selector: "section.reader-feature > img",
+      },
+      css: { opacity: "0.9" },
+    });
+    expect(editedProd.ok).toBe(true);
+    if (!editedProd.ok) return;
+    expect(editedProd.status).toBe("saved");
+    expect(editedProd.mode).toBe("jsx");
+    expect(yield* fs.readFileString(heroFile)).toContain(
+      `style={{ borderRadius: '16px', opacity: '0.9' }}`,
+    );
+  }).pipe(Effect.provide(NodeServices.layer)),
+);
+
+it.effect("falls back to stylesheet CSS when custom component does not forward style", () =>
+  Effect.gen(function* () {
+    const fs = yield* FileSystem.FileSystem;
+    const path = yield* Path.Path;
+    const root = yield* fs.makeTempDirectoryScoped({ prefix: "t3-design-no-forward-" });
+    const srcDir = path.join(root, "src", "components");
+    yield* fs.makeDirectory(srcDir, { recursive: true });
+    const heroFile = path.join(srcDir, "MarketingHero.tsx");
+    const cssFile = path.join(root, "src", "index.css");
+    yield* fs.writeFileString(heroFile, CUSTOM_COMPONENT_SITE_TSX);
+    yield* fs.writeFileString(path.join(srcDir, "MarketingImage.tsx"), MARKETING_IMAGE_TSX);
+    yield* fs.writeFileString(path.join(srcDir, "FeatureBadge.tsx"), FEATURE_BADGE_NO_STYLE_TSX);
+    yield* fs.writeFileString(cssFile, `body {\n  margin: 0;\n}\n`);
+
+    const edited = yield* applySandboxDesignEdit({
+      kind: "style",
+      workspaceRoot: root,
+      target: {
+        componentName: "FeatureBadge",
+        tagName: "span",
+        className: "reader-feature__badge",
+        textPreview: "New release",
+        selector: "section.reader-feature > span.reader-feature__badge",
+      },
+      css: { color: "#ff5500" },
+    });
+    expect(edited.ok).toBe(true);
+    if (!edited.ok) return;
+    expect(edited.status).toBe("css-fallback");
+    if (edited.status !== "css-fallback") return;
+    expect(edited.mode).toBe("css-fallback");
+    expect(edited.selector).toBe("section.reader-feature > span.reader-feature__badge");
+    expect(edited.fallbackReason).toContain("FeatureBadge");
+    expect(yield* fs.readFileString(heroFile)).toBe(CUSTOM_COMPONENT_SITE_TSX);
+    expect(yield* fs.readFileString(cssFile)).toContain(
+      `section.reader-feature > span.reader-feature__badge {\n  color: #ff5500;\n}`,
+    );
+
+    const undone = yield* applySandboxDesignEdit({
+      kind: "restore",
+      workspaceRoot: root,
+      files: [{ path: edited.snapshots[0]!.path, content: edited.snapshots[0]!.before }],
+    });
+    expect(undone.ok).toBe(true);
+    expect(yield* fs.readFileString(cssFile)).toBe(`body {\n  margin: 0;\n}\n`);
+  }).pipe(Effect.provide(NodeServices.layer)),
+);
+
+const LOOP_LIST_TSX = `import "./BookList.css";
+
+const BOOKS = [
+  { id: 1, title: "Dune" },
+  { id: 2, title: "Hyperion" },
+];
+
+export function BookList() {
+  return (
+    <ul className="book-list">
+      {BOOKS.map((book) => (
+        <li key={book.id} className="book-list__item">
+          <span>{book.title}</span>
+        </li>
+      ))}
+    </ul>
+  );
+}
+`;
+
+it.effect("uses CSS fallback for .map() loop items and updates the same rule cleanly", () =>
+  Effect.gen(function* () {
+    const fs = yield* FileSystem.FileSystem;
+    const path = yield* Path.Path;
+    const root = yield* fs.makeTempDirectoryScoped({ prefix: "t3-design-loop-css-" });
+    const srcDir = path.join(root, "src");
+    yield* fs.makeDirectory(srcDir, { recursive: true });
+    const listFile = path.join(srcDir, "BookList.tsx");
+    const cssFile = path.join(srcDir, "BookList.css");
+    yield* fs.writeFileString(listFile, LOOP_LIST_TSX);
+    yield* fs.writeFileString(cssFile, `.book-list {\n  list-style: none;\n}\n`);
+
+    const first = yield* applySandboxDesignEdit({
+      kind: "style",
+      workspaceRoot: root,
+      target: {
+        componentName: "BookList",
+        tagName: "li",
+        className: "book-list__item",
+        textPreview: "Hyperion",
+        selector: "ul.book-list > li.book-list__item:nth-of-type(2)",
+      },
+      css: { padding: "12px" },
+    });
+    expect(first.ok).toBe(true);
+    if (!first.ok) return;
+    expect(first.status).toBe("css-fallback");
+    if (first.status !== "css-fallback") return;
+    expect(first.mode).toBe("css-fallback");
+    expect(first.resolvedAt?.file).toBe("src/BookList.css");
+    expect(first.fallbackReason).toContain(".map()");
+    // JSX stays untouched so other loop items are not mutated inline.
+    expect(yield* fs.readFileString(listFile)).toBe(LOOP_LIST_TSX);
+    expect(yield* fs.readFileString(cssFile)).toContain(
+      `ul.book-list > li.book-list__item:nth-of-type(2) {\n  padding: 12px;\n}`,
+    );
+
+    const second = yield* applySandboxDesignEdit({
+      kind: "style",
+      workspaceRoot: root,
+      target: {
+        componentName: "BookList",
+        tagName: "li",
+        className: "book-list__item",
+        textPreview: "Hyperion",
+        selector: "ul.book-list > li.book-list__item:nth-of-type(2)",
+      },
+      css: { color: "#111111" },
+    });
+    expect(second.ok).toBe(true);
+    if (!second.ok) return;
+    expect(second.status).toBe("css-fallback");
+    const cssAfter = yield* fs.readFileString(cssFile);
+    expect(cssAfter).toContain(
+      `ul.book-list > li.book-list__item:nth-of-type(2) {\n  padding: 12px;\n  color: #111111;\n}`,
+    );
+    expect(cssAfter.match(/nth-of-type\(2\)/g)).toHaveLength(1);
+  }).pipe(Effect.provide(NodeServices.layer)),
+);
+
+it.effect(
+  "returns structured unmatched/skipped outcomes when CSS fallback is unsafe or unavailable",
+  () =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const path = yield* Path.Path;
+      const root = yield* fs.makeTempDirectoryScoped({ prefix: "t3-design-unmatched-" });
+      const srcDir = path.join(root, "src");
+      yield* fs.makeDirectory(srcDir, { recursive: true });
+      yield* fs.writeFileString(path.join(srcDir, "index.css"), `body { margin: 0; }\n`);
+
+      // Bare utility/tag selector must NOT write broad global CSS.
+      const unsafeSelector = yield* applySandboxDesignEdit({
+        kind: "style",
+        workspaceRoot: root,
+        target: {
+          componentName: null,
+          tagName: "div",
+          className: "flex p-4",
+          selector: "div.flex",
+        },
+        css: { color: "#ff0000" },
+      });
+      expect(unsafeSelector.ok).toBe(false);
+      if (unsafeSelector.ok) return;
+      expect(unsafeSelector.status).toBe("unmatched");
+      expect(yield* fs.readFileString(path.join(srcDir, "index.css"))).toBe(
+        `body { margin: 0; }\n`,
+      );
+
+      // Specific selector with no stylesheet in workspace returns skipped.
+      const noSheetRoot = yield* fs.makeTempDirectoryScoped({ prefix: "t3-design-nosheet-" });
+      const noSheet = yield* applySandboxDesignEdit({
+        kind: "style",
+        workspaceRoot: noSheetRoot,
+        target: {
+          componentName: null,
+          tagName: "div",
+          className: "hero-banner",
+          selector: "section#hero > div.hero-banner",
+        },
+        css: { color: "#ff0000" },
+      });
+      expect(noSheet.ok).toBe(false);
+      if (noSheet.ok) return;
+      expect(noSheet.status).toBe("skipped");
+      expect(noSheet.reason).toContain("no project stylesheet");
+    }).pipe(Effect.provide(NodeServices.layer)),
+);

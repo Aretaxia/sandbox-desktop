@@ -658,6 +658,7 @@ const DESIGN_PAGE_HELPERS = `
       componentName: reactInfo.component,
       tagName,
       className: rawClass || null,
+      alt: (target.getAttribute("alt") || "").trim().slice(0, 240) || null,
       selector: buildSelector(target) || tagName,
       source,
       breadcrumb,

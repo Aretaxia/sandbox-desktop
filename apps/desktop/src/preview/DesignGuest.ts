@@ -15,6 +15,8 @@ import {
   DESIGN_RPC_RESULT_CHANNEL,
   DESIGN_SELECTED_CHANNEL,
 } from "./GuestProtocol.ts";
+import { pageWorld } from "./PageWorldBridge.ts";
+import { extractReactFiberInfo, type ReactFiberInfo } from "./ReactFiberInfo.ts";
 
 const OVERLAY_ATTR = "data-t3code-design-overlay";
 const SKIP_TAGS = new Set(["SCRIPT", "STYLE", "LINK", "META", "NOSCRIPT", "HEAD", "BR", "HR"]);
@@ -266,24 +268,63 @@ function readComputedStyles(el: Element): DesktopPreviewDesignComputedStyles {
   };
 }
 
+function readReactFiberInfo(el: Element): ReactFiberInfo {
+  try {
+    const fromPage = pageWorld?.reactFiberInfo?.(el);
+    if (fromPage && typeof fromPage === "object") {
+      const componentName =
+        typeof fromPage.componentName === "string" && fromPage.componentName.trim()
+          ? fromPage.componentName.trim()
+          : null;
+      const rawSource = fromPage.source;
+      const source =
+        rawSource &&
+        typeof rawSource === "object" &&
+        typeof rawSource.file === "string" &&
+        rawSource.file.trim() &&
+        typeof rawSource.line === "number" &&
+        Number.isFinite(rawSource.line) &&
+        rawSource.line >= 1
+          ? {
+              file: rawSource.file.trim(),
+              line: Math.floor(rawSource.line),
+              col:
+                typeof rawSource.col === "number" &&
+                Number.isFinite(rawSource.col) &&
+                rawSource.col >= 1
+                  ? Math.floor(rawSource.col)
+                  : 1,
+            }
+          : null;
+      if (componentName || source) {
+        return { componentName, source };
+      }
+    }
+  } catch {}
+  return extractReactFiberInfo(el);
+}
+
 function buildElementPayload(el: Element): DesktopPreviewDesignElementPayload {
   const tag = el.tagName.toLowerCase();
   const cls = getClassList(el).slice(0, 2);
   const info = classifyElement(el);
+  const reactInfo = readReactFiberInfo(el);
   const rawLabel = cls.length ? `${tag}.${cls[0]}` : el.id ? `${tag}#${el.id}` : tag;
   const selector = buildSelector(el);
   const textContent = (el.textContent || "").replace(/\s+/g, " ").trim().slice(0, 240);
+  const alt = (el.getAttribute("alt") || "").trim().slice(0, 240);
   return {
     label: rawLabel,
     displayName: info.displayName,
     kind: info.kind,
     tagName: tag,
-    componentName: null,
+    componentName: reactInfo.componentName,
     className: typeof el.className === "string" ? el.className : null,
+    alt: alt || null,
     textContent: textContent || null,
     selector,
     breadcrumb: selector.split(" > ").filter(Boolean),
-    source: null,
+    source: reactInfo.source,
     computedStyles: readComputedStyles(el),
   };
 }
