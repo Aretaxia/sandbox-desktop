@@ -54,7 +54,7 @@ export function DesignCanvasToolbar({
   return (
     <div
       data-sandbox-design-toolbar
-      className="flex h-10 shrink-0 items-center justify-between gap-2 border-b border-border/70 bg-background/95 px-3 text-xs"
+      className="flex h-10 shrink-0 items-center justify-between gap-2 border-b border-border/70 bg-sidebar/95 px-3 text-xs"
     >
       <div className="flex items-center gap-1">
         {fullPreview ? (
@@ -62,7 +62,7 @@ export function DesignCanvasToolbar({
             type="button"
             onClick={toggleDesignFullPreview}
             aria-label={gt`Exit full-screen preview`}
-            className="inline-flex h-7 items-center gap-1.5 rounded-md border border-primary/50 bg-primary/15 px-2.5 text-2xs font-medium text-primary transition-colors hover:bg-primary/25"
+            className="inline-flex h-7 items-center gap-1.5 rounded-lg border border-primary/50 bg-primary/15 px-2.5 text-2xs font-medium text-primary transition-colors hover:bg-primary/25"
           >
             <EyeOffIcon className="size-3.5" />
             <span>
@@ -74,16 +74,16 @@ export function DesignCanvasToolbar({
             <div
               role="group"
               aria-label={gt`Canvas interaction mode`}
-              className="inline-flex h-7 items-center rounded-md border border-border/70 bg-muted/40 p-0.5 text-2xs font-medium"
+              className="inline-flex h-7 items-center rounded-lg border border-border/70 bg-muted/50 p-0.5 text-2xs font-medium"
             >
               <button
                 type="button"
                 aria-pressed={interactionMode === "design"}
                 onClick={() => setDesignInteractionMode("design")}
                 className={cn(
-                  "inline-flex h-6 items-center gap-1 rounded px-2 transition-colors",
+                  "inline-flex h-6 items-center gap-1 rounded-md px-2 transition-colors",
                   interactionMode === "design"
-                    ? "bg-background text-foreground shadow-xs"
+                    ? "bg-card text-foreground shadow-xs"
                     : "text-muted-foreground hover:text-foreground",
                 )}
               >
@@ -97,9 +97,9 @@ export function DesignCanvasToolbar({
                 aria-pressed={interactionMode === "navigate"}
                 onClick={() => setDesignInteractionMode("navigate")}
                 className={cn(
-                  "inline-flex h-6 items-center gap-1 rounded px-2 transition-colors",
+                  "inline-flex h-6 items-center gap-1 rounded-md px-2 transition-colors",
                   interactionMode === "navigate"
-                    ? "bg-background text-foreground shadow-xs"
+                    ? "bg-card text-foreground shadow-xs"
                     : "text-muted-foreground hover:text-foreground",
                 )}
               >
@@ -150,13 +150,13 @@ export function DesignCanvasToolbar({
           onBlur={() => setUrlDraft(null)}
           placeholder="http://localhost:5173"
           aria-label={gt`Canvas URL`}
-          className="h-7 min-w-0 flex-1 rounded-md border border-border/70 bg-muted/30 px-2.5 font-mono text-2xs text-foreground outline-none focus:border-primary focus:bg-background"
+          className="h-7 min-w-0 flex-1 rounded-lg border border-border/70 bg-background/70 px-2.5 font-mono text-2xs text-foreground outline-none focus:border-primary focus:bg-background"
         />
         <button
           type="button"
           onClick={onReload}
           aria-label={gt`Reload preview`}
-          className="flex size-7 shrink-0 items-center justify-center rounded-md text-muted-foreground hover:bg-muted hover:text-foreground"
+          className="flex size-7 shrink-0 items-center justify-center rounded-lg text-muted-foreground hover:bg-muted hover:text-foreground"
         >
           <RefreshCwIcon className="size-3.5" />
         </button>
@@ -166,7 +166,7 @@ export function DesignCanvasToolbar({
         <div
           role="group"
           aria-label={gt`Viewport presets`}
-          className="inline-flex h-7 items-center rounded-md border border-border/70 bg-muted/40 p-0.5"
+          className="inline-flex h-7 items-center rounded-lg border border-border/70 bg-muted/50 p-0.5"
         >
           {(
             [
@@ -185,9 +185,9 @@ export function DesignCanvasToolbar({
                 aria-pressed={active}
                 onClick={() => onSelectViewport(item.id)}
                 className={cn(
-                  "flex size-6 items-center justify-center rounded transition-colors",
+                  "flex size-6 items-center justify-center rounded-md transition-colors",
                   active
-                    ? "bg-background text-foreground shadow-xs"
+                    ? "bg-card text-foreground shadow-xs"
                     : "text-muted-foreground hover:text-foreground",
                 )}
               >
@@ -203,7 +203,7 @@ export function DesignCanvasToolbar({
             aria-pressed={fullPreview}
             aria-label={gt`Full-screen live preview`}
             onClick={toggleDesignFullPreview}
-            className="inline-flex h-7 items-center gap-1 rounded-md border border-border/70 bg-muted/40 px-2 text-2xs font-medium text-muted-foreground transition-colors hover:bg-muted hover:text-foreground"
+            className="inline-flex h-7 items-center gap-1 rounded-lg border border-border/70 bg-muted/50 px-2.5 text-2xs font-medium text-muted-foreground transition-colors hover:bg-muted hover:text-foreground"
           >
             <EyeIcon className="size-3.5" />
             <span>

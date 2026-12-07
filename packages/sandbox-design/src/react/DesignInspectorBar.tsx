@@ -311,16 +311,16 @@ export function DesignInspectorBar({
             <button
               type="button"
               onClick={onPickElement}
-              className={`inline-flex h-7 w-full items-center justify-center rounded-md border px-2 font-medium transition-colors ${
+              className={`inline-flex h-7.5 w-full items-center justify-center rounded-lg border px-2 font-medium transition-colors ${
                 pickActive
                   ? "border-primary bg-primary text-primary-foreground"
-                  : "border-border bg-muted/40 text-foreground hover:bg-muted"
+                  : "border-border bg-muted/50 text-foreground hover:bg-muted"
               }`}
             >
               {pickActive ? "Picking… (Esc)" : "Select Element on Canvas"}
             </button>
 
-            <div className="flex flex-col gap-1 rounded-md border border-border/60 bg-muted/20 px-2.5 py-2">
+            <div className="flex flex-col gap-1 rounded-lg border border-border/70 bg-card/70 px-2.5 py-2">
               {selectedBreadcrumb && selectedBreadcrumb.length > 0 ? (
                 <div className="truncate font-mono text-[10px] text-muted-foreground">
                   {selectedBreadcrumb.join(" › ")}

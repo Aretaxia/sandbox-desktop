@@ -214,10 +214,10 @@ function LayerTreeRow(props: {
         }}
         style={{ paddingLeft: `${8 + props.depth * 12}px` }}
         className={cn(
-          "flex h-7 w-full items-center gap-1.5 rounded-md pr-2 text-left text-xs transition-colors",
+          "flex h-7 w-full items-center gap-1.5 rounded-lg pr-2 text-left text-xs transition-colors",
           isSelected
-            ? "bg-accent text-accent-foreground font-medium"
-            : "text-muted-foreground hover:bg-muted/60 hover:text-foreground",
+            ? "bg-sidebar-row-selected font-medium text-sidebar-foreground"
+            : "text-sidebar-muted-foreground hover:bg-sidebar-row-hover hover:text-sidebar-foreground",
         )}
       >
         {hasChildren ? (
