@@ -32,6 +32,7 @@ export interface DesignElementComputedStyles {
   readonly height?: string;
   readonly translateX?: number;
   readonly translateY?: number;
+  readonly cssZoom?: number;
 }
 
 export interface DesignSelectedElement {
@@ -83,6 +84,7 @@ export interface DesignEditHistoryEntry {
 export interface DesignWorkspaceState {
   readonly mode: SandboxWorkspaceMode;
   readonly interactionMode: SandboxDesignInteractionMode;
+  readonly fullPreview: boolean;
   readonly selectedElement: DesignSelectedElement | null;
   readonly layers: ReadonlyArray<DesignLayerNode>;
   readonly pages: ReadonlyArray<DesignPageEntry>;
@@ -97,6 +99,7 @@ const MAX_UNDO_HISTORY = 50;
 let state: DesignWorkspaceState = {
   mode: "code",
   interactionMode: "design",
+  fullPreview: false,
   selectedElement: null,
   layers: [],
   pages: [],
@@ -136,7 +139,7 @@ export function getDesignWorkspaceMode(): SandboxWorkspaceMode {
 
 export function setDesignWorkspaceMode(next: SandboxWorkspaceMode): void {
   if (state.mode === next) return;
-  state = { ...state, mode: next };
+  state = { ...state, mode: next, ...(next === "code" ? { fullPreview: false } : {}) };
   emit();
 }
 
@@ -144,6 +147,16 @@ export function setDesignInteractionMode(next: SandboxDesignInteractionMode): vo
   if (state.interactionMode === next) return;
   state = { ...state, interactionMode: next };
   emit();
+}
+
+export function setDesignFullPreview(next: boolean): void {
+  if (state.fullPreview === next) return;
+  state = { ...state, fullPreview: next };
+  emit();
+}
+
+export function toggleDesignFullPreview(): void {
+  setDesignFullPreview(!state.fullPreview);
 }
 
 export function setDesignSelectedElement(next: DesignSelectedElement | null): void {
@@ -291,6 +304,14 @@ export function useDesignInteractionMode(): SandboxDesignInteractionMode {
     subscribe,
     () => state.interactionMode,
     () => state.interactionMode,
+  );
+}
+
+export function useDesignFullPreview(): boolean {
+  return useSyncExternalStore(
+    subscribe,
+    () => state.fullPreview,
+    () => state.fullPreview,
   );
 }
 

@@ -45,6 +45,7 @@ import {
   pushDesignEditHistory,
   requestDesignLayersRefresh,
   setDesignActiveUrl,
+  setDesignFullPreview,
   setDesignInteractionMode,
   setDesignLayers,
   setDesignPages,
@@ -53,6 +54,7 @@ import {
   subscribeDesignLayersRefresh,
   subscribeDesignNavigate,
   subscribeDesignSelectLayer,
+  useDesignFullPreview,
   useDesignInteractionMode,
   useDesignSelectedElement,
   useDesignWorkspaceMode,
@@ -227,12 +229,15 @@ function postDesignApply(
   body: Record<string, unknown>,
   onSuccess: (outcome: DesignApplyOutcome) => void,
   authHeaders?: Record<string, string>,
+  onError?: (reason: string) => void,
 ) {
   if (!environmentHttpBaseUrl) {
+    const reason = m(msg("Preview environment is not connected to save changes."));
+    onError?.(reason);
     toastManager.add({
       type: "warning",
       title: m(msg("Edit applied in preview only")),
-      description: m(msg("Preview environment is not connected to save changes.")),
+      description: reason,
     });
     return;
   }
@@ -260,6 +265,7 @@ function postDesignApply(
       } | null;
       if (!res.ok || !data?.ok) {
         const reason = data?.reason ?? m(msg("Could not apply design edit"));
+        onError?.(reason);
         const previewOnly =
           data?.status === "unmatched" ||
           data?.status === "skipped" ||
@@ -294,10 +300,12 @@ function postDesignApply(
         ...(data.fallbackReason !== undefined ? { fallbackReason: data.fallbackReason } : {}),
       });
     } catch (error) {
+      const reason = thrownErrorMessage(error) ?? m(msg("Could not save design edit"));
+      onError?.(reason);
       toastManager.add({
         type: "error",
         title: m(msg("Could not save design edit")),
-        description: thrownErrorMessage(error),
+        description: reason,
       });
     }
   };
@@ -320,6 +328,7 @@ function normalizeComputedStyles(
         readonly height?: string | undefined;
         readonly translateX?: number | undefined;
         readonly translateY?: number | undefined;
+        readonly cssZoom?: number | undefined;
       }
     | null
     | undefined,
@@ -339,6 +348,7 @@ function normalizeComputedStyles(
     ...(styles.height !== undefined ? { height: styles.height } : {}),
     ...(styles.translateX !== undefined ? { translateX: styles.translateX } : {}),
     ...(styles.translateY !== undefined ? { translateY: styles.translateY } : {}),
+    ...(styles.cssZoom !== undefined ? { cssZoom: styles.cssZoom } : {}),
   };
 }
 
@@ -374,6 +384,9 @@ export function PreviewView({
   const [pickActive, setPickActive] = useState(false);
   const designMode = useDesignWorkspaceMode() === "design";
   const designInteractionMode = useDesignInteractionMode();
+  const designFullPreview = useDesignFullPreview();
+  const designEditingActive =
+    designMode && !designFullPreview && designInteractionMode === "design";
   const { undoStack, redoStack } = useDesignWorkspaceState();
   const selectedDesignElement = useDesignSelectedElement();
   const [selectedDesignSource, setSelectedDesignSource] = useState<SourceLocation | null>(null);
@@ -1221,7 +1234,7 @@ export function PreviewView({
     void fetch(designEndpointUrl(environmentHttpBaseUrl, "/api/sandbox-design/layers"), {
       method: "POST",
       credentials: "include",
-      headers: { "Content-Type": "application/json" },
+      headers: { "Content-Type": "application/json", ...designAuthHeaders },
       body: JSON.stringify({
         threadId: threadRef.threadId,
         tabId: snapshot.tabId,
@@ -1280,12 +1293,13 @@ export function PreviewView({
 
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- clears the server browser element highlight overlay when leaving Design interaction mode
   useEffect(() => {
+    if (isNativeDesktopDesign) return;
     if (!environmentHttpBaseUrl || !snapshot) return;
-    if (designMode && designInteractionMode === "design") return;
+    if (designEditingActive) return;
     void fetch(designEndpointUrl(environmentHttpBaseUrl, "/api/sandbox-design/pick"), {
       method: "POST",
       credentials: "include",
-      headers: { "Content-Type": "application/json" },
+      headers: { "Content-Type": "application/json", ...designAuthHeaders },
       body: JSON.stringify({
         threadId: threadRef.threadId,
         tabId: snapshot.tabId,
@@ -1293,8 +1307,28 @@ export function PreviewView({
         y: -1,
       }),
     }).catch(() => undefined);
-  }, [designMode, designInteractionMode, environmentHttpBaseUrl, snapshot, threadRef.threadId]);
+  }, [
+    designAuthHeaders,
+    designEditingActive,
+    environmentHttpBaseUrl,
+    isNativeDesktopDesign,
+    snapshot,
+    threadRef.threadId,
+  ]);
 
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- lets Escape exit Full-Screen Live Preview back to Design Mode
+  useEffect(() => {
+    if (!designMode || !designFullPreview) return;
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key !== "Escape") return;
+      event.preventDefault();
+      setDesignFullPreview(false);
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [designFullPreview, designMode]);
+
+  const [designSaveError, setDesignSaveError] = useState<string | null>(null);
   const [designHoverBox, setDesignHoverBox] = useState<{
     readonly left: number;
     readonly top: number;
@@ -1332,6 +1366,7 @@ export function PreviewView({
   };
 
   const applyPickedElement = (el: ServerPickedDesignElement) => {
+    setDesignSaveError(null);
     setSelectedDesignSource(el.source ?? null);
     setDesignHoverBox(null);
     setDesignSelectedBox(el.rect ? { ...el.rect, label: el.displayName ?? el.label } : null);
@@ -1351,17 +1386,18 @@ export function PreviewView({
   };
 
   const handleServerDesignClick = useEffectEvent(
-    (point: { readonly x: number; readonly y: number }) => {
+    (point: { readonly x: number; readonly y: number; readonly drillDown?: boolean }) => {
       if (!environmentHttpBaseUrl || !snapshot) return;
       void fetch(designEndpointUrl(environmentHttpBaseUrl, "/api/sandbox-design/pick"), {
         method: "POST",
         credentials: "include",
-        headers: { "Content-Type": "application/json" },
+        headers: { "Content-Type": "application/json", ...designAuthHeaders },
         body: JSON.stringify({
           threadId: threadRef.threadId,
           tabId: snapshot.tabId,
           x: point.x,
           y: point.y,
+          ...(point.drillDown ? { drillDown: true } : {}),
         }),
       })
         .then(async (res) => {
@@ -1397,7 +1433,7 @@ export function PreviewView({
     void fetch(designEndpointUrl(environmentHttpBaseUrl, "/api/sandbox-design/select"), {
       method: "POST",
       credentials: "include",
-      headers: { "Content-Type": "application/json" },
+      headers: { "Content-Type": "application/json", ...designAuthHeaders },
       body: JSON.stringify({
         threadId: threadRef.threadId,
         tabId: snapshot.tabId,
@@ -1412,6 +1448,41 @@ export function PreviewView({
         } | null;
         if (!data?.ok || !data.element) return;
         applyPickedElement(data.element);
+      })
+      .catch(() => undefined);
+  });
+
+  const handleServerDesignViewportChange = useEffectEvent(() => {
+    if (isNativeDesktopDesign || !environmentHttpBaseUrl || !snapshot) return;
+    const selector = getDesignWorkspaceState().selectedElement?.selector;
+    if (!selector) return;
+    void fetch(designEndpointUrl(environmentHttpBaseUrl, "/api/sandbox-design/select"), {
+      method: "POST",
+      credentials: "include",
+      headers: { "Content-Type": "application/json", ...designAuthHeaders },
+      body: JSON.stringify({
+        threadId: threadRef.threadId,
+        tabId: snapshot.tabId,
+        selector,
+        skipScroll: true,
+      }),
+    })
+      .then(async (res) => {
+        if (!res.ok) return;
+        const data = (await res.json().catch(() => null)) as {
+          ok?: boolean;
+          element?: ServerPickedDesignElement | null;
+        } | null;
+        const currentSelector = getDesignWorkspaceState().selectedElement?.selector;
+        if (currentSelector !== selector) return;
+        if (!data?.ok || !data.element?.rect) {
+          setDesignSelectedBox(null);
+          return;
+        }
+        setDesignSelectedBox({
+          ...data.element.rect,
+          label: data.element.displayName ?? data.element.label,
+        });
       })
       .catch(() => undefined);
   });
@@ -1448,7 +1519,7 @@ export function PreviewView({
       void fetch(designEndpointUrl(environmentHttpBaseUrl, "/api/sandbox-design/pick"), {
         method: "POST",
         credentials: "include",
-        headers: { "Content-Type": "application/json" },
+        headers: { "Content-Type": "application/json", ...designAuthHeaders },
         body: JSON.stringify({
           threadId: threadRef.threadId,
           tabId: snapshot.tabId,
@@ -1552,7 +1623,7 @@ export function PreviewView({
     void fetch(designEndpointUrl(environmentHttpBaseUrl, "/api/sandbox-design/preview-edit"), {
       method: "POST",
       credentials: "include",
-      headers: { "Content-Type": "application/json" },
+      headers: { "Content-Type": "application/json", ...designAuthHeaders },
       body: JSON.stringify({
         threadId: threadRef.threadId,
         tabId: snapshot.tabId,
@@ -1591,10 +1662,12 @@ export function PreviewView({
   });
 
   const notifyPreviewOnlyNoWorkspace = () => {
+    const description = gt`No workspace folder is linked to save changes to disk.`;
+    setDesignSaveError(description);
     toastManager.add({
       type: "warning",
       title: gt`Edit applied in preview only`,
-      description: gt`No workspace folder is linked to save changes to disk.`,
+      description,
     });
   };
 
@@ -1605,6 +1678,7 @@ export function PreviewView({
     updateSource = true,
     refreshLayers = true,
   ) => {
+    setDesignSaveError(null);
     if (updateSource && outcome.resolvedAt && outcome.status !== "css-fallback") {
       setSelectedDesignSource(outcome.resolvedAt);
     }
@@ -1650,6 +1724,7 @@ export function PreviewView({
         {
           kind: "style",
           workspaceRoot: activeWorkspaceRoot,
+          ...(url ? { previewUrl: url } : {}),
           ...(at ? { at: { file: at.file, line: at.line, col: at.col } } : {}),
           target: buildDesignTarget(el),
           css: {
@@ -1661,6 +1736,7 @@ export function PreviewView({
         },
         (outcome) => recordDesignPersistOutcome(summary, at, outcome, true, false),
         designAuthHeaders,
+        setDesignSaveError,
       );
     },
   );
@@ -1669,9 +1745,8 @@ export function PreviewView({
   useEffect(() => {
     const designApi = previewBridge?.design;
     if (!isNativeDesktopDesign || !designApi || !runtimeTabId) return;
-    const active = designMode && designInteractionMode === "design";
-    void designApi.setMode(runtimeTabId, active).catch(() => undefined);
-    if (!active) return;
+    void designApi.setMode(runtimeTabId, designEditingActive).catch(() => undefined);
+    if (!designEditingActive) return;
     const unsubSelected = designApi.onElementSelected((eventTabId, element) => {
       if (eventTabId !== runtimeTabId) return;
       handleNativeDesktopElementSelected({
@@ -1694,7 +1769,7 @@ export function PreviewView({
       unsubDrag();
       void designApi.setMode(runtimeTabId, false).catch(() => undefined);
     };
-  }, [designInteractionMode, designMode, isNativeDesktopDesign, runtimeTabId]);
+  }, [designEditingActive, isNativeDesktopDesign, runtimeTabId]);
 
   const applyDesignCss = (css: Record<string, string>, summary: string) => {
     const el = getDesignWorkspaceState().selectedElement ?? selectedDesignElement;
@@ -1713,12 +1788,14 @@ export function PreviewView({
       {
         kind: "style",
         workspaceRoot: activeWorkspaceRoot,
+        ...(url ? { previewUrl: url } : {}),
         ...(at ? { at: { file: at.file, line: at.line, col: at.col } } : {}),
         target: buildDesignTarget(el),
         css,
       },
       (outcome) => recordDesignPersistOutcome(summary, at, outcome, true, false),
       designAuthHeaders,
+      setDesignSaveError,
     );
   };
 
@@ -1741,6 +1818,7 @@ export function PreviewView({
       {
         kind: "text",
         workspaceRoot: activeWorkspaceRoot,
+        ...(url ? { previewUrl: url } : {}),
         ...(at ? { at: { file: at.file, line: at.line, col: at.col } } : {}),
         target: buildDesignTarget(el),
         value: nextText,
@@ -1748,6 +1826,7 @@ export function PreviewView({
       },
       (outcome) => recordDesignPersistOutcome(summary, at, outcome, false),
       designAuthHeaders,
+      setDesignSaveError,
     );
   };
 
@@ -1770,12 +1849,14 @@ export function PreviewView({
       {
         kind: "reorder-sibling",
         workspaceRoot: activeWorkspaceRoot,
+        ...(url ? { previewUrl: url } : {}),
         ...(at ? { at: { file: at.file, line: at.line, col: at.col } } : {}),
         target: buildDesignTarget(el),
         direction,
       },
       (outcome) => recordDesignPersistOutcome(summary, at, outcome, false),
       designAuthHeaders,
+      setDesignSaveError,
     );
   };
 
@@ -1783,8 +1864,12 @@ export function PreviewView({
     (delta: { readonly dx: number; readonly dy: number }) => {
       const el = getDesignWorkspaceState().selectedElement ?? selectedDesignElement;
       if (!el) return;
-      const nextX = (el.computedStyles?.translateX ?? 0) + delta.dx;
-      const nextY = (el.computedStyles?.translateY ?? 0) + delta.dy;
+      const cssZoom =
+        typeof el.computedStyles?.cssZoom === "number" && el.computedStyles.cssZoom > 0
+          ? el.computedStyles.cssZoom
+          : 1;
+      const nextX = (el.computedStyles?.translateX ?? 0) + Math.round(delta.dx / cssZoom);
+      const nextY = (el.computedStyles?.translateY ?? 0) + Math.round(delta.dy / cssZoom);
       applyDesignCss(
         { transform: `translate(${nextX}px, ${nextY}px)` },
         `move (${nextX}px, ${nextY}px)`,
@@ -1985,13 +2070,14 @@ export function PreviewView({
                     setServerControlledTabId(control?.controller === "you" ? runtimeTabId : null)
                   }
                   onPopup={(popupTabId) => showPreviewPopup(threadRef, popupTabId, "panel")}
-                  {...(designMode && designInteractionMode === "design" && environmentHttpBaseUrl
+                  {...(designEditingActive && environmentHttpBaseUrl
                     ? {
                         onDesignClick: handleServerDesignClick,
                         onDesignHover: handleServerDesignHover,
                         onDesignDragEnd: handleServerDesignDragEnd,
-                        designHoverBox,
-                        designSelectedBox,
+                        onDesignViewportChange: handleServerDesignViewportChange,
+                        designHoverBox: loading ? null : designHoverBox,
+                        designSelectedBox: loading ? null : designSelectedBox,
                       }
                     : {})}
                   // Stays connected under the empty state so a URL picked there reaches the page.
@@ -2053,9 +2139,9 @@ export function PreviewView({
               />
             </div>
           ) : null}
-          {designMode ? <DesignFloatingComposer /> : null}
+          {designMode && !designFullPreview ? <DesignFloatingComposer /> : null}
         </div>
-        {designMode ? (
+        {designMode && !designFullPreview ? (
           <Suspense fallback={null}>
             <DesignInspectorBar
               selectedKey={selectedDesignElement?.selector ?? selectedDesignElement?.label ?? null}
@@ -2074,6 +2160,9 @@ export function PreviewView({
                   designInteractionMode === "design" &&
                   (isServerTab || isNativeDesktopDesign))
               }
+              activeWorkspaceRoot={activeWorkspaceRoot}
+              saveError={designSaveError}
+              onDismissSaveError={() => setDesignSaveError(null)}
               gitDiffSummary={designGitDiff || null}
               onRefreshDiff={refreshDesignDiff}
               onPickElement={() => {

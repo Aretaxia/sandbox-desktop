@@ -144,3 +144,33 @@ it("safely returns nulls on non-React elements and production fibers without _de
     source: { file: "src/App.tsx", line: 9, col: 4 },
   });
 });
+
+it("falls back to React 19 _debugStack when _debugSource is absent", () => {
+  function MarketingSite() {}
+  const el = makeElement("h1", {});
+  const ownerFiber = { type: MarketingSite, return: null };
+  const hostFiber = {
+    type: "h1",
+    _debugSource: undefined,
+    _debugStack: {
+      stack: [
+        "Error: react-stack-top-frame",
+        "    at exports.jsxDEV (http://localhost:3000/node_modules/.vite/deps/react_jsx-dev-runtime.js?v=1234:250:30)",
+        "    at MarketingSite (http://localhost:3000/src/components/MarketingSite.tsx?t=999:1236:11)",
+        "    at App (http://localhost:3000/src/App.tsx:42:5)",
+      ].join("\n"),
+    },
+    _debugOwner: ownerFiber,
+    return: ownerFiber,
+  };
+  (el as unknown as Record<string, unknown>).__reactFiber$r19 = hostFiber;
+
+  expect(extractReactFiberInfo(el)).toEqual({
+    componentName: "MarketingSite",
+    source: {
+      file: "src/components/MarketingSite.tsx",
+      line: 1236,
+      col: 11,
+    },
+  });
+});

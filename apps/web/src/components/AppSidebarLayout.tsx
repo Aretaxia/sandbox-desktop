@@ -41,7 +41,10 @@ import {
 } from "../panelAnimations";
 import { BackgroundThreadAnnouncer } from "./BackgroundThreadAnnouncer";
 import { HistorySwipeNavigation } from "./HistorySwipeNavigation";
-import { useDesignWorkspaceMode } from "@sandbox/design/react/designWorkspaceStore";
+import {
+  useDesignFullPreview,
+  useDesignWorkspaceMode,
+} from "@sandbox/design/react/designWorkspaceStore";
 import { DesignLeftSidebar } from "./design/DesignLeftSidebar";
 import ThreadSidebar from "./Sidebar";
 import { SidebarBrandWidthProbe } from "./sidebar/SidebarChrome";
@@ -429,6 +432,8 @@ export function AppSidebarLayout({
 }) {
   const gt = useGT();
   const designMode = useDesignWorkspaceMode() === "design";
+  const designFullPreview = useDesignFullPreview();
+  const effectiveShowSidebar = showSidebar && !(designMode && designFullPreview);
   const sidebarArea = workspaceAreaProps("sidebar", 0, designMode ? gt`Design` : gt`Threads`);
   const [sidebarRouteReveal] = useState<SidebarRouteReveal>(() => ({
     observedKey: null,
@@ -483,7 +488,7 @@ export function AppSidebarLayout({
         storageKey="chat_thread_sidebar_open"
         style={sidebarProviderStyle}
       >
-        {showSidebar ? (
+        {effectiveShowSidebar ? (
           <>
             <SidebarBrandWidthProbe isElectron={isElectron} onWidthChange={setBrandWidth} />
             <Sidebar
@@ -516,7 +521,7 @@ export function AppSidebarLayout({
         ) : null}
         {children}
         <BackgroundThreadAnnouncer />
-        <SidebarControl showSidebar={showSidebar} />
+        <SidebarControl showSidebar={effectiveShowSidebar} />
         {isElectron ? <HistorySwipeNavigation /> : null}
       </SidebarProvider>
     </PanelAnimationSuppressionProvider>

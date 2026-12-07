@@ -4,6 +4,11 @@ import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
 import * as Path from "effect/Path";
 import { applySandboxDesignEdit } from "./sandboxDesignApply.ts";
+import {
+  decodeSourceMapPosition,
+  extractSourceMapUrl,
+  isLoopbackUrl,
+} from "./sandboxDesignSourceMap.ts";
 
 const INITIAL_TSX = `export function Card() {
   return (
@@ -506,3 +511,173 @@ it.effect(
       expect(noSheet.reason).toContain("no project stylesheet");
     }).pipe(Effect.provide(NodeServices.layer)),
 );
+
+const FRAGMENT_BR_TITLE_TSX = `const PAGES = {
+  spaces: {
+    title: <>Welcome, reader.<br /><span>We’ve been waiting for you.</span></>,
+  },
+};
+
+export function MarketingSite() {
+  const page = PAGES.spaces;
+  return (
+    <section className="spine-marketing__hero">
+      <div className="spine-marketing__hero-copy">
+        <h1>{page.title}</h1>
+      </div>
+    </section>
+  );
+}
+`;
+
+it.effect("matches <h1> with <br /> fragment title directly to JSX even with unspaced text", () =>
+  Effect.gen(function* () {
+    const fs = yield* FileSystem.FileSystem;
+    const path = yield* Path.Path;
+    const root = yield* fs.makeTempDirectoryScoped({ prefix: "t3-design-br-title-" });
+    const srcDir = path.join(root, "src", "components");
+    yield* fs.makeDirectory(srcDir, { recursive: true });
+    const file = path.join(srcDir, "MarketingSite.tsx");
+    const cssFile = path.join(root, "src", "index.css");
+    yield* fs.writeFileString(file, FRAGMENT_BR_TITLE_TSX);
+    yield* fs.writeFileString(cssFile, "body { margin: 0; }\n");
+
+    const edited = yield* applySandboxDesignEdit({
+      kind: "style",
+      workspaceRoot: root,
+      // Simulate Vite HMR preamble shifting _debugStack line by 1 onto the parent <div>.
+      at: { file: "src/components/MarketingSite.tsx", line: 11, col: 7 },
+      target: {
+        componentName: "MarketingSite",
+        tagName: "h1",
+        className: null,
+        textPreview: "Welcome, reader.We’ve been waiting for you.",
+        selector: "div.spine-marketing__hero-copy > h1",
+      },
+      css: { transform: "translate(24px, 0px)" },
+    });
+    expect(edited.ok).toBe(true);
+    if (!edited.ok) return;
+    expect(edited.status).toBe("saved");
+    expect(edited.mode).toBe("jsx");
+    expect(edited.resolvedAt?.file).toBe("src/components/MarketingSite.tsx");
+    expect(yield* fs.readFileString(file)).toContain(
+      `<h1 style={{ transform: 'translate(24px, 0px)' }}>{page.title}</h1>`,
+    );
+    expect(yield* fs.readFileString(cssFile)).toBe("body { margin: 0; }\n");
+  }).pipe(Effect.provide(NodeServices.layer)),
+);
+
+it.effect(
+  "fails fast on workspace mismatch without writing CSS fallback into an unrelated repo",
+  () =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const path = yield* Path.Path;
+      const root = yield* fs.makeTempDirectoryScoped({ prefix: "t3-design-mismatch-" });
+      const srcDir = path.join(root, "src");
+      yield* fs.makeDirectory(srcDir, { recursive: true });
+      const cssFile = path.join(srcDir, "global.css");
+      yield* fs.writeFileString(cssFile, "body { margin: 0; }\n");
+
+      const mismatched = yield* applySandboxDesignEdit({
+        kind: "style",
+        workspaceRoot: root,
+        at: { file: "src/components/MarketingSite.tsx", line: 1236, col: 11 },
+        target: {
+          componentName: "MarketingSite",
+          tagName: "h1",
+          className: "spine-marketing__hero",
+          selector: "section.spine-marketing__hero > h1",
+        },
+        css: { transform: "translate(40px, 0px)" },
+      });
+      expect(mismatched.ok).toBe(false);
+      if (mismatched.ok) return;
+      expect(mismatched.status).toBe("unmatched");
+      expect(mismatched.reason).toContain("src/components/MarketingSite.tsx");
+      expect(mismatched.reason).toContain(path.basename(root));
+      expect(yield* fs.readFileString(cssFile)).toBe("body { margin: 0; }\n");
+    }).pipe(Effect.provide(NodeServices.layer)),
+);
+
+const DUPLICATE_SPAN_TSX = `export function MarketingSite() {
+  return (
+    <main>
+      <section className="atlas-map">
+        <div className="atlas-map__visual">
+          <span className="atlas-map__node atlas-map__node--reader">Spine Reader</span>
+        </div>
+      </section>
+      <nav className="spine-marketing__nav">
+        <a className="spine-marketing__brand" href="/">
+          <img src="/logo.png" alt="" />
+          <span>Spine Reader</span>
+        </a>
+      </nav>
+    </main>
+  );
+}
+`;
+
+it.effect("disambiguates duplicate-text spans using parent selector and class parity", () =>
+  Effect.gen(function* () {
+    const fs = yield* FileSystem.FileSystem;
+    const path = yield* Path.Path;
+    const root = yield* fs.makeTempDirectoryScoped({ prefix: "t3-design-dup-span-" });
+    const srcDir = path.join(root, "src", "components");
+    yield* fs.makeDirectory(srcDir, { recursive: true });
+    const file = path.join(srcDir, "MarketingSite.tsx");
+    yield* fs.writeFileString(file, DUPLICATE_SPAN_TSX);
+
+    const edited = yield* applySandboxDesignEdit({
+      kind: "style",
+      workspaceRoot: root,
+      target: {
+        componentName: "MarketingSite",
+        tagName: "span",
+        className: null,
+        textPreview: "Spine Reader",
+        selector: "nav.spine-marketing__nav > a.spine-marketing__brand > span",
+      },
+      css: { transform: "translate(166px, 126px)", display: "inline-block" },
+    });
+    expect(edited.ok).toBe(true);
+    if (!edited.ok) return;
+    expect(edited.status).toBe("saved");
+    expect(edited.mode).toBe("jsx");
+    expect(edited.resolvedAt?.line).toBe(12);
+    const after = yield* fs.readFileString(file);
+    expect(after).toContain(
+      `<span className="atlas-map__node atlas-map__node--reader">Spine Reader</span>`,
+    );
+    expect(after).toContain(
+      `<span style={{ transform: 'translate(166px, 126px)', display: 'inline-block' }}>Spine Reader</span>`,
+    );
+  }).pipe(Effect.provide(NodeServices.layer)),
+);
+
+it("decodes Source Map v3 VLQ positions and enforces loopback-only URLs", () => {
+  // Line 1: genCol 0 -> source 0, origLine 0, origCol 0 (AAAA)
+  // Line 2: genCol 4 -> source 0, origLine 10, origCol 6 (IAUM: +4, +0, +10, +6)
+  const decoded = decodeSourceMapPosition(
+    {
+      version: 3,
+      sources: ["src/components/MarketingSite.tsx"],
+      mappings: "AAAA;IAUM",
+    },
+    2,
+    5,
+  );
+  expect(decoded).toEqual({
+    file: "src/components/MarketingSite.tsx",
+    line: 11,
+    col: 7,
+  });
+  expect(
+    extractSourceMapUrl("const x = 1;\n//# sourceMappingURL=data:application/json;base64,e30="),
+  ).toBe("data:application/json;base64,e30=");
+  expect(isLoopbackUrl("http://localhost:3000/src/App.tsx")).toBe(true);
+  expect(isLoopbackUrl("http://127.0.0.1:5173/")).toBe(true);
+  expect(isLoopbackUrl("https://evil.example.com/app.js")).toBe(false);
+});

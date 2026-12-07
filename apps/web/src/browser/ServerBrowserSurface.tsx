@@ -160,9 +160,14 @@ export function ServerBrowserSurface(props: {
   readonly onViewport?: (viewport: PreviewStreamViewport) => void;
   readonly onControl?: (control: PreviewStreamControl | null) => void;
   readonly onPopup?: (tabId: string) => void;
-  readonly onDesignClick?: (point: { readonly x: number; readonly y: number }) => void;
+  readonly onDesignClick?: (point: {
+    readonly x: number;
+    readonly y: number;
+    readonly drillDown?: boolean;
+  }) => void;
   readonly onDesignHover?: (point: { readonly x: number; readonly y: number } | null) => void;
   readonly onDesignDragEnd?: (delta: { readonly dx: number; readonly dy: number }) => void;
+  readonly onDesignViewportChange?: () => void;
   readonly designHoverBox?: {
     readonly left: number;
     readonly top: number;
@@ -196,6 +201,7 @@ export function ServerBrowserSurface(props: {
     onDesignClick,
     onDesignHover,
     onDesignDragEnd,
+    onDesignViewportChange,
     designHoverBox,
     designSelectedBox,
     className,
@@ -342,6 +348,40 @@ export function ServerBrowserSurface(props: {
     return { rect, offsetX, offsetY, width, height };
   };
 
+  const syncDesignCanvasBounds = useEffectEvent(() => {
+    const bounds = canvasImageBounds();
+    if (!bounds) return null;
+    setDesignCanvasBounds((prev) =>
+      prev &&
+      prev.offsetX === bounds.offsetX &&
+      prev.offsetY === bounds.offsetY &&
+      prev.width === bounds.width &&
+      prev.height === bounds.height
+        ? prev
+        : {
+            offsetX: bounds.offsetX,
+            offsetY: bounds.offsetY,
+            width: bounds.width,
+            height: bounds.height,
+          },
+    );
+    return bounds;
+  });
+
+  const designViewportSyncTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const designViewportChanged = useEffectEvent(() => onDesignViewportChange?.());
+  const scheduleDesignViewportSync = useEffectEvent((delayMs = 100) => {
+    syncDesignCanvasBounds();
+    if (designViewportSyncTimerRef.current !== null) {
+      clearTimeout(designViewportSyncTimerRef.current);
+    }
+    designViewportSyncTimerRef.current = setTimeout(() => {
+      designViewportSyncTimerRef.current = null;
+      syncDesignCanvasBounds();
+      designViewportChanged();
+    }, delayMs);
+  });
+
   const normalizedPagePoint = (clientX: number, clientY: number) => {
     const bounds = canvasImageBounds();
     if (!bounds) return null;
@@ -462,11 +502,13 @@ export function ServerBrowserSurface(props: {
       if (previous?.width === size.width && previous.height === size.height) return;
       sizeRef.current = size;
       if (followSize) clientRef.current?.send({ type: "resize", ...size });
+      scheduleDesignViewportSync(RESIZE_THROTTLE_MS);
       // Growing the cap reconnects the stream; wait until resizing settles.
       if (capTimer !== null) clearTimeout(capTimer);
       capTimer = setTimeout(growCap, previous === null ? 0 : RESIZE_THROTTLE_MS * 2);
     };
     const stopObserving = observeResize(element, () => {
+      syncDesignCanvasBounds();
       if (timer !== null) return;
       timer = setTimeout(measure, sizeRef.current === null ? 0 : RESIZE_THROTTLE_MS);
     });
@@ -488,11 +530,13 @@ export function ServerBrowserSurface(props: {
       noFrameTimer = null;
     };
     const painter = createPreviewFramePainter(canvas, () => {
-      if (hasFrameRef.current) return;
-      hasFrameRef.current = true;
-      clearNoFrameTimer();
-      setFramesStalled(false);
-      firstFrame();
+      if (!hasFrameRef.current) {
+        hasFrameRef.current = true;
+        clearNoFrameTimer();
+        setFramesStalled(false);
+        firstFrame();
+      }
+      syncDesignCanvasBounds();
     });
     const client = createPreviewStreamClient(
       { access, threadId, tabId, maxWidth: cap.width, maxHeight: cap.height },
@@ -525,6 +569,7 @@ export function ServerBrowserSurface(props: {
         onViewport: (viewport) => {
           viewportRef.current = viewport;
           viewportChanged(viewport);
+          scheduleDesignViewportSync(120);
         },
         onControl: (next) => {
           const previous = controlRef.current;
@@ -546,6 +591,9 @@ export function ServerBrowserSurface(props: {
           } else if (previous?.controller !== "you") {
             const size = sizeRef.current;
             if (followSize && size) client.send({ type: "resize", ...size });
+          }
+          if (next.controller !== previous?.controller) {
+            scheduleDesignViewportSync(220);
           }
         },
         onConnectedChange: (connected) => {
@@ -620,15 +668,19 @@ export function ServerBrowserSurface(props: {
             ? (viewportRef.current?.height ?? 0)
             : 1;
       queueWheel(point, event.deltaX * unit, event.deltaY * unit, previewStreamModifiers(event));
+      scheduleDesignViewportSync(120);
     };
     canvas.addEventListener("wheel", onWheel, { passive: false });
     return () => canvas.removeEventListener("wheel", onWheel);
   }, [pagePoint, queueWheel]);
 
-  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- cancels the pending input animation frame when the component unmounts
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- cancels pending input and viewport-sync timers when the component unmounts
   useEffect(
     () => () => {
       if (inputFrameRef.current !== null) cancelAnimationFrame(inputFrameRef.current);
+      if (designViewportSyncTimerRef.current !== null) {
+        clearTimeout(designViewportSyncTimerRef.current);
+      }
     },
     [],
   );
@@ -645,15 +697,22 @@ export function ServerBrowserSurface(props: {
           point.y >= designSelectedBox.top &&
           point.y <= designSelectedBox.top + designSelectedBox.height,
         );
+        const clickCount = countClick("left", event.clientX, event.clientY, event.timeStamp);
+        const drillDown = clickCount >= 2;
         designDragRef.current = {
           startClientX: event.clientX,
           startClientY: event.clientY,
           startPoint: point,
-          canDrag: inSelected && Boolean(onDesignDragEnd),
+          canDrag: !drillDown && inSelected && Boolean(onDesignDragEnd),
           dragging: false,
         };
-        if (inSelected && onDesignDragEnd) {
+        if (!drillDown && inSelected && onDesignDragEnd) {
           event.currentTarget.setPointerCapture(event.pointerId);
+        }
+        if (drillDown && point) {
+          designDragRef.current = null;
+          setDesignPendingDrop(null);
+          onDesignClick({ ...point, drillDown: true });
         }
         return;
       }

@@ -17,6 +17,7 @@ import { literalText } from "@sandbox/design/live-edit/literal-text";
 import { moveNode, reorderSibling, type Place } from "@sandbox/design/live-edit/move-node";
 import { styleAttr } from "@sandbox/design/live-edit/style-attr";
 import type { FileChange, ReadFile } from "@sandbox/design/live-edit/files";
+import { resolveViaDevServerSourceMap } from "./sandboxDesignSourceMap.ts";
 
 const ALLOWED_SOURCE_EXTENSIONS = new Set([
   ".tsx",
@@ -63,6 +64,7 @@ export const SandboxDesignApplyRequestSchema = Schema.Union([
   Schema.Struct({
     kind: Schema.Literal("style"),
     workspaceRoot: Schema.String,
+    previewUrl: Schema.optional(Schema.String),
     at: Schema.optional(LiveAtSchema),
     target: Schema.optional(LiveTargetSchema),
     css: Schema.optional(Schema.Record(Schema.String, Schema.String)),
@@ -82,6 +84,7 @@ export const SandboxDesignApplyRequestSchema = Schema.Union([
   Schema.Struct({
     kind: Schema.Literal("text"),
     workspaceRoot: Schema.String,
+    previewUrl: Schema.optional(Schema.String),
     at: Schema.optional(LiveAtSchema),
     target: Schema.optional(LiveTargetSchema),
     value: Schema.String,
@@ -98,6 +101,7 @@ export const SandboxDesignApplyRequestSchema = Schema.Union([
   Schema.Struct({
     kind: Schema.Literal("reorder-sibling"),
     workspaceRoot: Schema.String,
+    previewUrl: Schema.optional(Schema.String),
     at: Schema.optional(LiveAtSchema),
     target: Schema.optional(LiveTargetSchema),
     direction: Schema.Literals(["up", "down"]),
@@ -317,14 +321,25 @@ const walkWorkspaceFiles = Effect.fnUntraced(function* (
   return results;
 });
 
+function textMatchesNeedle(rawWithTags: string, needlePrefix: string): boolean {
+  const spaced = normalizeMatchText(rawWithTags.replace(/<[^>]*>/g, " "));
+  if (spaced.includes(needlePrefix)) return true;
+  const compactNeedle = needlePrefix.replace(/\s+/g, "");
+  if (compactNeedle.length >= 6) {
+    const compactRaw = normalizeMatchText(rawWithTags.replace(/<[^>]*>/g, "")).replace(/\s+/g, "");
+    if (compactRaw.includes(compactNeedle)) return true;
+  }
+  return false;
+}
+
 function sourceContainsNeedle(source: string, propName: string, needlePrefix: string): boolean {
   const pattern = new RegExp(
-    `\\b${escapeRegExp(propName)}\\b\\s*[:=]\\s*(?:(['"\`])([\\s\\S]{3,800}?)\\1|<>([\\s\\S]{3,500}?)</>)`,
+    `\\b${escapeRegExp(propName)}\\b\\s*[:=]\\s*(?:(['"\`])([\\s\\S]{3,800}?)\\1|(?:\\(\\s*)?<>([\\s\\S]{3,500}?)</>)`,
     "g",
   );
   for (const m of source.matchAll(pattern)) {
-    const raw = (m[2] ?? m[3] ?? "").replace(/<[^>]*>/g, " ");
-    if (normalizeMatchText(raw).includes(needlePrefix)) {
+    const raw = m[2] ?? m[3] ?? "";
+    if (textMatchesNeedle(raw, needlePrefix)) {
       return true;
     }
   }
@@ -410,6 +425,7 @@ const CSS_EXTENSIONS = new Set([".css"]);
 const resolveTargetInWorkspace = Effect.fnUntraced(function* (
   realRoot: string,
   target: SandboxDesignTarget,
+  preferredFile?: string,
 ) {
   const fs = yield* FileSystem.FileSystem;
   const pathSvc = yield* Path.Path;
@@ -418,15 +434,31 @@ const resolveTargetInWorkspace = Effect.fnUntraced(function* (
 
   const files = yield* walkWorkspaceFiles(realRoot, JSX_EXTENSIONS);
   const compName = target.componentName?.trim() || "";
-  const sortedFiles = compName
-    ? [...files].sort((a, b) => {
-        const aHit = a.toLowerCase().includes(compName.toLowerCase()) ? 0 : 1;
-        const bHit = b.toLowerCase().includes(compName.toLowerCase()) ? 0 : 1;
-        return aHit - bHit;
-      })
-    : files;
+  const normalizedPreferred = preferredFile?.replace(/\\/g, "/") || "";
+  const sortedFiles =
+    compName || normalizedPreferred
+      ? [...files].sort((a, b) => {
+          const aPref = normalizedPreferred && a === normalizedPreferred ? 0 : 1;
+          const bPref = normalizedPreferred && b === normalizedPreferred ? 0 : 1;
+          if (aPref !== bPref) return aPref - bPref;
+          if (!compName) return 0;
+          const aHit = a.toLowerCase().includes(compName.toLowerCase()) ? 0 : 1;
+          const bHit = b.toLowerCase().includes(compName.toLowerCase()) ? 0 : 1;
+          return aHit - bHit;
+        })
+      : files;
 
-  const lastSeg = target.selector?.split(">").pop()?.trim() ?? "";
+  const selectorSegments = (target.selector ?? "")
+    .split(">")
+    .map((s) => s.trim())
+    .filter(Boolean);
+  const lastSeg = selectorSegments.at(-1) ?? "";
+  const parentSeg = selectorSegments.length >= 2 ? (selectorSegments.at(-2) ?? "") : "";
+  const parentId = parentSeg.match(/#([\w-]+)/)?.[1] ?? "";
+  const parentTag = parentSeg.match(/^([a-zA-Z][\w-]*)/)?.[1]?.toLowerCase() ?? "";
+  const parentClasses = [...parentSeg.matchAll(/\.([\w-]+)/g)]
+    .map((m) => m[1]!)
+    .filter((tok) => tok.length >= 2 && isSemanticClassToken(tok));
   const targetId = lastSeg.match(/#([\w-]+)/)?.[1] ?? "";
   const nthMatch = lastSeg.match(/:nth-of-type\((\d+)\)/);
   const nthIndex = nthMatch ? Number.parseInt(nthMatch[1]!, 10) : 0;
@@ -451,18 +483,18 @@ const resolveTargetInWorkspace = Effect.fnUntraced(function* (
     const source = yield* fs.readFileString(fullPath).pipe(Effect.orElseSucceed(() => ""));
     if (!source) continue;
 
-    let fileBonus = 0;
+    let fileBonus = normalizedPreferred && relPath === normalizedPreferred ? 40 : 0;
     if (compName) {
       const stem =
         relPath
           .split("/")
           .pop()
           ?.replace(/\.[^.]+$/, "") ?? "";
-      if (stem.toLowerCase() === compName.toLowerCase()) fileBonus = 30;
+      if (stem.toLowerCase() === compName.toLowerCase()) fileBonus += 30;
       else if (
         new RegExp(`\\b(?:function|const|class)\\s+${escapeRegExp(compName)}\\b`).test(source)
       ) {
-        fileBonus = 25;
+        fileBonus += 25;
       }
     }
 
@@ -523,7 +555,7 @@ const resolveTargetInWorkspace = Effect.fnUntraced(function* (
           const plainInner = normalizeMatchText(innerSnippet.replace(/<[^>]*>/g, " "));
           if (
             plainInner.length >= 3 &&
-            (plainInner.includes(needlePrefix) ||
+            (textMatchesNeedle(innerSnippet, needlePrefix) ||
               (plainInner.length >= 6 && needle.includes(plainInner.slice(0, 32))))
           ) {
             identifierScore += 65;
@@ -567,6 +599,30 @@ const resolveTargetInWorkspace = Effect.fnUntraced(function* (
         score += 20;
       }
 
+      if (classTokens.length === 0 && /\bclassName\s*=/.test(openTag)) {
+        score -= 30;
+      }
+
+      if (parentId || parentClasses.length > 0 || parentTag) {
+        const ancestorWindow = source.slice(Math.max(0, start - 600), start);
+        if (
+          parentId &&
+          new RegExp(`\\bid=(?:"${escapeRegExp(parentId)}"|'${escapeRegExp(parentId)}')`).test(
+            ancestorWindow,
+          )
+        ) {
+          score += 50;
+        }
+        if (parentClasses.some((tok) => ancestorWindow.includes(tok))) {
+          score += 45;
+        } else if (
+          parentTag &&
+          new RegExp(`<${escapeRegExp(parentTag)}(?=[\\s>])`, "i").test(ancestorWindow)
+        ) {
+          score += 15;
+        }
+      }
+
       candidates.push({ start, score, matchedTag });
     }
 
@@ -576,11 +632,16 @@ const resolveTargetInWorkspace = Effect.fnUntraced(function* (
       bestScore = localMax;
       bestFile = relPath;
       bestSource = source;
-      bestMatches = candidates.filter((c) => c.score >= localMax - 5);
+      bestMatches = candidates
+        .filter((c) => c.score >= localMax - 5)
+        .sort((a, b) => b.score - a.score);
     }
   }
 
   if (bestMatches.length === 0 || !bestFile) return null;
+  if (bestMatches.length > 1 && nthIndex < 1 && bestMatches[0]!.score === bestMatches[1]!.score) {
+    return null;
+  }
   const picked =
     bestMatches.length > 1 && nthIndex >= 1
       ? bestMatches[Math.min(nthIndex - 1, bestMatches.length - 1)]!
@@ -1201,39 +1262,91 @@ function normalizeExplicitAtFile(rawFile: string): string {
     } catch {
       return file;
     }
+  } else if (file.startsWith("file:///")) {
+    try {
+      file = decodeURIComponent(file.slice("file://".length));
+    } catch {
+      file = file.slice("file://".length);
+    }
+    if (/^\/[A-Za-z]:\//.test(file)) {
+      file = file.slice(1);
+    }
+  }
+  if (file.startsWith("/@fs/")) {
+    file = file.slice("/@fs/".length);
   }
   const queryIdx = file.indexOf("?");
   if (queryIdx >= 0) file = file.slice(0, queryIdx);
   return file;
 }
 
+function findTagOnLine(
+  lines: ReadonlyArray<string>,
+  lineNumber1: number,
+  targetCol0: number,
+  expectedTagLower?: string,
+): number {
+  const lineText = lines[lineNumber1 - 1];
+  if (!lineText) return -1;
+  const lineStart = lines.slice(0, lineNumber1 - 1).reduce((sum, l) => sum + l.length + 1, 0);
+  let bestOffset = -1;
+  let bestDist = Number.POSITIVE_INFINITY;
+  for (let idx = lineText.indexOf("<"); idx >= 0; idx = lineText.indexOf("<", idx + 1)) {
+    const nextCh = lineText[idx + 1];
+    if (!nextCh || !/[A-Za-z]/.test(nextCh)) continue;
+    if (expectedTagLower) {
+      const tagMatch = lineText.slice(idx).match(/^<([A-Za-z][A-Za-z0-9_.-]*)/);
+      const tag = tagMatch?.[1];
+      if (!tag) continue;
+      const isCustom = /^[A-Z]/.test(tag);
+      if (!isCustom && tag.toLowerCase() !== expectedTagLower) continue;
+    }
+    const dist = Math.abs(idx - targetCol0);
+    if (dist < bestDist) {
+      bestDist = dist;
+      bestOffset = lineStart + idx;
+    }
+  }
+  return bestOffset;
+}
+
 function inspectTagAtLocation(
   source: string,
   at: LiveAt,
+  options?: { readonly expectedTagName?: string; readonly searchNearbyLines?: boolean },
 ): {
   readonly at: LiveAt;
   readonly offset: number;
   readonly tagName: string;
   readonly isCustomComponent: boolean;
 } | null {
+  const expectedTagLower = options?.expectedTagName?.trim().toLowerCase() || undefined;
   const initial = offsetOf(source, at);
   let start = initial;
-  if (start < 0 || source[start] !== "<") {
+  const initialMatchesTag =
+    start >= 0 &&
+    source[start] === "<" &&
+    (!expectedTagLower ||
+      (() => {
+        const m = source.slice(start, start + 64).match(/^<([A-Za-z][A-Za-z0-9_.-]*)/);
+        const tag = m?.[1];
+        return Boolean(tag && (/^[A-Z]/.test(tag) || tag.toLowerCase() === expectedTagLower));
+      })());
+
+  if (!initialMatchesTag) {
     const lines = source.split("\n");
-    const lineText = lines[at.line - 1];
-    if (!lineText) return null;
-    const lineStart = lines.slice(0, at.line - 1).reduce((sum, l) => sum + l.length + 1, 0);
     const targetCol = Math.max(0, at.col - 1);
-    let bestOffset = -1;
-    let bestDist = Number.POSITIVE_INFINITY;
-    for (let idx = lineText.indexOf("<"); idx >= 0; idx = lineText.indexOf("<", idx + 1)) {
-      const nextCh = lineText[idx + 1];
-      if (!nextCh || !/[A-Za-z]/.test(nextCh)) continue;
-      const dist = Math.abs(idx - targetCol);
-      if (dist < bestDist) {
-        bestDist = dist;
-        bestOffset = lineStart + idx;
+    let bestOffset = findTagOnLine(lines, at.line, targetCol, expectedTagLower);
+    if (bestOffset < 0 && options?.searchNearbyLines && expectedTagLower) {
+      for (const delta of [1, -1, 2, -2, 3, -3]) {
+        const candidateLine = at.line + delta;
+        if (candidateLine < 1 || candidateLine > lines.length) continue;
+        bestOffset = findTagOnLine(lines, candidateLine, targetCol, expectedTagLower);
+        if (bestOffset >= 0) break;
       }
+    }
+    if (bestOffset < 0 && !expectedTagLower) {
+      bestOffset = findTagOnLine(lines, at.line, targetCol);
     }
     if (bestOffset < 0) return null;
     start = bestOffset;
@@ -1250,6 +1363,38 @@ function inspectTagAtLocation(
     tagName: tagMatch[1],
     isCustomComponent: /^[A-Z]/.test(tagMatch[1]),
   };
+}
+
+function inspectedMatchesTarget(
+  fileSource: string,
+  inspected: NonNullable<ReturnType<typeof inspectTagAtLocation>>,
+  target: SandboxDesignTarget | undefined,
+): boolean {
+  if (!target) return true;
+  if (
+    target.tagName &&
+    !inspected.isCustomComponent &&
+    inspected.tagName.toLowerCase() !== target.tagName.trim().toLowerCase()
+  ) {
+    return false;
+  }
+  const tagEnd = openTagEnd(fileSource, inspected.offset);
+  if (tagEnd < 0) return false;
+  const openTag = fileSource.slice(inspected.offset, tagEnd + 1);
+  if (!openTag.endsWith("/>") && target.textPreview) {
+    const needle = normalizeMatchText(target.textPreview).slice(0, 36);
+    if (needle.length >= 4) {
+      const closeIdx = fileSource.indexOf(`</${inspected.tagName}>`, tagEnd + 1);
+      if (closeIdx >= 0 && closeIdx - tagEnd <= 400) {
+        const inner = fileSource.slice(tagEnd + 1, closeIdx);
+        const hasDynamicExpr = /\{[^}]+\}/.test(inner);
+        if (!hasDynamicExpr && inner.trim().length >= 3 && !textMatchesNeedle(inner, needle)) {
+          return false;
+        }
+      }
+    }
+  }
+  return true;
 }
 
 const UNRESOLVED_SOURCE_REASON =
@@ -1275,7 +1420,9 @@ export const applySandboxDesignEdit = Effect.fnUntraced(function* (
   const resolveExplicitOrWorkspaceTarget = Effect.fnUntraced(function* (
     explicitAt: LiveAt | undefined,
     target: SandboxDesignTarget | undefined,
+    previewUrl?: string,
   ) {
+    let preferredFile: string | undefined;
     if (explicitAt) {
       const normalizedFile = normalizeExplicitAtFile(explicitAt.file);
       const isNodeModules = /(?:^|[\\/])node_modules(?:[\\/]|$)/.test(normalizedFile);
@@ -1284,66 +1431,135 @@ export const applySandboxDesignEdit = Effect.fnUntraced(function* (
           !target || !normalizedFile.startsWith("/")
             ? normalizedFile
             : normalizedFile.replace(/^\/+/, "");
-        const resolvedPath = yield* resolveContainedSourceFile(realRoot, candidateFile).pipe(
+        let resolvedPath = yield* resolveContainedSourceFile(realRoot, candidateFile).pipe(
           Effect.catch((err) => {
             // Preserve strict containment failure when explicit `at` is used without target fallback.
             if (!target) return Effect.fail(err);
             return Effect.succeed("");
           }),
         );
-        if (resolvedPath) {
-          const relFile = pathSvc.relative(realRoot, resolvedPath).replace(/\\/g, "/");
-          const fileSource = yield* fs
-            .readFileString(resolvedPath)
-            .pipe(Effect.orElseSucceed(() => ""));
-          const inspected = inspectTagAtLocation(fileSource, {
+        if (!resolvedPath && target) {
+          // Support monorepos where Vite serves `/src/...` from a sub-package like `apps/web/src/...`.
+          const suffix = candidateFile.replace(/\\/g, "/").replace(/^\/+/, "");
+          if (suffix && !pathSvc.isAbsolute(candidateFile) && !/^[A-Za-z]:\//.test(suffix)) {
+            const workspaceFiles = yield* walkWorkspaceFiles(realRoot, TEXT_FALLBACK_EXTENSIONS);
+            const suffixMatch = workspaceFiles.find(
+              (rel) => rel === suffix || rel.endsWith(`/${suffix}`),
+            );
+            if (suffixMatch) {
+              resolvedPath = yield* resolveContainedSourceFile(realRoot, suffixMatch).pipe(
+                Effect.orElseSucceed(() => ""),
+              );
+            }
+          }
+        }
+        if (!resolvedPath) {
+          return { kind: "mismatch" as const, reportedFile: normalizedFile };
+        }
+        const relFile = pathSvc.relative(realRoot, resolvedPath).replace(/\\/g, "/");
+        preferredFile = relFile;
+        const fileSource = yield* fs
+          .readFileString(resolvedPath)
+          .pipe(Effect.orElseSucceed(() => ""));
+        let inspected = inspectTagAtLocation(
+          fileSource,
+          {
             file: relFile,
             line: explicitAt.line,
             col: explicitAt.col,
-          });
-          if (inspected) {
-            // If explicit `at` points inside a reusable wrapper component whose open tag
-            // doesn't contain the element's className, prefer a matching callsite in the workspace.
-            if (!inspected.isCustomComponent && target?.componentName && target.className) {
-              const tagEnd = openTagEnd(fileSource, inspected.offset);
-              const openTag = tagEnd >= 0 ? fileSource.slice(inspected.offset, tagEnd + 1) : "";
-              const semanticClasses = target.className
-                .split(/\s+/)
-                .filter((tok) => tok.length >= 2 && isSemanticClassToken(tok));
-              const openTagHasClass = semanticClasses.some((tok) => openTag.includes(tok));
-              if (semanticClasses.length > 0 && !openTagHasClass) {
-                const callsite = yield* resolveTargetInWorkspace(realRoot, target);
-                if (callsite && callsite.isCustomComponent) {
-                  return callsite;
-                }
+          },
+          target?.tagName ? { expectedTagName: target.tagName } : undefined,
+        );
+        if ((!inspected || !inspectedMatchesTarget(fileSource, inspected, target)) && previewUrl) {
+          const mapped = yield* Effect.tryPromise({
+            try: () =>
+              resolveViaDevServerSourceMap(
+                previewUrl,
+                explicitAt.file,
+                explicitAt.line,
+                explicitAt.col,
+              ),
+            catch: () => null,
+          }).pipe(Effect.orElseSucceed(() => null));
+          if (mapped) {
+            inspected = inspectTagAtLocation(
+              fileSource,
+              {
+                file: relFile,
+                line: mapped.line,
+                col: mapped.col,
+              },
+              {
+                ...(target?.tagName ? { expectedTagName: target.tagName } : {}),
+                searchNearbyLines: true,
+              },
+            );
+          }
+        }
+        if (inspected && inspectedMatchesTarget(fileSource, inspected, target)) {
+          // If explicit `at` points inside a reusable wrapper component whose open tag
+          // doesn't contain the element's className, prefer a matching callsite in the workspace.
+          if (!inspected.isCustomComponent && target?.componentName && target.className) {
+            const tagEnd = openTagEnd(fileSource, inspected.offset);
+            const openTag = tagEnd >= 0 ? fileSource.slice(inspected.offset, tagEnd + 1) : "";
+            const semanticClasses = target.className
+              .split(/\s+/)
+              .filter((tok) => tok.length >= 2 && isSemanticClassToken(tok));
+            const openTagHasClass = semanticClasses.some((tok) => openTag.includes(tok));
+            if (semanticClasses.length > 0 && !openTagHasClass) {
+              const callsite = yield* resolveTargetInWorkspace(realRoot, target, preferredFile);
+              if (callsite && callsite.isCustomComponent) {
+                return { kind: "resolved" as const, target: callsite };
               }
             }
-            return {
+          }
+          return {
+            kind: "resolved" as const,
+            target: {
               at: inspected.at,
               tagName: inspected.tagName,
               isCustomComponent: inspected.isCustomComponent,
               fileSource,
               offset: inspected.offset,
-            };
-          }
-          if (!target) {
-            return {
+            },
+          };
+        }
+        if (!target) {
+          return {
+            kind: "resolved" as const,
+            target: {
               at: { file: relFile, line: explicitAt.line, col: explicitAt.col },
               tagName: "",
               isCustomComponent: false,
               fileSource,
               offset: Math.max(0, offsetOf(fileSource, explicitAt)),
-            };
-          }
+            },
+          };
         }
       }
     }
     if (!target) return null;
-    return yield* resolveTargetInWorkspace(realRoot, target);
+    const matched = yield* resolveTargetInWorkspace(realRoot, target, preferredFile);
+    return matched ? { kind: "resolved" as const, target: matched } : null;
   });
 
+  const formatWorkspaceMismatchReason = (reportedFile: string) =>
+    `Applied live in preview only. Source file "${reportedFile}" was not found in workspace "${realRoot}". Open the matching project to save changes to disk.`;
+
   if (payload.kind === "style") {
-    const resolved = yield* resolveExplicitOrWorkspaceTarget(payload.at, payload.target);
+    const resolution = yield* resolveExplicitOrWorkspaceTarget(
+      payload.at,
+      payload.target,
+      payload.previewUrl,
+    );
+    if (resolution?.kind === "mismatch") {
+      return {
+        ok: false as const,
+        status: "unmatched" as const,
+        reason: formatWorkspaceMismatchReason(resolution.reportedFile),
+      };
+    }
+    const resolved = resolution?.target ?? null;
     if (!resolved) {
       if (payload.css && Object.keys(payload.css).length > 0) {
         return yield* applyCssFallback(
@@ -1446,7 +1662,19 @@ export const applySandboxDesignEdit = Effect.fnUntraced(function* (
   }
 
   if (payload.kind === "text") {
-    const resolved = yield* resolveExplicitOrWorkspaceTarget(payload.at, payload.target);
+    const resolution = yield* resolveExplicitOrWorkspaceTarget(
+      payload.at,
+      payload.target,
+      payload.previewUrl,
+    );
+    if (resolution?.kind === "mismatch") {
+      return {
+        ok: false as const,
+        status: "unmatched" as const,
+        reason: formatWorkspaceMismatchReason(resolution.reportedFile),
+      };
+    }
+    const resolved = resolution?.target ?? null;
     if (resolved) {
       const result = yield* Effect.tryPromise({
         try: () => literalText(read, resolved.at, payload.value, payload.was, payload.instance),
@@ -1509,7 +1737,19 @@ export const applySandboxDesignEdit = Effect.fnUntraced(function* (
   }
 
   if (payload.kind === "reorder-sibling") {
-    const resolved = yield* resolveExplicitOrWorkspaceTarget(payload.at, payload.target);
+    const resolution = yield* resolveExplicitOrWorkspaceTarget(
+      payload.at,
+      payload.target,
+      payload.previewUrl,
+    );
+    if (resolution?.kind === "mismatch") {
+      return {
+        ok: false as const,
+        status: "unmatched" as const,
+        reason: formatWorkspaceMismatchReason(resolution.reportedFile),
+      };
+    }
+    const resolved = resolution?.target ?? null;
     if (!resolved) {
       return { ok: false as const, status: "unmatched" as const, reason: UNRESOLVED_SOURCE_REASON };
     }

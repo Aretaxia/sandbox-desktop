@@ -16,6 +16,7 @@ interface FiberLike {
   readonly return?: FiberLike | null;
   readonly _debugOwner?: FiberLike | null;
   readonly _debugSource?: DebugSourceLike | null;
+  readonly _debugStack?: { readonly stack?: unknown } | null;
   readonly memoizedProps?: Record<string, unknown> | null;
 }
 
@@ -74,15 +75,79 @@ function parseSourceAttr(raw: string | null): DesktopPreviewDesignElementPayload
   return { file, line, col };
 }
 
+const SKIP_STACK_PATH_RE =
+  /(?:^|[\\/])(?:node_modules|@vite|@react-refresh)(?:[\\/]|$)|react[_-]jsx|react-dom|react\.development|scheduler\.development/i;
+
+function normalizeStackLocation(rawLocation: string): string | null {
+  let loc = rawLocation.trim();
+  if (!loc || loc === "<anonymous>" || loc.startsWith("native")) return null;
+  if (/^(?:chrome-extension|devtools|about|data|blob):/i.test(loc)) return null;
+  const queryIdx = loc.indexOf("?");
+  if (queryIdx >= 0) loc = loc.slice(0, queryIdx);
+  const hashIdx = loc.indexOf("#");
+  if (hashIdx >= 0) loc = loc.slice(0, hashIdx);
+  if (/^https?:\/\//i.test(loc)) {
+    try {
+      loc = decodeURIComponent(new URL(loc).pathname);
+    } catch {
+      return null;
+    }
+  } else if (loc.startsWith("webpack-internal:///")) {
+    loc = loc.slice("webpack-internal:///".length).replace(/^\.\//, "");
+  } else if (loc.startsWith("file:///")) {
+    try {
+      loc = decodeURIComponent(loc.slice("file://".length));
+    } catch {
+      loc = loc.slice("file://".length);
+    }
+    if (/^\/[A-Za-z]:\//.test(loc)) {
+      loc = loc.slice(1);
+    }
+  }
+  if (loc.startsWith("/@fs/")) {
+    loc = loc.slice("/@fs/".length);
+  } else if (loc.startsWith("/") && !/^\/(?:Users|home|var|tmp|opt|mnt|Volumes)\//.test(loc)) {
+    loc = loc.replace(/^\/+/, "");
+  }
+  if (!loc || SKIP_STACK_PATH_RE.test(loc)) return null;
+  if (!/\.(?:tsx|jsx|ts|js|mjs|mts|mdx|vue|svelte)$/i.test(loc)) return null;
+  return loc;
+}
+
+function readDebugStack(fiber: FiberLike): DesktopPreviewDesignElementPayload["source"] {
+  const stack = fiber._debugStack?.stack;
+  if (typeof stack !== "string" || !stack) return null;
+  for (const rawLine of stack.split("\n")) {
+    const trimmed = rawLine.trim();
+    if (!trimmed) continue;
+    const match = trimmed.match(/(?:^at\s+(?:.*?\()?|@)([^\s()]+?):(\d+):(\d+)\)?$/);
+    if (!match) continue;
+    const file = normalizeStackLocation(match[1]!);
+    if (!file) continue;
+    const line = Number.parseInt(match[2]!, 10);
+    const col = Number.parseInt(match[3]!, 10);
+    if (!Number.isFinite(line) || line < 1) continue;
+    return {
+      file,
+      line,
+      col: Number.isFinite(col) && col >= 1 ? col : 1,
+    };
+  }
+  return null;
+}
+
 function readDebugSource(fiber: FiberLike): DesktopPreviewDesignElementPayload["source"] {
   const src = fiber._debugSource;
-  if (!src || typeof src !== "object") return null;
-  const file = typeof src.fileName === "string" ? src.fileName.trim() : "";
-  const line = typeof src.lineNumber === "number" ? src.lineNumber : Number.NaN;
-  if (!file || !Number.isFinite(line) || line < 1) return null;
-  const rawCol = typeof src.columnNumber === "number" ? src.columnNumber : 1;
-  const col = Number.isFinite(rawCol) && rawCol >= 1 ? Math.floor(rawCol) : 1;
-  return { file, line: Math.floor(line), col };
+  if (src && typeof src === "object") {
+    const file = typeof src.fileName === "string" ? src.fileName.trim() : "";
+    const line = typeof src.lineNumber === "number" ? src.lineNumber : Number.NaN;
+    if (file && Number.isFinite(line) && line >= 1) {
+      const rawCol = typeof src.columnNumber === "number" ? src.columnNumber : 1;
+      const col = Number.isFinite(rawCol) && rawCol >= 1 ? Math.floor(rawCol) : 1;
+      return { file, line: Math.floor(line), col };
+    }
+  }
+  return readDebugStack(fiber);
 }
 
 function extractRawTypeName(type: unknown): string | null {

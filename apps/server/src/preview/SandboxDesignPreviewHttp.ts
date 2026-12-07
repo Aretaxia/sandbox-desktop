@@ -25,6 +25,7 @@ const decodeSandboxDesignPickRequest = Schema.decodeUnknownEffect(
     x: Schema.Number,
     y: Schema.Number,
     mode: Schema.optional(Schema.Literals(["pick", "hover"])),
+    drillDown: Schema.optional(Schema.Boolean),
   }),
 );
 
@@ -33,6 +34,7 @@ const decodeSandboxDesignSelectRequest = Schema.decodeUnknownEffect(
     threadId: Schema.String,
     tabId: Schema.String,
     selector: Schema.String,
+    skipScroll: Schema.optional(Schema.Boolean),
   }),
 );
 

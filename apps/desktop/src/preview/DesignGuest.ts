@@ -15,6 +15,7 @@ import {
   DESIGN_RPC_RESULT_CHANNEL,
   DESIGN_SELECTED_CHANNEL,
 } from "./GuestProtocol.ts";
+import { resolveDesignPickTarget } from "./DesignTargetPromotion.ts";
 import { pageWorld } from "./PageWorldBridge.ts";
 import { extractReactFiberInfo, type ReactFiberInfo } from "./ReactFiberInfo.ts";
 
@@ -311,7 +312,11 @@ function buildElementPayload(el: Element): DesktopPreviewDesignElementPayload {
   const reactInfo = readReactFiberInfo(el);
   const rawLabel = cls.length ? `${tag}.${cls[0]}` : el.id ? `${tag}#${el.id}` : tag;
   const selector = buildSelector(el);
-  const textContent = (el.textContent || "").replace(/\s+/g, " ").trim().slice(0, 240);
+  const rawText =
+    el instanceof HTMLElement && typeof el.innerText === "string" && el.innerText.trim()
+      ? el.innerText
+      : el.textContent || "";
+  const textContent = rawText.replace(/\s+/g, " ").trim().slice(0, 240);
   const alt = (el.getAttribute("alt") || "").trim().slice(0, 240);
   return {
     label: rawLabel,
@@ -447,6 +452,25 @@ function ensureOverlayHost(): void {
   selectLabelEl = sLabel;
 }
 
+function readCssZoom(el: Element | null): number {
+  if (!el) return 1;
+  const nativeZoom = (el as Element & { readonly currentCSSZoom?: number }).currentCSSZoom;
+  if (typeof nativeZoom === "number" && Number.isFinite(nativeZoom) && nativeZoom > 0) {
+    return nativeZoom;
+  }
+  try {
+    const parsed = Number.parseFloat(window.getComputedStyle(el).zoom || "1");
+    if (Number.isFinite(parsed) && parsed > 0) return parsed;
+  } catch {}
+  return 1;
+}
+
+function syncOverlayHostZoom(): void {
+  if (!overlayHost) return;
+  const parentZoom = readCssZoom(overlayHost.parentElement ?? document.documentElement);
+  overlayHost.style.zoom = parentZoom !== 1 ? String(1 / parentZoom) : "";
+}
+
 function positionBox(
   box: HTMLDivElement | null,
   labelEl: HTMLSpanElement | null,
@@ -462,11 +486,13 @@ function positionBox(
     box.style.display = "none";
     return;
   }
+  syncOverlayHostZoom();
+  const hostZoom = readCssZoom(overlayHost);
   box.style.display = "block";
-  box.style.left = `${rect.left}px`;
-  box.style.top = `${rect.top}px`;
-  box.style.width = `${Math.max(2, rect.width)}px`;
-  box.style.height = `${Math.max(2, rect.height)}px`;
+  box.style.left = `${rect.left / hostZoom}px`;
+  box.style.top = `${rect.top / hostZoom}px`;
+  box.style.width = `${Math.max(2, rect.width / hostZoom)}px`;
+  box.style.height = `${Math.max(2, rect.height / hostZoom)}px`;
   const info = classifyElement(el);
   labelEl.textContent = info.displayName;
 }
@@ -481,11 +507,19 @@ function scheduleOverlaySync(): void {
   });
 }
 
-function elementAtPoint(clientX: number, clientY: number): Element | null {
+function elementAtPointRaw(clientX: number, clientY: number): Element | null {
   const raw = document.elementFromPoint(clientX, clientY);
   if (!raw || raw.closest(`[${OVERLAY_ATTR}]`)) return null;
   if (raw === document.documentElement || raw === document.body) return null;
   return raw;
+}
+
+function elementAtPoint(clientX: number, clientY: number, drillDown = false): Element | null {
+  const raw = elementAtPointRaw(clientX, clientY);
+  return resolveDesignPickTarget(raw, {
+    drillDown,
+    currentSelected: selectedEl,
+  });
 }
 
 function isPointInsideElement(el: Element, x: number, y: number): boolean {
@@ -500,8 +534,9 @@ function onPointerMove(event: PointerEvent): void {
     const dy = event.clientY - dragState.startY;
     if (dragState.dragging || Math.hypot(dx, dy) > 5) {
       dragState.dragging = true;
-      const nextTx = Math.round(dragState.baseTx + dx);
-      const nextTy = Math.round(dragState.baseTy + dy);
+      const elZoom = readCssZoom(dragState.el);
+      const nextTx = Math.round(dragState.baseTx + dx / elZoom);
+      const nextTy = Math.round(dragState.baseTy + dy / elZoom);
       dragState.lastTx = nextTx;
       dragState.lastTy = nextTy;
       if (window.getComputedStyle(dragState.el).display === "inline") {
@@ -526,6 +561,18 @@ function onPointerDown(event: PointerEvent): void {
   if (!designActive || event.button !== 0) return;
   event.preventDefault();
   event.stopPropagation();
+
+  if (event.detail >= 2) {
+    dragState = null;
+    const innerHit = elementAtPoint(event.clientX, event.clientY, true);
+    if (innerHit) {
+      selectedEl = innerHit;
+      hoveredEl = null;
+      scheduleOverlaySync();
+      ipcRenderer.send(DESIGN_SELECTED_CHANNEL, buildElementPayload(innerHit));
+    }
+    return;
+  }
 
   if (
     selectedEl &&
@@ -591,6 +638,12 @@ function onClickCapture(event: MouseEvent): void {
   event.stopPropagation();
 }
 
+function onDoubleClickCapture(event: MouseEvent): void {
+  if (!designActive) return;
+  event.preventDefault();
+  event.stopPropagation();
+}
+
 function onViewportChange(): void {
   if (!designActive) return;
   scheduleOverlaySync();
@@ -605,6 +658,7 @@ function setDesignModeActive(active: boolean): void {
     window.addEventListener("pointerdown", onPointerDown, true);
     window.addEventListener("pointerup", onPointerUp, true);
     window.addEventListener("click", onClickCapture, true);
+    window.addEventListener("dblclick", onDoubleClickCapture, true);
     window.addEventListener("scroll", onViewportChange, true);
     window.addEventListener("resize", onViewportChange, true);
     scheduleOverlaySync();
@@ -613,6 +667,7 @@ function setDesignModeActive(active: boolean): void {
     window.removeEventListener("pointerdown", onPointerDown, true);
     window.removeEventListener("pointerup", onPointerUp, true);
     window.removeEventListener("click", onClickCapture, true);
+    window.removeEventListener("dblclick", onDoubleClickCapture, true);
     window.removeEventListener("scroll", onViewportChange, true);
     window.removeEventListener("resize", onViewportChange, true);
     if (syncRafId !== null) {

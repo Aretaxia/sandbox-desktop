@@ -366,23 +366,50 @@ function createBox(color: string, fill: string): HTMLDivElement {
   return node;
 }
 
+function readCssZoom(el: Element | null): number {
+  if (!el) return 1;
+  const nativeZoom = (el as Element & { readonly currentCSSZoom?: number }).currentCSSZoom;
+  if (typeof nativeZoom === "number" && Number.isFinite(nativeZoom) && nativeZoom > 0) {
+    return nativeZoom;
+  }
+  try {
+    const parsed = Number.parseFloat(getComputedStyle(el).zoom || "1");
+    if (Number.isFinite(parsed) && parsed > 0) return parsed;
+  } catch {}
+  return 1;
+}
+
+function syncOverlayHostZoom(host: HTMLElement | null): void {
+  if (!host) return;
+  const parentZoom = readCssZoom(host.parentElement ?? document.documentElement);
+  host.style.zoom = parentZoom !== 1 ? String(1 / parentZoom) : "";
+}
+
 function positionBox(node: HTMLElement, rect: PreviewAnnotationRect): void {
   if (rect.width <= 0 || rect.height <= 0) {
     node.style.display = "none";
     return;
   }
+  const host =
+    (node.getRootNode() as ShadowRoot | Document) instanceof ShadowRoot
+      ? ((node.getRootNode() as ShadowRoot).host as HTMLElement | null)
+      : null;
+  if (host) syncOverlayHostZoom(host);
+  const zoom = readCssZoom(host ?? node);
   node.style.display = "block";
-  node.style.transform = `translate(${rect.x}px, ${rect.y}px)`;
-  node.style.width = `${rect.width}px`;
-  node.style.height = `${rect.height}px`;
+  node.style.transform = `translate(${rect.x / zoom}px, ${rect.y / zoom}px)`;
+  node.style.width = `${rect.width / zoom}px`;
+  node.style.height = `${rect.height / zoom}px`;
 }
 
 function visibleElementRect(element: Element): PreviewAnnotationRect {
   const rect = element.getBoundingClientRect();
+  const viewportWidth = window.innerWidth || document.documentElement.clientWidth;
+  const viewportHeight = window.innerHeight || document.documentElement.clientHeight;
   let left = Math.max(0, rect.left);
   let top = Math.max(0, rect.top);
-  let right = Math.min(document.documentElement.clientWidth, rect.right);
-  let bottom = Math.min(document.documentElement.clientHeight, rect.bottom);
+  let right = Math.min(viewportWidth, rect.right);
+  let bottom = Math.min(viewportHeight, rect.bottom);
   if (getComputedStyle(element).position !== "fixed") {
     for (let ancestor = element.parentElement; ancestor; ancestor = ancestor.parentElement) {
       if (ancestor === document.body || ancestor === document.documentElement) break;
@@ -1508,6 +1535,7 @@ function startAnnotation(
   dragHandle.addEventListener("pointercancel", onEditorPointerUp);
 
   const repaint = (): void => {
+    syncOverlayHostZoom(host);
     for (const target of selected.values()) updateSelectedVisual(target);
     queueEditorLayout();
   };
@@ -1727,6 +1755,7 @@ function startAnnotation(
       Array.from(document.querySelectorAll("dialog:modal")).at(-1) ??
       document.documentElement;
     if (host.parentElement !== parent) parent.appendChild(host);
+    syncOverlayHostZoom(host);
     if (host.matches(":popover-open")) host.hidePopover();
     host.showPopover();
     if (focused instanceof HTMLElement && !focused.matches(":focus"))

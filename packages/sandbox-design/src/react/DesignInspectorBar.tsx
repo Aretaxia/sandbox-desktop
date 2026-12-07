@@ -18,6 +18,9 @@ export interface DesignInspectorBarProps {
   selectedStyles?: DesignElementComputedStyles | null;
   selectedBreadcrumb?: ReadonlyArray<string>;
   pickActive?: boolean;
+  activeWorkspaceRoot?: string | null;
+  saveError?: string | null;
+  onDismissSaveError?: () => void;
   gitDiffSummary?: string | null;
   onRefreshDiff?: () => void;
   onPickElement?: () => void;
@@ -131,6 +134,9 @@ export function DesignInspectorBar({
   selectedStyles,
   selectedBreadcrumb,
   pickActive,
+  activeWorkspaceRoot,
+  saveError,
+  onDismissSaveError,
   gitDiffSummary,
   onRefreshDiff,
   onPickElement,
@@ -218,13 +224,20 @@ export function DesignInspectorBar({
   const widthOptions = withCurrentOption(WIDTH_OPTIONS, widthVal);
   const heightOptions = withCurrentOption(HEIGHT_OPTIONS, heightVal);
 
+  const workspaceFolderName = activeWorkspaceRoot
+    ? activeWorkspaceRoot
+        .replace(/[\\/]+$/, "")
+        .split(/[\\/]/)
+        .pop() || activeWorkspaceRoot
+    : null;
+
   return (
     <aside
       data-sandbox-design-bar
       aria-label="Design inspector"
       className="flex w-72 shrink-0 flex-col overflow-hidden border-l border-border/70 bg-background/95 text-xs"
     >
-      <div className="flex items-center justify-between border-b border-border/60 px-3 py-2">
+      <div className="flex items-center justify-between gap-2 border-b border-border/60 px-3 py-2">
         <div
           role="tablist"
           aria-label="Inspector tabs"
@@ -262,7 +275,35 @@ export function DesignInspectorBar({
             ) : null}
           </button>
         </div>
+        <span
+          aria-label={activeWorkspaceRoot ?? "No workspace folder linked"}
+          className={`truncate font-mono text-[10px] ${
+            workspaceFolderName ? "text-muted-foreground" : "text-warning-foreground"
+          }`}
+        >
+          {workspaceFolderName ?? "No workspace"}
+        </span>
       </div>
+
+      {saveError ? (
+        <div
+          role="alert"
+          data-sandbox-design-save-error
+          className="flex items-start justify-between gap-2 border-b border-warning/40 bg-warning-surface px-3 py-2 text-[11px] leading-snug text-warning-foreground"
+        >
+          <span className="min-w-0 break-words">{saveError}</span>
+          {onDismissSaveError ? (
+            <button
+              type="button"
+              onClick={onDismissSaveError}
+              aria-label="Dismiss save warning"
+              className="shrink-0 rounded px-1 text-[10px] font-medium opacity-75 hover:opacity-100"
+            >
+              ×
+            </button>
+          ) : null}
+        </div>
+      ) : null}
 
       <div className="flex flex-1 flex-col gap-3 overflow-y-auto p-3">
         {activeTab === "properties" ? (

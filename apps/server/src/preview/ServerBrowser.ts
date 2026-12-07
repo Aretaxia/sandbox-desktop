@@ -412,6 +412,55 @@ const DESIGN_PAGE_HELPERS = `
     return { file, line, col };
   };
 
+  const readDebugStack = (fiber) => {
+    const stack = fiber && fiber._debugStack && typeof fiber._debugStack.stack === "string"
+      ? fiber._debugStack.stack
+      : "";
+    if (!stack) return null;
+    const skipRe = /(?:^|[\\\\/])(?:node_modules|@vite|@react-refresh)(?:[\\\\/]|$)|react[_-]jsx|react-dom|react\\.development|scheduler\\.development/i;
+    for (const rawLine of stack.split("\\n")) {
+      const trimmed = rawLine.trim();
+      if (!trimmed) continue;
+      const m = trimmed.match(/(?:^at\\s+(?:.*?\\()?|@)([^\\s()]+?):(\\d+):(\\d+)\\)?$/);
+      if (!m) continue;
+      let loc = m[1].trim();
+      if (!loc || loc === "<anonymous>" || loc.startsWith("native")) continue;
+      if (/^(?:chrome-extension|devtools|about|data|blob):/i.test(loc)) continue;
+      const qIdx = loc.indexOf("?");
+      if (qIdx >= 0) loc = loc.slice(0, qIdx);
+      const hIdx = loc.indexOf("#");
+      if (hIdx >= 0) loc = loc.slice(0, hIdx);
+      if (/^https?:\\/\\//i.test(loc)) {
+        try {
+          loc = decodeURIComponent(new URL(loc).pathname);
+        } catch {
+          continue;
+        }
+      } else if (loc.startsWith("webpack-internal:///")) {
+        loc = loc.slice("webpack-internal:///".length).replace(/^\\.\\//, "");
+      } else if (loc.startsWith("file:///")) {
+        try {
+          loc = decodeURIComponent(loc.slice("file://".length));
+        } catch {
+          loc = loc.slice("file://".length);
+        }
+        if (/^\\/[A-Za-z]:\\//.test(loc)) loc = loc.slice(1);
+      }
+      if (loc.startsWith("/@fs/")) {
+        loc = loc.slice("/@fs/".length);
+      } else if (loc.startsWith("/") && !/^\\/(?:Users|home|var|tmp|opt|mnt|Volumes)\\//.test(loc)) {
+        loc = loc.replace(/^\\/+/, "");
+      }
+      if (!loc || skipRe.test(loc)) continue;
+      if (!/\\.(?:tsx|jsx|ts|js|mjs|mts|mdx|vue|svelte)$/i.test(loc)) continue;
+      const line = Number.parseInt(m[2], 10);
+      const col = Number.parseInt(m[3], 10);
+      if (!Number.isFinite(line) || line < 1) continue;
+      return { file: loc, line, col: Number.isFinite(col) && col >= 1 ? col : 1 };
+    }
+    return null;
+  };
+
   const readReactInfo = (el) => {
     try {
       const keys = Object.keys(el);
@@ -427,6 +476,9 @@ const DESIGN_PAGE_HELPERS = `
             line: Number(fiber._debugSource.lineNumber),
             col: Number(fiber._debugSource.columnNumber || 1),
           };
+        }
+        if (!source) {
+          source = readDebugStack(fiber);
         }
         if (!component && typeof fiber.type === "function") {
           const name = fiber.type.displayName || fiber.type.name;
@@ -450,6 +502,16 @@ const DESIGN_PAGE_HELPERS = `
       }
     }
     return false;
+  };
+
+  const INTERACTIVE_LEAF_TAGS = new Set(["a", "button", "input", "textarea", "select", "summary"]);
+
+  const promoteInteractiveTarget = (el, drillDown) => {
+    if (!el || drillDown) return el;
+    const tag = el.tagName ? el.tagName.toLowerCase() : "";
+    if (INTERACTIVE_LEAF_TAGS.has(tag)) return el;
+    const ancestor = el.closest ? el.closest("a, button") : null;
+    return ancestor || el;
   };
 
   const INTERACTIVE_OR_MEDIA = new Set([
@@ -592,6 +654,10 @@ const DESIGN_PAGE_HELPERS = `
       translateX = Math.round(Number.parseFloat(tm[1] || "0")) || 0;
       translateY = Math.round(Number.parseFloat(tm[2] || "0")) || 0;
     }
+    const rawZoom =
+      typeof el.currentCSSZoom === "number" && Number.isFinite(el.currentCSSZoom) && el.currentCSSZoom > 0
+        ? el.currentCSSZoom
+        : Number.parseFloat(window.getComputedStyle(document.documentElement).zoom || "1") || 1;
     return {
       fontSize: cs.fontSize || "16px",
       fontWeight: cs.fontWeight || "400",
@@ -606,6 +672,7 @@ const DESIGN_PAGE_HELPERS = `
       height: (el.style && el.style.height) || "auto",
       translateX,
       translateY,
+      cssZoom: rawZoom > 0 ? rawZoom : 1,
     };
   };
 
@@ -613,12 +680,15 @@ const DESIGN_PAGE_HELPERS = `
     const vw = window.innerWidth || document.documentElement.clientWidth || 1;
     const vh = window.innerHeight || document.documentElement.clientHeight || 1;
     const r = target.getBoundingClientRect();
-    const normRect = {
-      left: r.left / vw,
-      top: r.top / vh,
-      width: r.width / vw,
-      height: r.height / vh,
-    };
+    const offscreen = r.width <= 0 || r.height <= 0 || r.bottom <= 0 || r.top >= vh || r.right <= 0 || r.left >= vw;
+    const normRect = offscreen
+      ? null
+      : {
+          left: r.left / vw,
+          top: r.top / vh,
+          width: r.width / vw,
+          height: r.height / vh,
+        };
     const tagName = target.tagName.toLowerCase();
     const rawClass = typeof target.className === "string" ? target.className.trim() : "";
     const firstClass = rawClass ? rawClass.split(/\\s+/).filter(Boolean)[0] || "" : "";
@@ -706,6 +776,7 @@ export interface ServerBrowserDesignComputedStyles {
   readonly height?: string;
   readonly translateX?: number;
   readonly translateY?: number;
+  readonly cssZoom?: number;
 }
 
 export interface ServerBrowserDesignLayerNode {
@@ -812,12 +883,14 @@ export class ServerBrowser extends Context.Service<
       readonly x: number;
       readonly y: number;
       readonly mode?: "pick" | "hover" | undefined;
+      readonly drillDown?: boolean | undefined;
     }) => Effect.Effect<ServerBrowserDesignPickedElement | null>;
 
     readonly selectDesignElement: (input: {
       readonly threadId: string;
       readonly tabId: string;
       readonly selector: string;
+      readonly skipScroll?: boolean | undefined;
     }) => Effect.Effect<ServerBrowserDesignPickedElement | null>;
 
     readonly mutateDesignElement: (input: {
@@ -4538,6 +4611,7 @@ const make = Effect.gen(function* () {
     readonly x: number;
     readonly y: number;
     readonly mode?: "pick" | "hover" | undefined;
+    readonly drillDown?: boolean | undefined;
   }): Effect.Effect<ServerBrowserDesignPickedElement | null> =>
     Effect.tryPromise({
       try: async () => {
@@ -4545,7 +4619,7 @@ const make = Effect.gen(function* () {
         if (!tab || tab.page.isClosed()) return null;
         const mode = input.mode === "hover" ? "hover" : "pick";
         return await tab.page.evaluate<ServerBrowserDesignPickedElement | null>(
-          `((x, y, mode) => {
+          `((x, y, mode, drillDown) => {
             const HIGHLIGHT_ID = "__sandbox_design_highlight__";
             const HOVER_ID = "__sandbox_design_hover__";
             const existingHighlight = document.getElementById(HIGHLIGHT_ID);
@@ -4574,10 +4648,11 @@ const make = Effect.gen(function* () {
 
             const candidates = [];
             collectCandidates(document, candidates);
-            const target =
+            const rawTarget =
               candidates.find((el) => !isDecorative(el)) ||
               candidates[0] ||
               document.elementFromPoint(px, py);
+            const target = promoteInteractiveTarget(rawTarget, drillDown);
             if (!target || target.id === HIGHLIGHT_ID || target.id === HOVER_ID) {
               return null;
             }
@@ -4604,7 +4679,7 @@ const make = Effect.gen(function* () {
               };
             }
             return buildPickedPayload(target);
-          })(${Number.isFinite(input.x) ? input.x : -1}, ${Number.isFinite(input.y) ? input.y : -1}, ${mode === "hover" ? '"hover"' : '"pick"'})`,
+          })(${Number.isFinite(input.x) ? input.x : -1}, ${Number.isFinite(input.y) ? input.y : -1}, ${mode === "hover" ? '"hover"' : '"pick"'}, ${input.drillDown ? "true" : "false"})`,
         );
       },
       catch: () => null,
@@ -4614,19 +4689,22 @@ const make = Effect.gen(function* () {
     readonly threadId: string;
     readonly tabId: string;
     readonly selector: string;
+    readonly skipScroll?: boolean | undefined;
   }): Effect.Effect<ServerBrowserDesignPickedElement | null> =>
     Effect.tryPromise({
       try: async () => {
         const tab = tabs.get(tabKey(input.threadId, input.tabId));
         if (!tab || tab.page.isClosed() || !input.selector) return null;
         return await tab.page.evaluate<ServerBrowserDesignPickedElement | null>(
-          `((selector) => {
+          `((selector, skipScroll) => {
             ${DESIGN_PAGE_HELPERS}
             const target = document.querySelector(selector);
             if (!target || !(target instanceof Element)) return null;
-            target.scrollIntoView({ block: "nearest", inline: "nearest" });
+            if (!skipScroll) {
+              target.scrollIntoView({ block: "nearest", inline: "nearest" });
+            }
             return buildPickedPayload(target);
-          })("${escapeJsString(input.selector)}")`,
+          })("${escapeJsString(input.selector)}", ${input.skipScroll ? "true" : "false"})`,
         );
       },
       catch: () => null,
