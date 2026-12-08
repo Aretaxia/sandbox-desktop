@@ -557,6 +557,52 @@ it.layer(NodeServices.layer)("build-desktop-artifact", (it) => {
     ),
   );
 
+  it.effect("defaults to Sandbox branding and Aretaxia/sandbox-desktop update feed", () =>
+    Effect.gen(function* () {
+      const release = yield* createBuildConfig(
+        "win",
+        "nsis",
+        "0.1.13",
+        false,
+        false,
+        undefined,
+        undefined,
+      );
+      const nightly = yield* createBuildConfig(
+        "win",
+        "nsis",
+        "0.1.14-nightly.20261208.1",
+        false,
+        false,
+        undefined,
+        undefined,
+      );
+
+      assert.strictEqual(release.appId, "com.aretaxia.sandbox");
+      assert.strictEqual(release.productName, "Sandbox");
+      assert.strictEqual(release.artifactName, "Sandbox-${version}-${arch}.${ext}");
+      assert.deepStrictEqual(release.publish, [
+        {
+          provider: "github",
+          owner: "Aretaxia",
+          repo: "sandbox-desktop",
+          releaseType: "release",
+        },
+      ]);
+
+      assert.strictEqual(nightly.productName, "Sandbox (Nightly)");
+      assert.deepStrictEqual(nightly.publish, [
+        {
+          provider: "github",
+          owner: "Aretaxia",
+          repo: "sandbox-desktop",
+          releaseType: "prerelease",
+          channel: "nightly",
+        },
+      ]);
+    }).pipe(Effect.provide(ConfigProvider.layer(ConfigProvider.fromEnv({ env: {} })))),
+  );
+
   it.effect("unpacks web fonts and device models for macOS differential updates", () =>
     Effect.gen(function* () {
       for (const [platform, target] of [
@@ -1626,7 +1672,7 @@ it.layer(NodeServices.layer)("build-desktop-artifact", (it) => {
     });
 
     assert.deepStrictEqual(configuration, {
-      appId: "com.t3tools.t3code",
+      appId: "com.aretaxia.sandbox",
       teamId: "ABC1234567",
       rpDomains: ["example.clerk.accounts.dev"],
       provisioningProfilePath: "/tmp/t3code.provisionprofile",
@@ -1649,7 +1695,7 @@ it.layer(NodeServices.layer)("build-desktop-artifact", (it) => {
       "clerk.example.com",
       "example.clerk.accounts.dev",
     ]);
-    assert.include(entitlements, "<string>ABC1234567.com.t3tools.t3code</string>");
+    assert.include(entitlements, "<string>ABC1234567.com.aretaxia.sandbox</string>");
     assert.include(entitlements, "<string>webcredentials:clerk.example.com</string>");
     assert.include(entitlements, "<string>webcredentials:example.clerk.accounts.dev</string>");
     assert.include(entitlements, "<key>com.apple.security.cs.allow-jit</key>");
