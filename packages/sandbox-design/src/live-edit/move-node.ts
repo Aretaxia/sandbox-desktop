@@ -86,6 +86,86 @@ export function lineSpan(text: string, span: Span): Span {
   return whole ? { start: lineStart, end: lineEnd < 0 ? text.length : lineEnd + 1 } : span;
 }
 
+function findEnclosingExpression(
+  text: string,
+  parent: number,
+  span: Span,
+): { readonly exprStart: number; readonly exprEnd: number } | null {
+  const rangeStart = parent >= 0 ? openTagEnd(text, parent) + 1 : 0;
+  const braceStack: number[] = [];
+  let quote: string | null = null;
+  for (let i = rangeStart; i < span.start; i++) {
+    const ch = text[i]!;
+    if (quote) {
+      if (ch === "\\") {
+        i++;
+      } else if (ch === quote) {
+        quote = null;
+      }
+      continue;
+    }
+    if (ch === "'" || ch === '"' || ch === "`") {
+      quote = ch;
+    } else if (ch === "{") {
+      braceStack.push(i);
+    } else if (ch === "}") {
+      braceStack.pop();
+    }
+  }
+  const exprStart = braceStack[0];
+  if (exprStart === undefined) return null;
+
+  let depth = 0;
+  quote = null;
+  for (let i = exprStart; i < text.length; i++) {
+    const ch = text[i]!;
+    if (quote) {
+      if (ch === "\\") {
+        i++;
+      } else if (ch === quote) {
+        quote = null;
+      }
+      continue;
+    }
+    if (ch === "'" || ch === '"' || ch === "`") {
+      quote = ch;
+    } else if (ch === "{") {
+      depth++;
+    } else if (ch === "}") {
+      depth--;
+      if (depth === 0) {
+        return { exprStart, exprEnd: i };
+      }
+    }
+  }
+  return null;
+}
+
+type ResolvedSpan =
+  | { readonly ok: true; readonly span: Span }
+  | { readonly ok: false; readonly reason: string };
+
+function resolveMovableSpan(text: string, parent: number, span: Span): ResolvedSpan {
+  const expr = findEnclosingExpression(text, parent, span);
+  if (!expr) {
+    return { ok: true, span };
+  }
+  let before = text.slice(expr.exprStart + 1, span.start).trim();
+  let after = text.slice(span.end, expr.exprEnd).trim();
+  while (before.endsWith("(") && after.startsWith(")")) {
+    before = before.slice(0, -1).trim();
+    after = after.slice(1).trim();
+  }
+  if (after === "" && /(?:&&|\|\||\?\?)$/.test(before)) {
+    return { ok: true, span: { start: expr.exprStart, end: expr.exprEnd + 1 } };
+  }
+  return {
+    ok: false,
+    reason:
+      "Element is inside a conditional expression: style freely here, or ask AI to change structure",
+  };
+}
+
 export async function moveNode(
   read: ReadFile,
   from: LiveAt,
@@ -98,26 +178,35 @@ export async function moveNode(
   }
 
   const text = hiddenOut(source);
-  const moving = spanOf(text, offsetOf(text, from));
-  const target = spanOf(text, offsetOf(text, to));
-  if (!moving || !target) {
+  const rawMoving = spanOf(text, offsetOf(text, from));
+  const rawTarget = spanOf(text, offsetOf(text, to));
+  if (!rawMoving || !rawTarget) {
     return { ok: false, reason: `${from.file}: the elements are not where the page says` };
   }
 
-  const parent = parentOf(text, moving.start);
-  if (parent !== parentOf(text, target.start)) {
+  const parent = parentOf(text, rawMoving.start);
+  if (parent !== parentOf(text, rawTarget.start)) {
     return { ok: false, reason: "only siblings in the same parent can be reordered" };
   }
-  const why = repeated(text, parent, moving.start) ?? repeated(text, parent, target.start);
+  const why = repeated(text, parent, rawMoving.start) ?? repeated(text, parent, rawTarget.start);
   if (why) {
     return { ok: false, reason: why, at: from };
   }
 
-  const cut = lineSpan(source, moving);
+  const moving = resolveMovableSpan(text, parent, rawMoving);
+  if (!moving.ok) {
+    return { ok: false, reason: moving.reason, at: from };
+  }
+  const target = resolveMovableSpan(text, parent, rawTarget);
+  if (!target.ok) {
+    return { ok: false, reason: target.reason, at: to };
+  }
+
+  const cut = lineSpan(source, moving.span);
   const piece = source.slice(cut.start, cut.end);
   const without = source.slice(0, cut.start) + source.slice(cut.end);
   const shift = (offset: number) => (offset > cut.start ? offset - (cut.end - cut.start) : offset);
-  const anchor = lineSpan(source, target);
+  const anchor = lineSpan(source, target.span);
   const insertAt = shift(place === Place.Before ? anchor.start : anchor.end);
   const after = without.slice(0, insertAt) + piece + without.slice(insertAt);
   return { ok: true, change: { path: from.file, before: source, after } };
@@ -154,22 +243,22 @@ export async function reorderSibling(
   }
 
   const text = hiddenOut(source);
-  const moving = spanOf(text, offsetOf(text, at));
-  if (!moving) {
+  const rawMoving = spanOf(text, offsetOf(text, at));
+  if (!rawMoving) {
     return { ok: false, reason: `${at.file}: the element is not where the page says` };
   }
 
-  const parent = parentOf(text, moving.start);
-  const why = repeated(text, parent, moving.start);
+  const parent = parentOf(text, rawMoving.start);
+  const why = repeated(text, parent, rawMoving.start);
   if (why) {
     return { ok: false, reason: why, at };
   }
 
   const siblings = collectDirectSiblings(text, parent);
-  const idx = siblings.findIndex((s) => s.start === moving.start);
+  const idx = siblings.findIndex((s) => s.start === rawMoving.start);
   const targetIdx = direction === "up" ? idx - 1 : idx + 1;
-  const target = targetIdx >= 0 && targetIdx < siblings.length ? siblings[targetIdx] : undefined;
-  if (idx < 0 || !target) {
+  const rawTarget = targetIdx >= 0 && targetIdx < siblings.length ? siblings[targetIdx] : undefined;
+  if (idx < 0 || !rawTarget) {
     return {
       ok: false,
       reason:
@@ -179,16 +268,25 @@ export async function reorderSibling(
     };
   }
 
-  const targetWhy = repeated(text, parent, target.start);
+  const targetWhy = repeated(text, parent, rawTarget.start);
   if (targetWhy) {
     return { ok: false, reason: targetWhy, at };
   }
 
-  const cut = lineSpan(source, moving);
+  const moving = resolveMovableSpan(text, parent, rawMoving);
+  if (!moving.ok) {
+    return { ok: false, reason: moving.reason, at };
+  }
+  const target = resolveMovableSpan(text, parent, rawTarget);
+  if (!target.ok) {
+    return { ok: false, reason: target.reason, at };
+  }
+
+  const cut = lineSpan(source, moving.span);
   const piece = source.slice(cut.start, cut.end);
   const without = source.slice(0, cut.start) + source.slice(cut.end);
   const shift = (offset: number) => (offset > cut.start ? offset - (cut.end - cut.start) : offset);
-  const anchor = lineSpan(source, target);
+  const anchor = lineSpan(source, target.span);
   const insertAt = shift(direction === "up" ? anchor.start : anchor.end);
   const after = without.slice(0, insertAt) + piece + without.slice(insertAt);
   return { ok: true, change: { path: at.file, before: source, after } };
@@ -206,19 +304,19 @@ export async function reorderSiblingToIndex(
   }
 
   const text = hiddenOut(source);
-  const moving = spanOf(text, offsetOf(text, at));
-  if (!moving) {
+  const rawMoving = spanOf(text, offsetOf(text, at));
+  if (!rawMoving) {
     return { ok: false, reason: `${at.file}: the element is not where the page says` };
   }
 
-  const parent = parentOf(text, moving.start);
-  const why = repeated(text, parent, moving.start);
+  const parent = parentOf(text, rawMoving.start);
+  const why = repeated(text, parent, rawMoving.start);
   if (why) {
     return { ok: false, reason: why, at };
   }
 
   const siblings = collectDirectSiblings(text, parent);
-  const idx = siblings.findIndex((s) => s.start === moving.start);
+  const idx = siblings.findIndex((s) => s.start === rawMoving.start);
   if (idx < 0) {
     return { ok: false, reason: `${at.file}: could not locate sibling list` };
   }
@@ -244,17 +342,26 @@ export async function reorderSiblingToIndex(
     return { ok: false, reason: "Element is already at that position" };
   }
 
-  const target = siblings[resolvedToIdx]!;
-  const targetWhy = repeated(text, parent, target.start);
+  const rawTarget = siblings[resolvedToIdx]!;
+  const targetWhy = repeated(text, parent, rawTarget.start);
   if (targetWhy) {
     return { ok: false, reason: targetWhy, at };
   }
 
-  const cut = lineSpan(source, moving);
+  const moving = resolveMovableSpan(text, parent, rawMoving);
+  if (!moving.ok) {
+    return { ok: false, reason: moving.reason, at };
+  }
+  const target = resolveMovableSpan(text, parent, rawTarget);
+  if (!target.ok) {
+    return { ok: false, reason: target.reason, at };
+  }
+
+  const cut = lineSpan(source, moving.span);
   const piece = source.slice(cut.start, cut.end);
   const without = source.slice(0, cut.start) + source.slice(cut.end);
   const shift = (offset: number) => (offset > cut.start ? offset - (cut.end - cut.start) : offset);
-  const anchor = lineSpan(source, target);
+  const anchor = lineSpan(source, target.span);
   const insertAt = shift(resolvedToIdx < idx ? anchor.start : anchor.end);
   const after = without.slice(0, insertAt) + piece + without.slice(insertAt);
   return { ok: true, change: { path: at.file, before: source, after } };

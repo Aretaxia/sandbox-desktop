@@ -748,3 +748,80 @@ it("decodes Source Map v3 VLQ positions and enforces loopback-only URLs", () => 
   expect(isLoopbackUrl("http://127.0.0.1:5173/")).toBe(true);
   expect(isLoopbackUrl("https://evil.example.com/app.js")).toBe(false);
 });
+
+it.effect("preserves conditional JSX expression containers when reordering siblings", () =>
+  Effect.gen(function* () {
+    const fs = yield* FileSystem.FileSystem;
+    const path = yield* Path.Path;
+    const root = yield* fs.makeTempDirectoryScoped({ prefix: "t3-design-cond-reorder-" });
+    const file = path.join(root, "Hero.tsx");
+    yield* fs.writeFileString(
+      file,
+      [
+        "export function Hero({ pageKey }: { pageKey: string }) {",
+        "  return (",
+        '    <section className="hero">',
+        '      <div className="hero-art" />',
+        '      <div className="hero-copy">',
+        "        <h1>Title</h1>",
+        "      </div>",
+        "      {pageKey !== 'libraries' && <div className=\"hero-note\"><span>Scroll</span></div>}",
+        "    </section>",
+        "  );",
+        "}",
+        "",
+      ].join("\n"),
+    );
+
+    // Reorder hero-copy (index 1) past conditional hero-note (index 2)
+    const movedDown = yield* applySandboxDesignEdit({
+      kind: "reorder-sibling",
+      workspaceRoot: root,
+      at: { file: "Hero.tsx", line: 5, col: 7 },
+      fromIndex: 1,
+      toIndex: 2,
+    });
+    expect(movedDown.ok).toBe(true);
+    const afterDown = yield* fs.readFileString(file);
+    expect(afterDown).toContain(
+      `      {pageKey !== 'libraries' && <div className="hero-note"><span>Scroll</span></div>}\n      <div className="hero-copy">\n        <h1>Title</h1>\n      </div>`,
+    );
+
+    // Reorder the conditional hero-note itself back down past hero-copy
+    const movedCondDown = yield* applySandboxDesignEdit({
+      kind: "reorder-sibling",
+      workspaceRoot: root,
+      at: { file: "Hero.tsx", line: 5, col: 35 },
+      direction: "down",
+    });
+    expect(movedCondDown.ok).toBe(true);
+    const afterCondDown = yield* fs.readFileString(file);
+    expect(afterCondDown).toContain(
+      `      <div className="hero-copy">\n        <h1>Title</h1>\n      </div>\n      {pageKey !== 'libraries' && <div className="hero-note"><span>Scroll</span></div>}`,
+    );
+
+    // Refuse ternary branch cleanly instead of corrupting JSX
+    const ternaryFile = path.join(root, "Ternary.tsx");
+    yield* fs.writeFileString(
+      ternaryFile,
+      [
+        "export function Ternary({ a }: { a: boolean }) {",
+        "  return (",
+        "    <section>",
+        "      <header>Top</header>",
+        '      {a ? <div className="branch-a">A</div> : <div className="branch-b">B</div>}',
+        "    </section>",
+        "  );",
+        "}",
+        "",
+      ].join("\n"),
+    );
+    const blocked = yield* applySandboxDesignEdit({
+      kind: "reorder-sibling",
+      workspaceRoot: root,
+      at: { file: "Ternary.tsx", line: 4, col: 7 },
+      direction: "down",
+    });
+    expect(blocked.ok).toBe(false);
+  }).pipe(Effect.provide(NodeServices.layer)),
+);
