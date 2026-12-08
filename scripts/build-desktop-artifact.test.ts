@@ -580,7 +580,16 @@ it.layer(NodeServices.layer)("build-desktop-artifact", (it) => {
 
       assert.strictEqual(release.appId, "com.aretaxia.sandbox");
       assert.strictEqual(release.productName, "Sandbox");
+      assert.strictEqual(release.copyright, "Copyright © 2026 Aretaxia");
       assert.strictEqual(release.artifactName, "Sandbox-${version}-${arch}.${ext}");
+      assert.deepStrictEqual(release.nsis, {
+        differentialPackage: true,
+        include: "apps/desktop/resources/installer.nsh",
+        installerIcon: "icon.ico",
+        uninstallerIcon: "icon.ico",
+        shortcutName: "Sandbox",
+        uninstallDisplayName: "Sandbox",
+      });
       assert.deepStrictEqual(release.publish, [
         {
           provider: "github",
@@ -591,6 +600,8 @@ it.layer(NodeServices.layer)("build-desktop-artifact", (it) => {
       ]);
 
       assert.strictEqual(nightly.productName, "Sandbox (Nightly)");
+      assert.nestedPropertyVal(nightly, "nsis.shortcutName", "Sandbox (Nightly)");
+      assert.nestedPropertyVal(nightly, "nsis.uninstallDisplayName", "Sandbox (Nightly)");
       assert.deepStrictEqual(nightly.publish, [
         {
           provider: "github",
