@@ -322,8 +322,17 @@ export const layerBrowserApiCors = Layer.unwrap(
     const config = yield* ServerConfig.ServerConfig;
     const devOrigin = config.devUrl?.origin;
     // Credentialed dev requests need explicit Vite/Electron origins; originless desktop/native
-    // requests and packaged servers use the non-credentialed wildcard.
+    // requests and packaged servers use the non-credentialed wildcard, except for the packaged
+    // Electron renderer origins which may send credentialed requests.
     const wildcardCors = HttpMiddleware.cors({
+      allowedMethods: browserApiCorsAllowedMethods,
+      allowedHeaders: browserApiCorsAllowedHeaders,
+      maxAge: 600,
+    });
+    const desktopOriginSet = new Set<string>(DESKTOP_RENDERER_ORIGINS);
+    const desktopCors = HttpMiddleware.cors({
+      allowedOrigins: [...DESKTOP_RENDERER_ORIGINS],
+      credentials: true,
       allowedMethods: browserApiCorsAllowedMethods,
       allowedHeaders: browserApiCorsAllowedHeaders,
       maxAge: 600,
@@ -340,11 +349,18 @@ export const layerBrowserApiCors = Layer.unwrap(
     return HttpRouter.middleware(
       (httpEffect) => {
         const withWildcardCors = wildcardCors(httpEffect);
+        const withDesktopCors = desktopCors(httpEffect);
         const withDevCors = devCors ? devCors(httpEffect) : undefined;
         return Effect.flatMap(HttpServerRequest.HttpServerRequest, (request) => {
           if (request.url.split("?", 1)[0] === MCP_HTTP_PATH) return httpEffect;
-          if (!withDevCors) return withWildcardCors;
-          if (request.headers.origin !== undefined) return withDevCors;
+          const origin = request.headers.origin;
+          if (!withDevCors) {
+            if (origin !== undefined && desktopOriginSet.has(origin)) {
+              return withDesktopCors;
+            }
+            return withWildcardCors;
+          }
+          if (origin !== undefined) return withDevCors;
           if (request.method === "OPTIONS") {
             return Effect.map(withWildcardCors, withVaryOrigin);
           }

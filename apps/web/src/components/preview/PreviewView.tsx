@@ -145,6 +145,7 @@ import { usePreviewSession } from "./usePreviewSession";
 import { ZoomIndicator } from "./ZoomIndicator";
 import { AgentBrowserCursor } from "./AgentBrowserCursor";
 import { PreviewFindBar } from "./PreviewFindBar";
+import { designEndpointUrl, designFetchInit } from "./designFetch";
 import {
   findActiveBrowserRecordingRuntimeTabId,
   isBrowserRecordingStartCancelledError,
@@ -210,13 +211,6 @@ function ServerTabFileNotShown(props: {
   );
 }
 
-function designEndpointUrl(environmentHttpBaseUrl: string, pathname: string) {
-  const base = environmentHttpBaseUrl.endsWith("/")
-    ? environmentHttpBaseUrl
-    : `${environmentHttpBaseUrl}/`;
-  return new URL(pathname.replace(/^\/+/, ""), base).toString();
-}
-
 let designApplyQueue: Promise<void> = Promise.resolve();
 
 interface DesignApplyOutcome {
@@ -250,12 +244,7 @@ function postDesignApply(
     try {
       const res = await fetch(
         designEndpointUrl(environmentHttpBaseUrl, "/api/sandbox-design/apply"),
-        {
-          method: "POST",
-          credentials: "include",
-          headers: { "Content-Type": "application/json", ...authHeaders },
-          body: JSON.stringify(body),
-        },
+        designFetchInit(body, authHeaders),
       );
       const data = (await res.json().catch(() => null)) as {
         ok?: boolean;
@@ -1237,15 +1226,16 @@ export function PreviewView({
       return;
     }
     if (!environmentHttpBaseUrl || !snapshot) return;
-    void fetch(designEndpointUrl(environmentHttpBaseUrl, "/api/sandbox-design/layers"), {
-      method: "POST",
-      credentials: "include",
-      headers: { "Content-Type": "application/json", ...designAuthHeaders },
-      body: JSON.stringify({
-        threadId: threadRef.threadId,
-        tabId: snapshot.tabId,
-      }),
-    })
+    void fetch(
+      designEndpointUrl(environmentHttpBaseUrl, "/api/sandbox-design/layers"),
+      designFetchInit(
+        {
+          threadId: threadRef.threadId,
+          tabId: snapshot.tabId,
+        },
+        designAuthHeaders,
+      ),
+    )
       .then(async (res) => {
         if (!res.ok) return;
         const data = (await res.json().catch(() => null)) as {
@@ -1261,12 +1251,10 @@ export function PreviewView({
 
   const refreshDesignDiff = useEffectEvent(() => {
     if (!environmentHttpBaseUrl || !activeWorkspaceRoot) return;
-    void fetch(designEndpointUrl(environmentHttpBaseUrl, "/api/sandbox-design/diff"), {
-      method: "POST",
-      credentials: "include",
-      headers: { "Content-Type": "application/json", ...designAuthHeaders },
-      body: JSON.stringify({ workspaceRoot: activeWorkspaceRoot }),
-    })
+    void fetch(
+      designEndpointUrl(environmentHttpBaseUrl, "/api/sandbox-design/diff"),
+      designFetchInit({ workspaceRoot: activeWorkspaceRoot }, designAuthHeaders),
+    )
       .then(async (res) => {
         if (!res.ok) return;
         const data = (await res.json().catch(() => null)) as {
@@ -1302,17 +1290,18 @@ export function PreviewView({
     if (isNativeDesktopDesign) return;
     if (!environmentHttpBaseUrl || !snapshot) return;
     if (designEditingActive) return;
-    void fetch(designEndpointUrl(environmentHttpBaseUrl, "/api/sandbox-design/pick"), {
-      method: "POST",
-      credentials: "include",
-      headers: { "Content-Type": "application/json", ...designAuthHeaders },
-      body: JSON.stringify({
-        threadId: threadRef.threadId,
-        tabId: snapshot.tabId,
-        x: -1,
-        y: -1,
-      }),
-    }).catch(() => undefined);
+    void fetch(
+      designEndpointUrl(environmentHttpBaseUrl, "/api/sandbox-design/pick"),
+      designFetchInit(
+        {
+          threadId: threadRef.threadId,
+          tabId: snapshot.tabId,
+          x: -1,
+          y: -1,
+        },
+        designAuthHeaders,
+      ),
+    ).catch(() => undefined);
   }, [
     designAuthHeaders,
     designEditingActive,
@@ -1398,18 +1387,19 @@ export function PreviewView({
   const handleServerDesignClick = useEffectEvent(
     (point: { readonly x: number; readonly y: number; readonly drillDown?: boolean }) => {
       if (!environmentHttpBaseUrl || !snapshot) return;
-      void fetch(designEndpointUrl(environmentHttpBaseUrl, "/api/sandbox-design/pick"), {
-        method: "POST",
-        credentials: "include",
-        headers: { "Content-Type": "application/json", ...designAuthHeaders },
-        body: JSON.stringify({
-          threadId: threadRef.threadId,
-          tabId: snapshot.tabId,
-          x: point.x,
-          y: point.y,
-          ...(point.drillDown ? { drillDown: true } : {}),
-        }),
-      })
+      void fetch(
+        designEndpointUrl(environmentHttpBaseUrl, "/api/sandbox-design/pick"),
+        designFetchInit(
+          {
+            threadId: threadRef.threadId,
+            tabId: snapshot.tabId,
+            x: point.x,
+            y: point.y,
+            ...(point.drillDown ? { drillDown: true } : {}),
+          },
+          designAuthHeaders,
+        ),
+      )
         .then(async (res) => {
           if (!res.ok) return;
           const data = (await res.json().catch(() => null)) as {
@@ -1440,16 +1430,17 @@ export function PreviewView({
       return;
     }
     if (!environmentHttpBaseUrl || !snapshot) return;
-    void fetch(designEndpointUrl(environmentHttpBaseUrl, "/api/sandbox-design/select"), {
-      method: "POST",
-      credentials: "include",
-      headers: { "Content-Type": "application/json", ...designAuthHeaders },
-      body: JSON.stringify({
-        threadId: threadRef.threadId,
-        tabId: snapshot.tabId,
-        selector,
-      }),
-    })
+    void fetch(
+      designEndpointUrl(environmentHttpBaseUrl, "/api/sandbox-design/select"),
+      designFetchInit(
+        {
+          threadId: threadRef.threadId,
+          tabId: snapshot.tabId,
+          selector,
+        },
+        designAuthHeaders,
+      ),
+    )
       .then(async (res) => {
         if (!res.ok) return;
         const data = (await res.json().catch(() => null)) as {
@@ -1466,17 +1457,18 @@ export function PreviewView({
     if (isNativeDesktopDesign || !environmentHttpBaseUrl || !snapshot) return;
     const selector = getDesignWorkspaceState().selectedElement?.selector;
     if (!selector) return;
-    void fetch(designEndpointUrl(environmentHttpBaseUrl, "/api/sandbox-design/select"), {
-      method: "POST",
-      credentials: "include",
-      headers: { "Content-Type": "application/json", ...designAuthHeaders },
-      body: JSON.stringify({
-        threadId: threadRef.threadId,
-        tabId: snapshot.tabId,
-        selector,
-        skipScroll: true,
-      }),
-    })
+    void fetch(
+      designEndpointUrl(environmentHttpBaseUrl, "/api/sandbox-design/select"),
+      designFetchInit(
+        {
+          threadId: threadRef.threadId,
+          tabId: snapshot.tabId,
+          selector,
+          skipScroll: true,
+        },
+        designAuthHeaders,
+      ),
+    )
       .then(async (res) => {
         if (!res.ok) return;
         const data = (await res.json().catch(() => null)) as {
@@ -1528,18 +1520,19 @@ export function PreviewView({
       state.lastX = point.x;
       state.lastY = point.y;
       state.lastSentAt = now;
-      void fetch(designEndpointUrl(environmentHttpBaseUrl, "/api/sandbox-design/pick"), {
-        method: "POST",
-        credentials: "include",
-        headers: { "Content-Type": "application/json", ...designAuthHeaders },
-        body: JSON.stringify({
-          threadId: threadRef.threadId,
-          tabId: snapshot.tabId,
-          x: point.x,
-          y: point.y,
-          mode: "hover",
-        }),
-      })
+      void fetch(
+        designEndpointUrl(environmentHttpBaseUrl, "/api/sandbox-design/pick"),
+        designFetchInit(
+          {
+            threadId: threadRef.threadId,
+            tabId: snapshot.tabId,
+            x: point.x,
+            y: point.y,
+            mode: "hover",
+          },
+          designAuthHeaders,
+        ),
+      )
         .then(async (res) => {
           if (!res.ok) return;
           const data = (await res.json().catch(() => null)) as {
@@ -1637,17 +1630,18 @@ export function PreviewView({
     }
 
     if (!environmentHttpBaseUrl || !snapshot) return;
-    void fetch(designEndpointUrl(environmentHttpBaseUrl, "/api/sandbox-design/preview-edit"), {
-      method: "POST",
-      credentials: "include",
-      headers: { "Content-Type": "application/json", ...designAuthHeaders },
-      body: JSON.stringify({
-        threadId: threadRef.threadId,
-        tabId: snapshot.tabId,
-        selector,
-        ...body,
-      }),
-    })
+    void fetch(
+      designEndpointUrl(environmentHttpBaseUrl, "/api/sandbox-design/preview-edit"),
+      designFetchInit(
+        {
+          threadId: threadRef.threadId,
+          tabId: snapshot.tabId,
+          selector,
+          ...body,
+        },
+        designAuthHeaders,
+      ),
+    )
       .then(async (res) => {
         if (!res.ok) return;
         const data = (await res.json().catch(() => null)) as {
@@ -1847,12 +1841,25 @@ export function PreviewView({
     },
   );
 
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- re-syncs server-browser selection box when returning from Preview or Interact mode
+  useEffect(() => {
+    if (isNativeDesktopDesign || !designEditingActive) return;
+    handleServerDesignViewportChange();
+  }, [designEditingActive, isNativeDesktopDesign]);
+
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- pushes Blocks/Freeform drag mode updates to native Electron webview without tearing down the selection overlay
+  useEffect(() => {
+    const designApi = previewBridge?.design;
+    if (!isNativeDesktopDesign || !designApi || !runtimeTabId || !designEditingActive) return;
+    void designApi.setMode(runtimeTabId, true, designDragMode).catch(() => undefined);
+  }, [designDragMode, designEditingActive, isNativeDesktopDesign, runtimeTabId]);
+
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- syncs native Electron webview Design overlay lifecycle and IPC events
   useEffect(() => {
     const designApi = previewBridge?.design;
     if (!isNativeDesktopDesign || !designApi || !runtimeTabId) return;
     void designApi
-      .setMode(runtimeTabId, designEditingActive, designDragMode)
+      .setMode(runtimeTabId, designEditingActive, getDesignWorkspaceState().dragMode)
       .catch(() => undefined);
     if (!designEditingActive) return;
     const unsubSelected = designApi.onElementSelected((eventTabId, element) => {
@@ -1875,9 +1882,11 @@ export function PreviewView({
     return () => {
       unsubSelected();
       unsubDrag();
-      void designApi.setMode(runtimeTabId, false, designDragMode).catch(() => undefined);
+      void designApi
+        .setMode(runtimeTabId, false, getDesignWorkspaceState().dragMode)
+        .catch(() => undefined);
     };
-  }, [designDragMode, designEditingActive, isNativeDesktopDesign, runtimeTabId]);
+  }, [designEditingActive, isNativeDesktopDesign, runtimeTabId]);
 
   const applyDesignCss = (css: Record<string, string>, summary: string) => {
     const el = getDesignWorkspaceState().selectedElement ?? selectedDesignElement;

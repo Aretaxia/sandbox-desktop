@@ -421,14 +421,22 @@ export function ServerBrowserSurface(props: {
   });
 
   const designViewportSyncTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const designViewportSyncLastRunRef = useRef(0);
   const designViewportChanged = useEffectEvent(() => onDesignViewportChange?.());
+  const clearDesignHover = useEffectEvent(() => onDesignHover?.(null));
   const scheduleDesignViewportSync = useEffectEvent((delayMs = 100) => {
     syncDesignCanvasBounds();
+    const now = performance.now();
+    if (now - designViewportSyncLastRunRef.current >= delayMs) {
+      designViewportSyncLastRunRef.current = now;
+      designViewportChanged();
+    }
     if (designViewportSyncTimerRef.current !== null) {
       clearTimeout(designViewportSyncTimerRef.current);
     }
     designViewportSyncTimerRef.current = setTimeout(() => {
       designViewportSyncTimerRef.current = null;
+      designViewportSyncLastRunRef.current = performance.now();
       syncDesignCanvasBounds();
       designViewportChanged();
     }, delayMs);
@@ -720,6 +728,8 @@ export function ServerBrowserSurface(props: {
             ? (viewportRef.current?.height ?? 0)
             : 1;
       queueWheel(point, event.deltaX * unit, event.deltaY * unit, previewStreamModifiers(event));
+      clearDesignHover();
+      setDesignPendingDrop(null);
       scheduleDesignViewportSync(120);
     };
     canvas.addEventListener("wheel", onWheel, { passive: false });
@@ -1132,7 +1142,7 @@ export function ServerBrowserSurface(props: {
           </Button>
         ) : null}
       </div>
-      <div className="relative min-h-0 flex-1">
+      <div className="relative min-h-0 flex-1 overflow-hidden">
         {pdfUrl ? (
           <embed
             src={pdfUrl}

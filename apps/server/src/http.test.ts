@@ -200,6 +200,52 @@ describe("browser API CORS", () => {
     }
   });
 
+  it("allows credentialed desktop renderer origins in packaged mode without devUrl", async () => {
+    const layerRoute = Layer.effectDiscard(
+      Effect.gen(function* () {
+        const router = yield* HttpRouter.HttpRouter;
+        yield* router.add("POST", "/api/sandbox-design/apply", HttpServerResponse.empty());
+      }),
+    );
+    const layerApp = Layer.merge(layerRoute, ServerHttp.layerBrowserApiCors).pipe(
+      Layer.provide(ServerConfig.layerTest(process.cwd(), { prefix: "http-desktop-cors-test-" })),
+      Layer.provide(NodeServices.layer),
+    );
+    const { handler, dispose } = HttpRouter.toWebHandler(layerApp, { disableLogger: true });
+
+    try {
+      const preflight = await handler(
+        new Request("http://127.0.0.1:3773/api/sandbox-design/apply", {
+          method: "OPTIONS",
+          headers: {
+            origin: "t3code://app",
+            "access-control-request-method": "POST",
+            "access-control-request-headers": "authorization, content-type",
+          },
+        }),
+      );
+      expect(preflight.status).toBe(204);
+      expect(preflight.headers.get("access-control-allow-origin")).toBe("t3code://app");
+      expect(preflight.headers.get("access-control-allow-credentials")).toBe("true");
+
+      const post = await handler(
+        new Request("http://127.0.0.1:3773/api/sandbox-design/apply", {
+          method: "POST",
+          headers: {
+            origin: "t3code://app",
+            authorization: "Bearer desktop-token",
+            "content-type": "application/json",
+          },
+        }),
+      );
+      expect(post.status).toBe(204);
+      expect(post.headers.get("access-control-allow-origin")).toBe("t3code://app");
+      expect(post.headers.get("access-control-allow-credentials")).toBe("true");
+    } finally {
+      await dispose();
+    }
+  });
+
   it("allows originless desktop requests in dev mode while still rejecting disallowed browser origins", async () => {
     const layerRoute = Layer.effectDiscard(
       Effect.gen(function* () {

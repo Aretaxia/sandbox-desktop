@@ -1815,6 +1815,8 @@ function startAnnotation(
     window.removeEventListener("keyup", onVoiceKeyUp, true);
     window.removeEventListener("scroll", onScroll, true);
     window.removeEventListener("resize", repaint);
+    window.visualViewport?.removeEventListener("resize", repaint);
+    window.visualViewport?.removeEventListener("scroll", onScroll);
     dragHandle.removeEventListener("pointerdown", onEditorPointerDown);
     dragHandle.removeEventListener("pointermove", onEditorPointerMove);
     dragHandle.removeEventListener("pointerup", onEditorPointerUp);
@@ -1982,6 +1984,8 @@ function startAnnotation(
   window.addEventListener("keyup", onVoiceKeyUp, { capture: true });
   window.addEventListener("scroll", onScroll, { capture: true, passive: true });
   window.addEventListener("resize", repaint, { passive: true });
+  window.visualViewport?.addEventListener("resize", repaint, { passive: true });
+  window.visualViewport?.addEventListener("scroll", onScroll, { passive: true });
   // Bubble phase, so the overlay's own handlers still see these events.
   for (const type of PAGE_ISOLATED_EVENTS)
     host.addEventListener(type, stopAtOverlay, { passive: true });

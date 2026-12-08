@@ -406,6 +406,7 @@ let dropLineEl: HTMLDivElement | null = null;
 let hoveredEl: Element | null = null;
 let selectedEl: Element | null = null;
 let syncRafId: number | null = null;
+let rootResizeObserver: ResizeObserver | null = null;
 
 interface CachedBlockSibling {
   readonly el: Element;
@@ -628,7 +629,16 @@ function positionBox(
     return;
   }
   const rect = el.getBoundingClientRect();
-  if (rect.width <= 0 || rect.height <= 0) {
+  const viewportWidth = window.innerWidth || document.documentElement.clientWidth;
+  const viewportHeight = window.innerHeight || document.documentElement.clientHeight;
+  if (
+    rect.width <= 0 ||
+    rect.height <= 0 ||
+    rect.bottom <= 0 ||
+    rect.top >= viewportHeight ||
+    rect.right <= 0 ||
+    rect.left >= viewportWidth
+  ) {
     box.style.display = "none";
     return;
   }
@@ -639,17 +649,23 @@ function positionBox(
   box.style.top = `${rect.top / hostZoom}px`;
   box.style.width = `${Math.max(2, rect.width / hostZoom)}px`;
   box.style.height = `${Math.max(2, rect.height / hostZoom)}px`;
+  labelEl.style.top = rect.top < 20 ? "2px" : "-18px";
   const info = classifyElement(el);
   labelEl.textContent = info.displayName;
+}
+
+function syncOverlayBoxesNow(): void {
+  if (!designActive) return;
+  ensureOverlayHost();
+  positionBox(hoverBoxEl, hoverLabelEl, hoveredEl === selectedEl ? null : hoveredEl);
+  positionBox(selectBoxEl, selectLabelEl, selectedEl);
 }
 
 function scheduleOverlaySync(): void {
   if (syncRafId !== null) return;
   syncRafId = window.requestAnimationFrame(() => {
     syncRafId = null;
-    if (!designActive) return;
-    positionBox(hoverBoxEl, hoverLabelEl, hoveredEl === selectedEl ? null : hoveredEl);
-    positionBox(selectBoxEl, selectLabelEl, selectedEl);
+    syncOverlayBoxesNow();
   });
 }
 
@@ -892,9 +908,22 @@ function onDoubleClickCapture(event: MouseEvent): void {
   event.stopPropagation();
 }
 
+function cancelActiveDrag(): void {
+  if (!dragState) return;
+  dragState = null;
+  hideBlockDragOverlays();
+  syncOverlayBoxesNow();
+}
+
+function onScrollChange(): void {
+  if (!designActive) return;
+  hoveredEl = null;
+  syncOverlayBoxesNow();
+}
+
 function onViewportChange(): void {
   if (!designActive) return;
-  scheduleOverlaySync();
+  syncOverlayBoxesNow();
 }
 
 function setDesignModeActive(active: boolean): void {
@@ -905,26 +934,45 @@ function setDesignModeActive(active: boolean): void {
     window.addEventListener("pointermove", onPointerMove, true);
     window.addEventListener("pointerdown", onPointerDown, true);
     window.addEventListener("pointerup", onPointerUp, true);
+    window.addEventListener("pointercancel", cancelActiveDrag, true);
+    window.addEventListener("blur", cancelActiveDrag);
     window.addEventListener("click", onClickCapture, true);
     window.addEventListener("dblclick", onDoubleClickCapture, true);
-    window.addEventListener("scroll", onViewportChange, true);
-    window.addEventListener("resize", onViewportChange, true);
-    scheduleOverlaySync();
+    window.addEventListener("scroll", onScrollChange, { capture: true, passive: true });
+    window.addEventListener("resize", onViewportChange, { passive: true });
+    window.visualViewport?.addEventListener("resize", onViewportChange, { passive: true });
+    window.visualViewport?.addEventListener("scroll", onScrollChange, { passive: true });
+    if (typeof ResizeObserver !== "undefined" && document.documentElement) {
+      rootResizeObserver = new ResizeObserver(onViewportChange);
+      rootResizeObserver.observe(document.documentElement);
+    }
+    if (selectedEl && !selectedEl.isConnected) {
+      selectedEl = null;
+    }
+    syncOverlayBoxesNow();
   } else {
     window.removeEventListener("pointermove", onPointerMove, true);
     window.removeEventListener("pointerdown", onPointerDown, true);
     window.removeEventListener("pointerup", onPointerUp, true);
+    window.removeEventListener("pointercancel", cancelActiveDrag, true);
+    window.removeEventListener("blur", cancelActiveDrag);
     window.removeEventListener("click", onClickCapture, true);
     window.removeEventListener("dblclick", onDoubleClickCapture, true);
-    window.removeEventListener("scroll", onViewportChange, true);
-    window.removeEventListener("resize", onViewportChange, true);
+    window.removeEventListener("scroll", onScrollChange, true);
+    window.removeEventListener("resize", onViewportChange);
+    window.visualViewport?.removeEventListener("resize", onViewportChange);
+    window.visualViewport?.removeEventListener("scroll", onScrollChange);
+    rootResizeObserver?.disconnect();
+    rootResizeObserver = null;
     if (syncRafId !== null) {
       window.cancelAnimationFrame(syncRafId);
       syncRafId = null;
     }
     dragState = null;
     hoveredEl = null;
-    selectedEl = null;
+    if (selectedEl && !selectedEl.isConnected) {
+      selectedEl = null;
+    }
     overlayHost?.remove();
     overlayHost = null;
     hoverBoxEl = null;
