@@ -278,6 +278,22 @@ function RootRouteErrorView({ error }: ErrorComponentProps) {
         <Button size="sm" variant="outline" onClick={() => window.location.reload()}>
           <T>Reload app</T>
         </Button>
+        {pathname !== "/" ? (
+          <Button
+            size="sm"
+            variant="outline"
+            onClick={() => {
+              if (window.location.hash.length > 1) {
+                window.location.hash = "#/";
+                window.location.reload();
+                return;
+              }
+              void router.navigate({ to: "/" });
+            }}
+          >
+            <T>Go home</T>
+          </Button>
+        ) : null}
         <CopyErrorButton report={report} />
       </div>
 
