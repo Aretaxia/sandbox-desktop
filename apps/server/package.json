@@ -1,6 +1,6 @@
 {
   "name": "t3",
-  "version": "0.1.13",
+  "version": "0.1.14",
   "license": "MIT",
   "repository": {
     "type": "git",
@@ -34,13 +34,13 @@
     "generate:expo-schema": "node scripts/fetch-expo-schema.ts"
   },
   "dependencies": {
-    "@sandbox/design": "workspace:*",
     "@anthropic-ai/claude-agent-sdk": "^0.3.321",
     "@cursor/sdk": "1.5.4",
     "@effect/platform-node": "catalog:",
     "@effect/platform-node-shared": "catalog:",
     "@ff-labs/fff-node": "0.11.0",
     "@muse-code/sdk": "1.4.6",
+    "@sandbox/design": "workspace:*",
     "@t3tools/issue-tracker-jira": "workspace:*",
     "@t3tools/issue-tracker-linear": "workspace:*",
     "@t3tools/provider-acp": "workspace:*",
