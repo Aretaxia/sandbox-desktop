@@ -24,6 +24,7 @@ import * as ServerSettings from "../../../serverSettings.ts";
 import * as McpInvocationContext from "../../McpInvocationContext.ts";
 import * as McpToolAccess from "../../McpToolAccess.ts";
 import * as McpToolAccessTestkit from "../../McpToolAccess.testkit.ts";
+import * as PreviewAutomationBroker from "../../PreviewAutomationBroker.ts";
 import * as SandboxDesignHandlers from "./handlers.ts";
 import { SandboxDesignToolkit } from "./tools.ts";
 
@@ -31,6 +32,7 @@ const makeTestHarness = Effect.fn("test.makeSandboxDesignHarness")(function* (in
   readonly workspaceRoot: string;
   readonly sandboxSelfTestEnabled?: boolean;
   readonly registerSandboxDesktopProject?: boolean;
+  readonly hasInitialTab?: boolean;
 }) {
   const projectId = ProjectId.make("sandbox-design-test-project");
   const sandboxDesktopProjectId = ProjectId.make("sandbox-desktop-project");
@@ -100,17 +102,31 @@ const makeTestHarness = Effect.fn("test.makeSandboxDesignHarness")(function* (in
     mutateDesignElement: () => Effect.succeed({ ok: true }),
   });
 
+  const openedUrls: Array<string> = [];
+  const mockBroker = Layer.mock(PreviewAutomationBroker.PreviewAutomationBroker)({
+    invoke: (req) => {
+      const url = (req.input as { url?: string } | undefined)?.url;
+      if (url) openedUrls.push(url);
+      return Effect.succeed({
+        result: { tabId: "tab-opened-1", url: url ?? previewUrl },
+      });
+    },
+  });
+
   const mockPreview = Layer.mock(Preview.PreviewManager)({
     list: () =>
       Effect.succeed({
-        sessions: [
-          {
-            tabId,
-            threadId,
-            runtime: "server",
-            navStatus: { _tag: "Success", url: previewUrl, title: "Home" },
-          } as never,
-        ],
+        sessions:
+          input.hasInitialTab === false
+            ? []
+            : [
+                {
+                  tabId,
+                  threadId,
+                  runtime: "server",
+                  navStatus: { _tag: "Success", url: previewUrl, title: "Home" },
+                } as never,
+              ],
       } as never),
   });
 
@@ -155,6 +171,7 @@ const makeTestHarness = Effect.fn("test.makeSandboxDesignHarness")(function* (in
     NodeServices.layer,
     platformLayer,
     mockBrowser,
+    mockBroker,
     mockPreview,
     mockThreads,
     mockProjects,
@@ -179,7 +196,7 @@ const makeTestHarness = Effect.fn("test.makeSandboxDesignHarness")(function* (in
       .handle(name, params)
       .pipe(Stream.unwrap, Stream.runCollect, Effect.provide(layerDependencies));
 
-  return { call, designService, threadId, tabId, previewUrl, sandboxDesktopProjectId };
+  return { call, designService, threadId, tabId, previewUrl, sandboxDesktopProjectId, openedUrls };
 });
 
 it("isAppBundlePath blocks app bundles and allows normal workspaces", () => {
@@ -376,4 +393,36 @@ it.effect(
         code: "invalid_request",
       });
     }).pipe(Effect.provide(NodeServices.layer)),
+);
+
+it.effect("control guides when no preview tab is open and auto-opens when url is passed", () =>
+  Effect.gen(function* () {
+    const fs = yield* FileSystem.FileSystem;
+    const tempDir = yield* fs.makeTempDirectoryScoped({ prefix: "sandbox-design-url-" });
+    const harness = yield* makeTestHarness({
+      workspaceRoot: tempDir,
+      hasInitialTab: false,
+    });
+
+    const noTab = yield* harness.call("sandbox_design_control", { mode: "design" });
+    expect(noTab.at(-1)?.result).toMatchObject({
+      mode: "design",
+      tabId: null,
+    });
+    expect(String((noTab.at(-1)?.result as { hint?: string } | undefined)?.hint)).toContain(
+      "No preview tab is open yet",
+    );
+
+    const withUrl = yield* harness.call("sandbox_design_control", {
+      mode: "design",
+      url: "http://localhost:3000",
+    });
+    expect(harness.openedUrls).toEqual(["http://localhost:3000"]);
+    expect(withUrl.at(-1)?.result).toMatchObject({
+      mode: "design",
+      tabId: "tab-opened-1",
+      previewUrl: "http://localhost:3000",
+    });
+    expect(withUrl.at(-1)?.result).not.toHaveProperty("hint");
+  }).pipe(Effect.provide(NodeServices.layer)),
 );

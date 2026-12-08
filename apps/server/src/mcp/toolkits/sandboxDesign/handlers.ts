@@ -15,6 +15,7 @@ import { applySandboxDesignEdit } from "../../../sandboxDesignApply.ts";
 import * as ServerSettings from "../../../serverSettings.ts";
 import { requireThreadMcpCapability } from "../../McpInvocationContext.ts";
 import * as McpToolAccess from "../../McpToolAccess.ts";
+import * as PreviewAutomationBroker from "../../PreviewAutomationBroker.ts";
 import { SandboxDesignToolkit } from "./tools.ts";
 
 interface LayerNodeLike {
@@ -147,6 +148,45 @@ const resolveSelfTestContext = Effect.fn("SandboxDesignToolkit.resolveSelfTestCo
   },
 );
 
+const ensurePreviewTabWithOptionalUrl = Effect.fn(
+  "SandboxDesignToolkit.ensurePreviewTabWithOptionalUrl",
+)(function* (
+  scope: Parameters<
+    PreviewAutomationBroker.PreviewAutomationBroker["Service"]["invoke"]
+  >[0]["scope"],
+  requestedTabId: string | undefined,
+  url: string | undefined,
+) {
+  const trimmedUrl = url?.trim();
+  if (trimmedUrl) {
+    const broker = yield* PreviewAutomationBroker.PreviewAutomationBroker;
+    const opened = yield* broker
+      .invoke({
+        scope,
+        operation: "open",
+        input: {
+          url: trimmedUrl,
+          open: true,
+          show: true,
+          reuseExistingTab: true,
+        },
+      })
+      .pipe(Effect.option);
+    if (Option.isSome(opened)) {
+      const openedResult = opened.value.result as
+        | { readonly tabId?: string | null; readonly url?: string | null }
+        | undefined;
+      if (openedResult?.tabId) {
+        return {
+          tabId: openedResult.tabId,
+          navStatus: { _tag: "Success", url: openedResult.url ?? trimmedUrl },
+        };
+      }
+    }
+  }
+  return yield* resolveActivePreviewTab(scope.thread.threadId, requestedTabId);
+});
+
 function formatStatusResponse(
   state: SandboxDesignSessionState,
   workspaceRoot: string | null,
@@ -155,6 +195,7 @@ function formatStatusResponse(
     readonly navStatus?: { readonly _tag: string; readonly url?: string };
   } | null,
   selfTest: SandboxDesignService.SandboxDesignSelfTestContext,
+  hint?: string,
 ) {
   const tabUrl = resolveTabUrl(tab);
   return {
@@ -169,6 +210,7 @@ function formatStatusResponse(
     lastOutcome: state.lastOutcome,
     selfTestEnabled: selfTest.selfTestEnabled,
     ...(selfTest.selfTestHint ? { selfTestHint: selfTest.selfTestHint } : {}),
+    ...(hint ? { hint } : {}),
   };
 }
 
@@ -193,7 +235,7 @@ export const layer = McpToolAccess.toLayer(SandboxDesignToolkit, {
       const designService = yield* SandboxDesignService.SandboxDesignService;
       const [workspaceRoot, tab, selfTest] = yield* Effect.all([
         resolveThreadWorkspaceRoot(scope.thread.threadId),
-        resolveActivePreviewTab(scope.thread.threadId, input.tabId),
+        ensurePreviewTabWithOptionalUrl(scope, input.tabId, input.url),
         resolveSelfTestContext(),
       ]);
       const tabUrl = resolveTabUrl(tab);
@@ -204,7 +246,11 @@ export const layer = McpToolAccess.toLayer(SandboxDesignToolkit, {
         ...(tab ? { tabId: tab.tabId, previewUrl: tabUrl } : {}),
         ...(workspaceRoot ? { workspaceRoot } : {}),
       });
-      return formatStatusResponse(next, workspaceRoot, tab, selfTest);
+      const hint =
+        !tab && !next.tabId
+          ? 'No preview tab is open yet. Pass `url` (e.g. "http://localhost:3000") to sandbox_design_control or call preview_open first.'
+          : undefined;
+      return formatStatusResponse(next, workspaceRoot, tab, selfTest, hint);
     }),
   ),
 
@@ -214,7 +260,7 @@ export const layer = McpToolAccess.toLayer(SandboxDesignToolkit, {
       const browser = yield* ServerBrowser.ServerBrowser;
       const designService = yield* SandboxDesignService.SandboxDesignService;
       const [tab, selfTest, currentState] = yield* Effect.all([
-        resolveActivePreviewTab(scope.thread.threadId, input.tabId),
+        ensurePreviewTabWithOptionalUrl(scope, input.tabId, input.url),
         resolveSelfTestContext(),
         designService.getState(scope.thread.threadId),
       ]);
@@ -222,7 +268,7 @@ export const layer = McpToolAccess.toLayer(SandboxDesignToolkit, {
         return yield* new OrchestratorMcpFailure({
           code: "invalid_request",
           message:
-            "No active preview tab found for this thread. Open a preview tab first (e.g. via preview_open)." +
+            'No active preview tab found for this thread. Pass `url` (e.g. "http://localhost:3000") to sandbox_design_control/sandbox_design_inspect or call preview_open first.' +
             (selfTest.selfTestHint ? ` ${selfTest.selfTestHint}` : ""),
         });
       }

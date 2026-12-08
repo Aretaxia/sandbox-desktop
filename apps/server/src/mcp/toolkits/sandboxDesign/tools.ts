@@ -22,6 +22,7 @@ import * as ServerBrowser from "../../../preview/ServerBrowser.ts";
 import * as ProjectService from "../../../project/ProjectService.ts";
 import * as ServerSettings from "../../../serverSettings.ts";
 import * as McpInvocationContext from "../../McpInvocationContext.ts";
+import * as PreviewAutomationBroker from "../../PreviewAutomationBroker.ts";
 
 const sharedDependencies = [
   McpInvocationContext.McpInvocationContext,
@@ -29,6 +30,7 @@ const sharedDependencies = [
   ProjectService.ProjectService,
   ServerSettings.ServerSettingsService,
   PreviewManager.PreviewManager,
+  PreviewAutomationBroker.PreviewAutomationBroker,
   ServerBrowser.ServerBrowser,
   SandboxDesignService.SandboxDesignService,
 ];
@@ -55,6 +57,7 @@ const SandboxDesignStatusSuccess = Schema.Struct({
   lastOutcome: Schema.NullOr(SandboxDesignSaveOutcome),
   selfTestEnabled: Schema.Boolean,
   selfTestHint: Schema.optional(Schema.String),
+  hint: Schema.optional(Schema.String),
 });
 
 const SandboxDesignInspectSuccess = Schema.Struct({
@@ -98,11 +101,12 @@ const SandboxDesignStatusTool = Tool.make("sandbox_design_status", {
 
 const SandboxDesignControlTool = Tool.make("sandbox_design_control", {
   description:
-    "Control Sandbox Design Mode live in the active PreviewView: switch mode (code | design), dragMode (blocks | freeform), or responsive viewport preset (fill | desktop | tablet | mobile).",
+    "Control Sandbox Design Mode live in the active PreviewView: switch mode (code | design), dragMode (blocks | freeform), or responsive viewport preset (fill | desktop | tablet | mobile). Optionally pass `url` (e.g. http://localhost:3000) to open or reuse a preview tab automatically.",
   parameters: Schema.Struct({
     mode: Schema.optional(SandboxDesignMode),
     dragMode: Schema.optional(SandboxDesignDragMode),
     viewport: Schema.optional(SandboxDesignViewportPreset),
+    url: Schema.optional(Schema.String),
     tabId: Schema.optional(Schema.String),
   }),
   success: SandboxDesignStatusSuccess,
@@ -116,9 +120,10 @@ const SandboxDesignControlTool = Tool.make("sandbox_design_control", {
 
 const SandboxDesignInspectTool = Tool.make("sandbox_design_inspect", {
   description:
-    "Inspect React Fiber layers and/or select an element on the active preview by CSS selector, matching text/component name, or x/y coordinates. Syncs selection live to the Sandbox window.",
+    "Inspect React Fiber layers and/or select an element on the active preview by CSS selector, matching text/component name, or x/y coordinates. Optionally pass `url` to open a preview tab if none is open yet. Syncs selection live to the Sandbox window.",
   parameters: Schema.Struct({
     tabId: Schema.optional(Schema.String),
+    url: Schema.optional(Schema.String),
     includeLayers: Schema.optional(Schema.Boolean),
     selector: Schema.optional(Schema.String),
     text: Schema.optional(Schema.String),

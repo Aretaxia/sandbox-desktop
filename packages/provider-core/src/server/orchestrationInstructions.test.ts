@@ -1,6 +1,7 @@
 import { assert, describe, it } from "@effect/vitest";
 
 import {
+  T3_CODE_BROWSER_TOOL_INSTRUCTIONS,
   T3_CODE_DEVICE_TOOL_INSTRUCTIONS,
   T3_CODE_DEVICE_TOOL_INSTRUCTIONS_WITH_TOOL_SEARCH,
   T3_CODE_ORCHESTRATION_INSTRUCTIONS,
@@ -111,6 +112,20 @@ describe("T3 device instructions", () => {
     });
     assert.include(withProxy, "including `delegate_task`");
     assert.include(withProxy, "tool_call({ name, arguments })");
+    assert.include(withProxy, "`sandbox_design_*`");
+    assert.include(withProxy, "`sandbox_design_control`");
     assert.notInclude(t3AcpPromptWithInstructions({ prompt: "Hi.", state }), "tool_call(");
+  });
+
+  it("advertises sandbox_design_* tools in browser instructions", () => {
+    for (const toolName of [
+      "`sandbox_design_status`",
+      "`sandbox_design_control`",
+      "`sandbox_design_inspect`",
+      "`sandbox_design_edit`",
+      "`sandbox_design_reorder`",
+    ]) {
+      assert.include(T3_CODE_BROWSER_TOOL_INSTRUCTIONS, toolName);
+    }
   });
 });
