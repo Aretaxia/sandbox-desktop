@@ -147,7 +147,7 @@ import { usePreviewSession } from "./usePreviewSession";
 import { ZoomIndicator } from "./ZoomIndicator";
 import { AgentBrowserCursor } from "./AgentBrowserCursor";
 import { PreviewFindBar } from "./PreviewFindBar";
-import { designEndpointUrl, designFetchInit } from "./designFetch";
+import { designCredentials, designEndpointUrl, designFetchInit } from "./designFetch";
 import {
   findActiveBrowserRecordingRuntimeTabId,
   isBrowserRecordingStartCancelledError,
@@ -2085,7 +2085,7 @@ export function PreviewView({
       try {
         const res = await fetch(eventsUrl, {
           method: "GET",
-          credentials: "include",
+          credentials: designCredentials(designAuthHeaders),
           headers: designAuthHeaders,
           signal: controller.signal,
         });

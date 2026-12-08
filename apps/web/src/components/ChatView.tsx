@@ -39,6 +39,7 @@ import { useTimelineRewind } from "./chat/useTimelineRewind";
 import { useThreadLifecycle } from "./chat/useThreadLifecycle";
 import { useRightPanelActions } from "./chat/useRightPanelActions";
 import { type TerminalLaunchContext, useChatTerminalActions } from "./chat/useChatTerminalActions";
+import { designCredentials, designEndpointUrl } from "./preview/designFetch";
 import {
   getDesignWorkspaceState,
   setDesignAgentWorking,
@@ -3766,8 +3767,7 @@ export default function ChatView(props: ChatViewProps) {
     if (!threadId || !designSyncHttpBaseUrl) return;
     lastChatDesignVersionRef.current = 0;
     const controller = new AbortController();
-    const base = designSyncHttpBaseUrl.replace(/\/+$/, "");
-    const eventsUrl = `${base}/api/sandbox-design/events?threadId=${encodeURIComponent(threadId)}`;
+    const eventsUrl = `${designEndpointUrl(designSyncHttpBaseUrl, "/api/sandbox-design/events")}?threadId=${encodeURIComponent(threadId)}`;
     const headers: Record<string, string> = designSyncBearerToken
       ? { Authorization: ["Bearer", designSyncBearerToken].join(" ") }
       : {};
@@ -3775,7 +3775,7 @@ export default function ChatView(props: ChatViewProps) {
       try {
         const res = await fetch(eventsUrl, {
           method: "GET",
-          credentials: "include",
+          credentials: designCredentials(headers),
           headers,
           signal: controller.signal,
         });
