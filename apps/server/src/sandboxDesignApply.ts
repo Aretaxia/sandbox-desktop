@@ -1337,7 +1337,21 @@ function inspectTagAtLocation(
       (() => {
         const m = source.slice(start, start + 64).match(/^<([A-Za-z][A-Za-z0-9_.-]*)/);
         const tag = m?.[1];
-        return Boolean(tag && (/^[A-Z]/.test(tag) || tag.toLowerCase() === expectedTagLower));
+        if (!tag) return false;
+        if (tag.toLowerCase() === expectedTagLower) return true;
+        if (/^[A-Z]/.test(tag)) {
+          // If the exact native HTML tag exists on the same line (e.g. `<button>...<ArrowRight /></button>`),
+          // prefer the native tag over a nested PascalCase icon/child component.
+          const lines = source.split("\n");
+          const exactOnLine = findTagOnLine(
+            lines,
+            at.line,
+            Math.max(0, at.col - 1),
+            expectedTagLower,
+          );
+          return exactOnLine < 0;
+        }
+        return false;
       })());
 
   if (!initialMatchesTag) {
@@ -1388,6 +1402,17 @@ function inspectedMatchesTarget(
   const tagEnd = openTagEnd(fileSource, inspected.offset);
   if (tagEnd < 0) return false;
   const openTag = fileSource.slice(inspected.offset, tagEnd + 1);
+  if (
+    inspected.isCustomComponent &&
+    openTag.endsWith("/>") &&
+    target.tagName &&
+    /^[a-z]/.test(target.tagName.trim()) &&
+    target.textPreview &&
+    normalizeMatchText(target.textPreview).length >= 3 &&
+    target.componentName !== inspected.tagName
+  ) {
+    return false;
+  }
   if (!openTag.endsWith("/>") && target.textPreview) {
     const needle = normalizeMatchText(target.textPreview).slice(0, 36);
     if (needle.length >= 4) {
@@ -1651,6 +1676,27 @@ export const applySandboxDesignEdit = Effect.fnUntraced(function* (
         }),
     });
     if (result.files.length === 0) {
+      if (change.prop && change.prop !== "class" && change.value.trim().length > 0) {
+        const inlineFallback = yield* Effect.tryPromise({
+          try: () => styleAttr(read, resolved.at, { [change.prop]: change.value }),
+          catch: (cause) =>
+            new SandboxDesignApplyError({
+              message: cause instanceof Error ? cause.message : String(cause),
+              cause,
+            }),
+        });
+        if (inlineFallback.ok) {
+          const { written, snapshots } = yield* writeChanges(realRoot, [inlineFallback.change]);
+          return {
+            ok: true as const,
+            status: "saved" as const,
+            mode: "jsx" as const,
+            written,
+            snapshots,
+            resolvedAt: resolved.at,
+          };
+        }
+      }
       return {
         ok: false as const,
         status: "skipped" as const,

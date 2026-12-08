@@ -680,15 +680,15 @@ const DESIGN_PAGE_HELPERS = `
     const vw = window.innerWidth || document.documentElement.clientWidth || 1;
     const vh = window.innerHeight || document.documentElement.clientHeight || 1;
     const r = target.getBoundingClientRect();
-    const offscreen = r.width <= 0 || r.height <= 0 || r.bottom <= 0 || r.top >= vh || r.right <= 0 || r.left >= vw;
-    const normRect = offscreen
-      ? null
-      : {
-          left: r.left / vw,
-          top: r.top / vh,
-          width: r.width / vw,
-          height: r.height / vh,
-        };
+    const normRect =
+      r.width <= 0 || r.height <= 0
+        ? null
+        : {
+            left: r.left / vw,
+            top: r.top / vh,
+            width: r.width / vw,
+            height: r.height / vh,
+          };
     const tagName = target.tagName.toLowerCase();
     const rawClass = typeof target.className === "string" ? target.className.trim() : "";
     const firstClass = rawClass ? rawClass.split(/\\s+/).filter(Boolean)[0] || "" : "";
@@ -4777,7 +4777,7 @@ const make = Effect.gen(function* () {
             const target = document.querySelector(selector);
             if (!target || !(target instanceof Element)) return null;
             if (!skipScroll) {
-              target.scrollIntoView({ block: "nearest", inline: "nearest" });
+              target.scrollIntoView({ block: "center", inline: "nearest" });
             }
             return buildPickedPayload(target);
           })("${escapeJsString(input.selector)}", ${input.skipScroll ? "true" : "false"})`,

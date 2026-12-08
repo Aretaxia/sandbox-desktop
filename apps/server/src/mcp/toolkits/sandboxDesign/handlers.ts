@@ -187,6 +187,57 @@ const ensurePreviewTabWithOptionalUrl = Effect.fn(
   return yield* resolveActivePreviewTab(scope.thread.threadId, requestedTabId);
 });
 
+function viewportToResizeInput(viewport: "fill" | "desktop" | "tablet" | "mobile") {
+  if (viewport === "fill") {
+    return { mode: "fill" as const };
+  }
+  if (viewport === "desktop") {
+    return { mode: "freeform" as const, width: 1280, height: 800 };
+  }
+  if (viewport === "tablet") {
+    return { mode: "freeform" as const, width: 768, height: 1024 };
+  }
+  return { mode: "freeform" as const, width: 390, height: 844 };
+}
+
+const resolveTargetElement = Effect.fn("SandboxDesignToolkit.resolveTargetElement")(function* (
+  threadId: string,
+  tab: {
+    readonly tabId: string;
+    readonly navStatus?: { readonly _tag: string; readonly url?: string };
+  } | null,
+  state: SandboxDesignSessionState,
+  requestedSelector: string | undefined,
+) {
+  const browser = yield* ServerBrowser.ServerBrowser;
+  const designService = yield* SandboxDesignService.SandboxDesignService;
+  const trimmedSelector = requestedSelector?.trim();
+  if (!trimmedSelector) {
+    return state.selectedElement;
+  }
+  if (state.selectedElement?.selector === trimmedSelector) {
+    return state.selectedElement;
+  }
+  if (tab) {
+    const picked = yield* browser.selectDesignElement({
+      threadId,
+      tabId: tab.tabId,
+      selector: trimmedSelector,
+      skipScroll: true,
+    });
+    if (picked) {
+      const selected = toSelectedElement(picked);
+      yield* designService.updateState(threadId, {
+        tabId: tab.tabId,
+        previewUrl: resolveTabUrl(tab),
+        selectedElement: selected,
+      });
+      return selected;
+    }
+  }
+  return null;
+});
+
 function formatStatusResponse(
   state: SandboxDesignSessionState,
   workspaceRoot: string | null,
@@ -238,6 +289,17 @@ export const layer = McpToolAccess.toLayer(SandboxDesignToolkit, {
         ensurePreviewTabWithOptionalUrl(scope, input.tabId, input.url),
         resolveSelfTestContext(),
       ]);
+      if (input.viewport !== undefined && tab) {
+        const broker = yield* PreviewAutomationBroker.PreviewAutomationBroker;
+        yield* broker
+          .invoke({
+            scope,
+            operation: "resize",
+            tabId: tab.tabId as never,
+            input: viewportToResizeInput(input.viewport),
+          })
+          .pipe(Effect.ignore);
+      }
       const tabUrl = resolveTabUrl(tab);
       const next = yield* designService.updateState(scope.thread.threadId, {
         ...(input.mode !== undefined ? { mode: input.mode } : {}),
@@ -369,30 +431,23 @@ export const layer = McpToolAccess.toLayer(SandboxDesignToolkit, {
         ),
       );
 
-      const effectiveSelector = input.selector ?? state.selectedElement?.selector;
-      const effectiveAt = input.at ?? state.selectedElement?.source ?? undefined;
-      const target = state.selectedElement
+      const resolvedElement = yield* resolveTargetElement(
+        scope.thread.threadId,
+        tab,
+        state,
+        input.selector,
+      );
+      const effectiveSelector = input.selector ?? resolvedElement?.selector;
+      const effectiveAt = input.at ?? resolvedElement?.source ?? undefined;
+      const target = resolvedElement
         ? {
-            componentName: state.selectedElement.componentName ?? null,
-            tagName: state.selectedElement.tagName,
-            className: state.selectedElement.className ?? null,
-            textPreview: state.selectedElement.textPreview ?? null,
+            componentName: resolvedElement.componentName ?? null,
+            tagName: resolvedElement.tagName,
+            className: resolvedElement.className ?? null,
+            textPreview: resolvedElement.textPreview ?? null,
             selector: effectiveSelector,
           }
         : undefined;
-
-      let previewMutated = false;
-      if (tab && effectiveSelector) {
-        const previewResult = yield* browser.mutateDesignElement({
-          threadId: scope.thread.threadId,
-          tabId: tab.tabId,
-          selector: effectiveSelector,
-          kind: input.kind === "text" ? "text" : "css",
-          ...(input.css ? { css: input.css } : {}),
-          ...(input.text !== undefined ? { text: input.text } : {}),
-        });
-        previewMutated = previewResult.ok;
-      }
 
       const tabUrl = resolveTabUrl(tab);
       const applyRequest =
@@ -425,6 +480,23 @@ export const layer = McpToolAccess.toLayer(SandboxDesignToolkit, {
           }),
         ),
       );
+
+      let previewMutated = false;
+      if (outcome.ok && tab && effectiveSelector) {
+        const previewResult = yield* browser.mutateDesignElement({
+          threadId: scope.thread.threadId,
+          tabId: tab.tabId,
+          selector: effectiveSelector,
+          kind: input.kind === "text" ? "text" : "css",
+          ...(input.css
+            ? { css: input.css }
+            : input.change
+              ? { css: { [input.change.prop]: input.change.value } }
+              : {}),
+          ...(input.text !== undefined ? { text: input.text } : {}),
+        });
+        previewMutated = previewResult.ok;
+      }
 
       const fallbackReason =
         outcome.ok && "fallbackReason" in outcome ? outcome.fallbackReason : undefined;
@@ -498,30 +570,23 @@ export const layer = McpToolAccess.toLayer(SandboxDesignToolkit, {
         ),
       );
 
-      const effectiveSelector = input.selector ?? state.selectedElement?.selector;
-      const effectiveAt = input.at ?? state.selectedElement?.source ?? undefined;
-      const target = state.selectedElement
+      const resolvedElement = yield* resolveTargetElement(
+        scope.thread.threadId,
+        tab,
+        state,
+        input.selector,
+      );
+      const effectiveSelector = input.selector ?? resolvedElement?.selector;
+      const effectiveAt = input.at ?? resolvedElement?.source ?? undefined;
+      const target = resolvedElement
         ? {
-            componentName: state.selectedElement.componentName ?? null,
-            tagName: state.selectedElement.tagName,
-            className: state.selectedElement.className ?? null,
-            textPreview: state.selectedElement.textPreview ?? null,
+            componentName: resolvedElement.componentName ?? null,
+            tagName: resolvedElement.tagName,
+            className: resolvedElement.className ?? null,
+            textPreview: resolvedElement.textPreview ?? null,
             selector: effectiveSelector,
           }
         : undefined;
-
-      let previewMutated = false;
-      if (tab && effectiveSelector) {
-        const previewResult = yield* browser.mutateDesignElement({
-          threadId: scope.thread.threadId,
-          tabId: tab.tabId,
-          selector: effectiveSelector,
-          kind: "reorder-sibling",
-          ...(input.direction ? { direction: input.direction } : {}),
-          ...(input.toIndex !== undefined ? { toIndex: input.toIndex } : {}),
-        });
-        previewMutated = previewResult.ok;
-      }
 
       const tabUrl = resolveTabUrl(tab);
       const outcome = yield* applySandboxDesignEdit({
@@ -542,6 +607,19 @@ export const layer = McpToolAccess.toLayer(SandboxDesignToolkit, {
           }),
         ),
       );
+
+      let previewMutated = false;
+      if (outcome.ok && tab && effectiveSelector) {
+        const previewResult = yield* browser.mutateDesignElement({
+          threadId: scope.thread.threadId,
+          tabId: tab.tabId,
+          selector: effectiveSelector,
+          kind: "reorder-sibling",
+          ...(input.direction ? { direction: input.direction } : {}),
+          ...(input.toIndex !== undefined ? { toIndex: input.toIndex } : {}),
+        });
+        previewMutated = previewResult.ok;
+      }
 
       const fallbackReason =
         outcome.ok && "fallbackReason" in outcome ? outcome.fallbackReason : undefined;

@@ -825,3 +825,44 @@ it.effect("preserves conditional JSX expression containers when reordering sibli
     expect(blocked.ok).toBe(false);
   }).pipe(Effect.provide(NodeServices.layer)),
 );
+
+it.effect(
+  "prefers native button over nested icon component and handles style change without family",
+  () =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const path = yield* Path.Path;
+      const root = yield* fs.makeTempDirectoryScoped({ prefix: "t3-design-btn-icon-" });
+      const file = path.join(root, "Button.tsx");
+      yield* fs.writeFileString(
+        file,
+        [
+          "export function CTA() {",
+          "  return (",
+          '    <button type="button" className="cta">Explore <ArrowRight size={15} /></button>',
+          "  );",
+          "}",
+          "",
+        ].join("\n"),
+      );
+
+      // Pointing at the nested <ArrowRight /> col on the same line while target is <button>
+      const styled = yield* applySandboxDesignEdit({
+        kind: "style",
+        workspaceRoot: root,
+        at: { file: "Button.tsx", line: 3, col: 51 },
+        target: {
+          componentName: "CTA",
+          tagName: "button",
+          className: "cta",
+          textPreview: "Explore",
+        },
+        change: { prop: "opacity", value: "0.9" },
+      });
+      expect(styled.ok).toBe(true);
+      const after = yield* fs.readFileString(file);
+      expect(after).toContain(
+        `<button type="button" className="cta" style={{ opacity: '0.9' }}>Explore <ArrowRight size={15} /></button>`,
+      );
+    }).pipe(Effect.provide(NodeServices.layer)),
+);

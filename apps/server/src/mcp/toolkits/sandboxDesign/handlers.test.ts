@@ -75,18 +75,20 @@ const makeTestHarness = Effect.fn("test.makeSandboxDesignHarness")(function* (in
         ],
         pages: [{ path: "/", label: "Home" }],
       }),
-    selectDesignElement: ({ selector }) =>
-      Effect.succeed({
+    selectDesignElement: ({ selector }) => {
+      selectedSelectors.push(selector);
+      return Effect.succeed({
         label: "HeroHeading",
         selector,
-        tagName: "h1",
+        tagName: selector.includes("subtitle") ? "p" : "h1",
         componentName: "HeroHeading",
-        className: "hero-title text-2xl",
-        textPreview: "Welcome to Bookshare",
-        breadcrumb: ["main", "h1.hero-title"],
+        className: selector.includes("subtitle") ? "subtitle" : "hero-title text-2xl",
+        textPreview: selector.includes("subtitle") ? "World" : "Welcome to Bookshare",
+        breadcrumb: ["main", selector],
         source: null,
         rect: { left: 10, top: 20, width: 300, height: 48 },
-      }),
+      });
+    },
     pickDesignElement: ({ x, y }) =>
       Effect.succeed({
         label: "CtaButton",
@@ -103,8 +105,14 @@ const makeTestHarness = Effect.fn("test.makeSandboxDesignHarness")(function* (in
   });
 
   const openedUrls: Array<string> = [];
+  const resizeCalls: Array<unknown> = [];
+  const selectedSelectors: Array<string> = [];
   const mockBroker = Layer.mock(PreviewAutomationBroker.PreviewAutomationBroker)({
     invoke: (req) => {
+      if (req.operation === "resize") {
+        resizeCalls.push(req.input);
+        return Effect.succeed({ result: {} });
+      }
       const url = (req.input as { url?: string } | undefined)?.url;
       if (url) openedUrls.push(url);
       return Effect.succeed({
@@ -196,7 +204,17 @@ const makeTestHarness = Effect.fn("test.makeSandboxDesignHarness")(function* (in
       .handle(name, params)
       .pipe(Stream.unwrap, Stream.runCollect, Effect.provide(layerDependencies));
 
-  return { call, designService, threadId, tabId, previewUrl, sandboxDesktopProjectId, openedUrls };
+  return {
+    call,
+    designService,
+    threadId,
+    tabId,
+    previewUrl,
+    sandboxDesktopProjectId,
+    openedUrls,
+    resizeCalls,
+    selectedSelectors,
+  };
 });
 
 it("isAppBundlePath blocks app bundles and allows normal workspaces", () => {
@@ -373,7 +391,22 @@ it.effect(
       });
       expect(unmatchedRes.at(-1)?.result).toMatchObject({
         ok: false,
+        previewMutated: false,
       });
+
+      // Style change without `family` falls back to inline CSS cleanly instead of crashing
+      const styleNoFamily = yield* harness.call("sandbox_design_edit", {
+        kind: "style",
+        selector: "main > p.subtitle",
+        change: { prop: "opacity", value: "0.9" },
+        at: { file: "src/App.tsx", line: 4, col: 7 },
+      });
+      expect(styleNoFamily.at(-1)?.result).toMatchObject({
+        ok: true,
+        status: "saved",
+        previewMutated: true,
+      });
+      expect(harness.selectedSelectors).toContain("main > p.subtitle");
       expect(
         String(
           (unmatchedRes.at(-1)?.result as { selfTestHint?: string } | undefined)?.selfTestHint,
@@ -415,11 +448,14 @@ it.effect("control guides when no preview tab is open and auto-opens when url is
 
     const withUrl = yield* harness.call("sandbox_design_control", {
       mode: "design",
+      viewport: "mobile",
       url: "http://localhost:3000",
     });
     expect(harness.openedUrls).toEqual(["http://localhost:3000"]);
+    expect(harness.resizeCalls).toEqual([{ mode: "freeform", width: 390, height: 844 }]);
     expect(withUrl.at(-1)?.result).toMatchObject({
       mode: "design",
+      viewport: "mobile",
       tabId: "tab-opened-1",
       previewUrl: "http://localhost:3000",
     });

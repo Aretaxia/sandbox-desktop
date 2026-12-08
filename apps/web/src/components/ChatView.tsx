@@ -40,7 +40,10 @@ import { useThreadLifecycle } from "./chat/useThreadLifecycle";
 import { useRightPanelActions } from "./chat/useRightPanelActions";
 import { type TerminalLaunchContext, useChatTerminalActions } from "./chat/useChatTerminalActions";
 import {
+  getDesignWorkspaceState,
   setDesignAgentWorking,
+  setDesignDragMode,
+  setDesignWorkspaceMode,
   subscribeDesignInsert,
   subscribeDesignPrompt,
 } from "@sandbox/design/react/designWorkspaceStore";
@@ -153,6 +156,7 @@ import {
   type SetStateAction,
   use,
   useEffect,
+  useEffectEvent,
   useLayoutEffect,
   useRef,
   useState,
@@ -308,6 +312,8 @@ import { chatGitStatusAtom, NO_CHAT_GIT_STATUS_ATOM, vcsEnvironment } from "../s
 import {
   type EnvironmentPresentation,
   useEnvironment,
+  useEnvironmentBearerToken,
+  useEnvironmentHttpBaseUrl,
   useEnvironmentProviders,
   useEnvironments,
   usePrimaryEnvironment,
@@ -3753,6 +3759,124 @@ export default function ChatView(props: ChatViewProps) {
       }}
     />
   ) : null;
+  const applyDesignModeLayout = useEffectEvent((next: boolean) => {
+    if (!activeThreadRef) return;
+    const store = useRightPanelStore.getState();
+    if (next) {
+      const existingPreview = rightPanelState.surfaces.find(
+        (surface) => surface.kind === "preview",
+      );
+      if (existingPreview) {
+        if (!rightPanelOpen || renderedRightPanelSurface?.id !== existingPreview.id) {
+          store.open(activeThreadRef, "preview");
+        }
+        if (!existingPreview.resourceId) {
+          createBrowserSurface();
+        }
+      } else if (activePreviewState.activeTabId) {
+        store.openBrowser(activeThreadRef, activePreviewState.activeTabId);
+      } else {
+        // Open a placeholder preview surface synchronously so the right panel
+        // is open before setMaximized (updateThreadStateMap drops maximized on
+        // a closed, empty panel), then create the live browser session.
+        store.open(activeThreadRef, "preview");
+        createBrowserSurface();
+      }
+      store.setMaximized(activeThreadRef, true);
+    } else {
+      store.setMaximized(activeThreadRef, false);
+    }
+  });
+
+  const designSyncHttpBaseUrl = useEnvironmentHttpBaseUrl(activeThreadRef?.environmentId ?? null);
+  const designSyncBearerToken = useEnvironmentBearerToken(activeThreadRef?.environmentId ?? null);
+  const lastChatDesignVersionRef = useRef(0);
+
+  const handleServerDesignModeEvent = useEffectEvent(
+    (incoming: {
+      readonly version?: number;
+      readonly mode?: "code" | "design";
+      readonly dragMode?: "blocks" | "freeform";
+      readonly tabId?: string | null;
+    }) => {
+      if (typeof incoming.version !== "number" || incoming.version <= 0) return;
+      if (incoming.version <= lastChatDesignVersionRef.current) return;
+      lastChatDesignVersionRef.current = incoming.version;
+      if (incoming.dragMode && getDesignWorkspaceState().dragMode !== incoming.dragMode) {
+        setDesignDragMode(incoming.dragMode);
+      }
+      if (incoming.mode === "design") {
+        if (getDesignWorkspaceState().mode !== "design") {
+          setDesignWorkspaceMode("design");
+        }
+        applyDesignModeLayout(true);
+      } else if (incoming.mode === "code") {
+        if (getDesignWorkspaceState().mode !== "code") {
+          setDesignWorkspaceMode("code");
+        }
+        applyDesignModeLayout(false);
+      }
+    },
+  );
+
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- subscribes to MCP sandbox_design_control events so Design Mode toggles and mounts PreviewView even when closed
+  useEffect(() => {
+    const threadId = activeThreadRef?.threadId;
+    if (!threadId || !designSyncHttpBaseUrl) return;
+    lastChatDesignVersionRef.current = 0;
+    const controller = new AbortController();
+    const base = designSyncHttpBaseUrl.replace(/\/+$/, "");
+    const eventsUrl = `${base}/api/sandbox-design/events?threadId=${encodeURIComponent(threadId)}`;
+    const headers: Record<string, string> = designSyncBearerToken
+      ? { Authorization: ["Bearer", designSyncBearerToken].join(" ") }
+      : {};
+    void (async () => {
+      try {
+        const res = await fetch(eventsUrl, {
+          method: "GET",
+          credentials: "include",
+          headers,
+          signal: controller.signal,
+        });
+        if (!res.ok || !res.body) return;
+        const reader = res.body.getReader();
+        const decoder = new TextDecoder();
+        let buffer = "";
+        while (!controller.signal.aborted) {
+          const { done, value } = await reader.read();
+          if (done) break;
+          buffer += decoder.decode(value, { stream: true });
+          const frames = buffer.split("\n\n");
+          buffer = frames.pop() ?? "";
+          for (const frame of frames) {
+            const dataLine = frame
+              .split("\n")
+              .find((line) => line.startsWith("data:"))
+              ?.slice(5)
+              .trim();
+            if (!dataLine) continue;
+            try {
+              const parsed = JSON.parse(dataLine) as {
+                version?: number;
+                mode?: "code" | "design";
+                dragMode?: "blocks" | "freeform";
+                tabId?: string | null;
+              };
+              handleServerDesignModeEvent(parsed);
+            } catch {
+              // Ignore malformed SSE frame.
+            }
+          }
+        }
+      } catch {
+        // Ignore abort / disconnect errors.
+      }
+    })();
+    return () => {
+      controller.abort();
+    };
+  }, [activeThreadRef?.threadId, designSyncBearerToken, designSyncHttpBaseUrl]);
+
   const panelToggleControlProps = {
     terminalAvailable: activeProject !== null,
     terminalOpen: terminalUiState.terminalOpen,
@@ -3768,32 +3892,7 @@ export default function ChatView(props: ChatViewProps) {
     onToggleThreadPanel: toggleThreadPanelStable,
     onToggleRightPanel: toggleRightPanelStable,
     onDesignModeChange: (next: boolean) => {
-      if (!activeThreadRef) return;
-      const store = useRightPanelStore.getState();
-      if (next) {
-        const existingPreview = rightPanelState.surfaces.find(
-          (surface) => surface.kind === "preview",
-        );
-        if (existingPreview) {
-          if (!rightPanelOpen || renderedRightPanelSurface?.id !== existingPreview.id) {
-            store.open(activeThreadRef, "preview");
-          }
-          if (!existingPreview.resourceId) {
-            createBrowserSurface();
-          }
-        } else if (activePreviewState.activeTabId) {
-          store.openBrowser(activeThreadRef, activePreviewState.activeTabId);
-        } else {
-          // Open a placeholder preview surface synchronously so the right panel
-          // is open before setMaximized (updateThreadStateMap drops maximized on
-          // a closed, empty panel), then create the live browser session.
-          store.open(activeThreadRef, "preview");
-          createBrowserSurface();
-        }
-        store.setMaximized(activeThreadRef, true);
-      } else {
-        store.setMaximized(activeThreadRef, false);
-      }
+      applyDesignModeLayout(next);
     },
   } satisfies PanelLayoutControlsProps;
   const rightPanelMaximizeShortcutLabel = shortcutLabelForCommand(
