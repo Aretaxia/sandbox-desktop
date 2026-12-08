@@ -910,6 +910,12 @@ export interface ServerBrowserDesignPickedElement {
   readonly viewportHeight?: number | undefined;
 }
 
+export interface ServerBrowserDesignPageContext {
+  readonly route: string;
+  readonly title: string | null;
+  readonly theme: "light" | "dark";
+}
+
 export interface ServerBrowserDesignMutateResult {
   readonly ok: boolean;
   readonly selector?: string | null | undefined;
@@ -955,6 +961,11 @@ export class ServerBrowser extends Context.Service<
     readonly clearProfile: (profileId: string) => Effect.Effect<void, PreviewClearProfileError>;
 
     readonly profileReporter: Effect.Effect<ProfileReporter, never, Scope.Scope>;
+
+    readonly inspectDesignContext: (input: {
+      readonly threadId: string;
+      readonly tabId: string;
+    }) => Effect.Effect<ServerBrowserDesignPageContext | null>;
 
     readonly inspectDesignLayers: (input: {
       readonly threadId: string;
@@ -4788,6 +4799,45 @@ const make = Effect.gen(function* () {
       catch: (cause) => new PreviewClearProfileError({ profileId, cause }),
     });
 
+  const inspectDesignContext = (input: {
+    readonly threadId: string;
+    readonly tabId: string;
+  }): Effect.Effect<ServerBrowserDesignPageContext | null> =>
+    Effect.tryPromise({
+      try: async () => {
+        const tab = tabs.get(tabKey(input.threadId, input.tabId));
+        if (!tab || tab.page.isClosed()) return null;
+        return await tab.page.evaluate<ServerBrowserDesignPageContext>(
+          `(() => {
+            const route = (window.location.pathname || "/") + (window.location.search || "") + (window.location.hash || "");
+            const title = document.title ? document.title.trim() : null;
+            const docEl = document.documentElement;
+            const body = document.body;
+            const detectTheme = () => {
+              const attrTheme = (docEl?.getAttribute("data-theme") || body?.getAttribute("data-theme") || "").toLowerCase();
+              if (attrTheme === "dark" || docEl?.classList.contains("dark") || body?.classList.contains("dark")) return "dark";
+              if (attrTheme === "light" || docEl?.classList.contains("light") || body?.classList.contains("light")) return "light";
+              const cs = docEl ? getComputedStyle(docEl).colorScheme : "";
+              if (cs && cs.includes("dark") && !cs.includes("light")) return "dark";
+              if (cs && cs.includes("light") && !cs.includes("dark")) return "light";
+              const bg = (body && getComputedStyle(body).backgroundColor) || (docEl && getComputedStyle(docEl).backgroundColor) || "";
+              const m = bg.match(/rgba?\\((\\d+),\\s*(\\d+),\\s*(\\d+)(?:,\\s*([\\d.]+))?\\)/);
+              if (m) {
+                const alpha = m[4] === undefined ? 1 : Number(m[4]);
+                if (alpha > 0.1) {
+                  const lum = (0.2126 * Number(m[1]) + 0.7152 * Number(m[2]) + 0.0722 * Number(m[3])) / 255;
+                  return lum < 0.5 ? "dark" : "light";
+                }
+              }
+              return window.matchMedia && window.matchMedia("(prefers-color-scheme: dark)").matches ? "dark" : "light";
+            };
+            return { route, title, theme: detectTheme() };
+          })()`,
+        );
+      },
+      catch: () => null,
+    }).pipe(Effect.orElseSucceed(() => null));
+
   const inspectDesignLayers = (input: {
     readonly threadId: string;
     readonly tabId: string;
@@ -5097,6 +5147,7 @@ const make = Effect.gen(function* () {
     profileReporter,
     openDownload,
     answerFileChooser,
+    inspectDesignContext,
     inspectDesignLayers,
     pickDesignElement,
     selectDesignElement,

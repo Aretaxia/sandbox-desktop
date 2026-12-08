@@ -1816,14 +1816,14 @@ export const applySandboxDesignEdit = Effect.fnUntraced(function* (
       };
     }
     const result = yield* Effect.tryPromise({
-      try: () => {
+      try: async () => {
         if (typeof payload.toIndex === "number" && Number.isInteger(payload.toIndex)) {
-          return reorderSiblingToIndex(read, resolved.at, payload.toIndex, payload.fromIndex);
+          return await reorderSiblingToIndex(read, resolved.at, payload.toIndex, payload.fromIndex);
         }
         if (payload.direction) {
-          return reorderSibling(read, resolved.at, payload.direction);
+          return await reorderSibling(read, resolved.at, payload.direction);
         }
-        return Promise.resolve({ ok: false as const, reason: "Missing reorder target." });
+        return { ok: false as const, reason: "Missing reorder target." };
       },
       catch: (cause) =>
         new SandboxDesignApplyError({

@@ -1,3 +1,4 @@
+import * as net from "node:net";
 import {
   OrchestratorMcpFailure,
   type SandboxDesignSelectedElement,
@@ -148,6 +149,78 @@ const resolveSelfTestContext = Effect.fn("SandboxDesignToolkit.resolveSelfTestCo
   },
 );
 
+function parseRouteFromUrl(rawUrl: string | null | undefined): string | null {
+  if (!rawUrl) return null;
+  try {
+    const parsed = new URL(rawUrl);
+    return `${parsed.pathname || "/"}${parsed.search}${parsed.hash}`;
+  } catch {
+    return null;
+  }
+}
+
+function isLoopbackHttpUrl(rawUrl: string): {
+  readonly isLoopback: boolean;
+  readonly portLabel: string;
+} {
+  try {
+    const parsed = new URL(rawUrl);
+    const isHttp = parsed.protocol === "http:" || parsed.protocol === "https:";
+    const host = parsed.hostname.toLowerCase();
+    const isLoopback =
+      isHttp &&
+      (host === "localhost" || host === "127.0.0.1" || host === "::1" || host === "[::1]");
+    const portLabel = parsed.port || (parsed.protocol === "https:" ? "443" : "80");
+    return { isLoopback, portLabel };
+  } catch {
+    return { isLoopback: false, portLabel: "" };
+  }
+}
+
+function probeLoopbackUrl(rawUrl: string) {
+  return new Promise<{ ok: true } | { ok: false; message: string; causeCode: string }>(
+    (resolve) => {
+      const parsed = new URL(rawUrl);
+      const port = Number(parsed.port || (parsed.protocol === "https:" ? 443 : 80));
+      const host = parsed.hostname.replace(/^\[|\]$/g, "");
+      let settled = false;
+      const finish = (result: { ok: true } | { ok: false; message: string; causeCode: string }) => {
+        if (settled) return;
+        settled = true;
+        socket.destroy();
+        resolve(result);
+      };
+      const socket = net.createConnection({ host, port });
+      socket.setTimeout(1500);
+      socket.once("connect", () => finish({ ok: true }));
+      socket.once("timeout", () =>
+        finish({ ok: false, message: "connection timed out", causeCode: "ETIMEDOUT" }),
+      );
+      socket.once("error", (error: NodeJS.ErrnoException) =>
+        finish({ ok: false, message: error.message, causeCode: error.code ?? "" }),
+      );
+    },
+  );
+}
+
+const assertLocalDevServerReachable = Effect.fn(
+  "SandboxDesignToolkit.assertLocalDevServerReachable",
+)(function* (rawUrl: string, selfTestHint?: string) {
+  const { isLoopback, portLabel } = isLoopbackHttpUrl(rawUrl);
+  if (!isLoopback) return;
+  const reachable = yield* Effect.promise(() => probeLoopbackUrl(rawUrl));
+
+  if (!reachable.ok) {
+    const reason = reachable.causeCode || reachable.message || "connection refused";
+    return yield* new OrchestratorMcpFailure({
+      code: "invalid_request",
+      message:
+        `Dev server is not reachable at ${rawUrl} (${reason}). Start your project's dev server on port ${portLabel} first, then retry.` +
+        (selfTestHint ? ` ${selfTestHint}` : ""),
+    });
+  }
+});
+
 const ensurePreviewTabWithOptionalUrl = Effect.fn(
   "SandboxDesignToolkit.ensurePreviewTabWithOptionalUrl",
 )(function* (
@@ -156,9 +229,11 @@ const ensurePreviewTabWithOptionalUrl = Effect.fn(
   >[0]["scope"],
   requestedTabId: string | undefined,
   url: string | undefined,
+  selfTestHint?: string,
 ) {
   const trimmedUrl = url?.trim();
   if (trimmedUrl) {
+    yield* assertLocalDevServerReachable(trimmedUrl, selfTestHint);
     const broker = yield* PreviewAutomationBroker.PreviewAutomationBroker;
     const opened = yield* broker
       .invoke({
@@ -173,9 +248,11 @@ const ensurePreviewTabWithOptionalUrl = Effect.fn(
       })
       .pipe(Effect.option);
     if (Option.isSome(opened)) {
-      const openedResult = opened.value.result as
-        | { readonly tabId?: string | null; readonly url?: string | null }
-        | undefined;
+      const openedResult = (
+        opened.value as {
+          readonly result?: { readonly tabId?: string | null; readonly url?: string | null };
+        }
+      )?.result;
       if (openedResult?.tabId) {
         return {
           tabId: openedResult.tabId,
@@ -247,14 +324,20 @@ function formatStatusResponse(
   } | null,
   selfTest: SandboxDesignService.SandboxDesignSelfTestContext,
   hint?: string,
+  pageContext?: ServerBrowser.ServerBrowserDesignPageContext | null,
 ) {
   const tabUrl = resolveTabUrl(tab);
+  const previewUrl = tabUrl ?? state.previewUrl;
+  const route = pageContext?.route ?? parseRouteFromUrl(previewUrl);
+  const theme = pageContext?.theme ?? null;
   return {
     version: state.version,
     mode: state.mode,
     dragMode: state.dragMode,
     viewport: state.viewport,
-    previewUrl: tabUrl ?? state.previewUrl,
+    previewUrl,
+    route,
+    theme,
     tabId: tab?.tabId ?? state.tabId,
     workspaceRoot: workspaceRoot ?? state.workspaceRoot,
     selectedElement: state.selectedElement,
@@ -270,13 +353,20 @@ export const layer = McpToolAccess.toLayer(SandboxDesignToolkit, {
     Effect.gen(function* () {
       const scope = yield* requireThreadMcpCapability("preview");
       const designService = yield* SandboxDesignService.SandboxDesignService;
+      const browser = yield* ServerBrowser.ServerBrowser;
       const [state, workspaceRoot, tab, selfTest] = yield* Effect.all([
         designService.getState(scope.thread.threadId),
         resolveThreadWorkspaceRoot(scope.thread.threadId),
         resolveActivePreviewTab(scope.thread.threadId, input.tabId),
         resolveSelfTestContext(),
       ]);
-      return formatStatusResponse(state, workspaceRoot, tab, selfTest);
+      const pageContext = tab
+        ? yield* browser.inspectDesignContext({
+            threadId: scope.thread.threadId,
+            tabId: tab.tabId,
+          })
+        : null;
+      return formatStatusResponse(state, workspaceRoot, tab, selfTest, undefined, pageContext);
     }),
   ),
 
@@ -284,11 +374,17 @@ export const layer = McpToolAccess.toLayer(SandboxDesignToolkit, {
     Effect.gen(function* () {
       const scope = yield* requireThreadMcpCapability("preview");
       const designService = yield* SandboxDesignService.SandboxDesignService;
-      const [workspaceRoot, tab, selfTest] = yield* Effect.all([
+      const browser = yield* ServerBrowser.ServerBrowser;
+      const [workspaceRoot, selfTest] = yield* Effect.all([
         resolveThreadWorkspaceRoot(scope.thread.threadId),
-        ensurePreviewTabWithOptionalUrl(scope, input.tabId, input.url),
         resolveSelfTestContext(),
       ]);
+      const tab = yield* ensurePreviewTabWithOptionalUrl(
+        scope,
+        input.tabId,
+        input.url,
+        selfTest.selfTestHint,
+      );
       if (input.viewport !== undefined && tab) {
         const broker = yield* PreviewAutomationBroker.PreviewAutomationBroker;
         yield* broker
@@ -308,11 +404,17 @@ export const layer = McpToolAccess.toLayer(SandboxDesignToolkit, {
         ...(tab ? { tabId: tab.tabId, previewUrl: tabUrl } : {}),
         ...(workspaceRoot ? { workspaceRoot } : {}),
       });
+      const pageContext = tab
+        ? yield* browser.inspectDesignContext({
+            threadId: scope.thread.threadId,
+            tabId: tab.tabId,
+          })
+        : null;
       const hint =
         !tab && !next.tabId
           ? 'No preview tab is open yet. Pass `url` (e.g. "http://localhost:3000") to sandbox_design_control or call preview_open first.'
           : undefined;
-      return formatStatusResponse(next, workspaceRoot, tab, selfTest, hint);
+      return formatStatusResponse(next, workspaceRoot, tab, selfTest, hint, pageContext);
     }),
   ),
 
@@ -321,11 +423,16 @@ export const layer = McpToolAccess.toLayer(SandboxDesignToolkit, {
       const scope = yield* requireThreadMcpCapability("preview");
       const browser = yield* ServerBrowser.ServerBrowser;
       const designService = yield* SandboxDesignService.SandboxDesignService;
-      const [tab, selfTest, currentState] = yield* Effect.all([
-        ensurePreviewTabWithOptionalUrl(scope, input.tabId, input.url),
+      const [selfTest, currentState] = yield* Effect.all([
         resolveSelfTestContext(),
         designService.getState(scope.thread.threadId),
       ]);
+      const tab = yield* ensurePreviewTabWithOptionalUrl(
+        scope,
+        input.tabId,
+        input.url,
+        selfTest.selfTestHint,
+      );
       if (!tab) {
         return yield* new OrchestratorMcpFailure({
           code: "invalid_request",
@@ -334,6 +441,11 @@ export const layer = McpToolAccess.toLayer(SandboxDesignToolkit, {
             (selfTest.selfTestHint ? ` ${selfTest.selfTestHint}` : ""),
         });
       }
+
+      const pageContext = yield* browser.inspectDesignContext({
+        threadId: scope.thread.threadId,
+        tabId: tab.tabId,
+      });
 
       const wantLayers = input.includeLayers === true || Boolean(input.text);
       const layersResult = wantLayers
@@ -386,6 +498,8 @@ export const layer = McpToolAccess.toLayer(SandboxDesignToolkit, {
       return {
         tabId: tab.tabId,
         previewUrl: tabUrl,
+        route: pageContext?.route ?? parseRouteFromUrl(tabUrl),
+        theme: pageContext?.theme ?? null,
         ...(layersResult
           ? {
               layers: [...layersResult.layers],

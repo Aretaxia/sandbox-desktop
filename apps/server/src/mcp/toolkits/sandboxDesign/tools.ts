@@ -51,6 +51,8 @@ const SandboxDesignStatusSuccess = Schema.Struct({
   dragMode: SandboxDesignDragMode,
   viewport: SandboxDesignViewportPreset,
   previewUrl: Schema.NullOr(Schema.String),
+  route: Schema.optional(Schema.NullOr(Schema.String)),
+  theme: Schema.optional(Schema.NullOr(Schema.Literals(["light", "dark"]))),
   tabId: Schema.NullOr(Schema.String),
   workspaceRoot: Schema.NullOr(Schema.String),
   selectedElement: Schema.NullOr(SandboxDesignSelectedElement),
@@ -63,6 +65,8 @@ const SandboxDesignStatusSuccess = Schema.Struct({
 const SandboxDesignInspectSuccess = Schema.Struct({
   tabId: Schema.NullOr(Schema.String),
   previewUrl: Schema.NullOr(Schema.String),
+  route: Schema.optional(Schema.NullOr(Schema.String)),
+  theme: Schema.optional(Schema.NullOr(Schema.Literals(["light", "dark"]))),
   layers: Schema.optional(Schema.Array(Schema.Unknown)),
   pages: Schema.optional(Schema.Array(Schema.Unknown)),
   selectedElement: Schema.NullOr(SandboxDesignSelectedElement),

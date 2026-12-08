@@ -60,6 +60,12 @@ const makeTestHarness = Effect.fn("test.makeSandboxDesignHarness")(function* (in
   );
 
   const mockBrowser = Layer.mock(ServerBrowser.ServerBrowser)({
+    inspectDesignContext: () =>
+      Effect.succeed({
+        route: "/libraries?tab=featured",
+        title: "Bookshare",
+        theme: "dark" as const,
+      }),
     inspectDesignLayers: () =>
       Effect.succeed({
         layers: [
@@ -108,17 +114,19 @@ const makeTestHarness = Effect.fn("test.makeSandboxDesignHarness")(function* (in
   const resizeCalls: Array<unknown> = [];
   const selectedSelectors: Array<string> = [];
   const mockBroker = Layer.mock(PreviewAutomationBroker.PreviewAutomationBroker)({
-    invoke: (req) => {
+    invoke: (<A = unknown>(
+      req: Parameters<PreviewAutomationBroker.PreviewAutomationBroker["Service"]["invoke"]>[0],
+    ) => {
       if (req.operation === "resize") {
         resizeCalls.push(req.input);
-        return Effect.succeed({ result: {} });
+        return Effect.succeed({ result: {} } as A);
       }
       const url = (req.input as { url?: string } | undefined)?.url;
       if (url) openedUrls.push(url);
       return Effect.succeed({
         result: { tabId: "tab-opened-1", url: url ?? previewUrl },
-      });
-    },
+      } as A);
+    }) as PreviewAutomationBroker.PreviewAutomationBroker["Service"]["invoke"],
   });
 
   const mockPreview = Layer.mock(Preview.PreviewManager)({
@@ -291,6 +299,8 @@ it.effect("status and control sync live state and gate selfTestHint on the Labs 
     const status = yield* onHarness.call("sandbox_design_status", {});
     expect(status.at(-1)?.result).toMatchObject({
       selfTestEnabled: true,
+      route: "/libraries?tab=featured",
+      theme: "dark",
     });
     expect(
       String((status.at(-1)?.result as { selfTestHint?: string } | undefined)?.selfTestHint),
@@ -449,16 +459,31 @@ it.effect("control guides when no preview tab is open and auto-opens when url is
     const withUrl = yield* harness.call("sandbox_design_control", {
       mode: "design",
       viewport: "mobile",
-      url: "http://localhost:3000",
+      url: "https://example.com/pricing",
     });
-    expect(harness.openedUrls).toEqual(["http://localhost:3000"]);
+    expect(harness.openedUrls).toEqual(["https://example.com/pricing"]);
     expect(harness.resizeCalls).toEqual([{ mode: "freeform", width: 390, height: 844 }]);
     expect(withUrl.at(-1)?.result).toMatchObject({
       mode: "design",
       viewport: "mobile",
       tabId: "tab-opened-1",
-      previewUrl: "http://localhost:3000",
+      previewUrl: "https://example.com/pricing",
+      route: "/libraries?tab=featured",
+      theme: "dark",
     });
     expect(withUrl.at(-1)?.result).not.toHaveProperty("hint");
+
+    // Fast unreachable local dev-server feedback
+    const unreachable = yield* harness.call("sandbox_design_control", {
+      mode: "design",
+      url: "http://127.0.0.1:1",
+    });
+    expect(unreachable.at(-1)?.result).toMatchObject({
+      _tag: "OrchestratorMcpFailure",
+      code: "invalid_request",
+    });
+    expect(
+      String((unreachable.at(-1)?.result as { message?: string } | undefined)?.message),
+    ).toContain("Dev server is not reachable at http://127.0.0.1:1");
   }).pipe(Effect.provide(NodeServices.layer)),
 );
