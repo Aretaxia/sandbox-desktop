@@ -54,6 +54,7 @@ import {
   subscribeDesignLayersRefresh,
   subscribeDesignNavigate,
   subscribeDesignSelectLayer,
+  useDesignDragMode,
   useDesignFullPreview,
   useDesignInteractionMode,
   useDesignSelectedElement,
@@ -133,7 +134,11 @@ import {
   useDesktopLoadsLoopback,
   useRendersServerTabNatively,
 } from "~/browser/previewRuntime";
-import { ServerBrowserSurface, type ServerBrowserHandle } from "~/browser/ServerBrowserSurface";
+import {
+  ServerBrowserSurface,
+  type DesignSiblingLayout,
+  type ServerBrowserHandle,
+} from "~/browser/ServerBrowserSurface";
 import { cn } from "~/lib/utils";
 import { useBrowserSurfaceStore } from "~/browser/browserSurfaceStore";
 import { usePreviewSession } from "./usePreviewSession";
@@ -384,13 +389,14 @@ export function PreviewView({
   const [pickActive, setPickActive] = useState(false);
   const designMode = useDesignWorkspaceMode() === "design";
   const designInteractionMode = useDesignInteractionMode();
+  const designDragMode = useDesignDragMode();
   const designFullPreview = useDesignFullPreview();
   const designEditingActive =
     designMode && !designFullPreview && designInteractionMode === "design";
   const { undoStack, redoStack } = useDesignWorkspaceState();
   const selectedDesignElement = useDesignSelectedElement();
   const [selectedDesignSource, setSelectedDesignSource] = useState<SourceLocation | null>(null);
-  const [designViewportPreset, setDesignViewportPreset] = useState<DesignViewportPreset>("desktop");
+  const [designViewportPreset, setDesignViewportPreset] = useState<DesignViewportPreset>("fill");
   const [designGitDiff, setDesignGitDiff] = useState<string>("");
   const effectiveDesignSource = selectedDesignElement?.source ?? selectedDesignSource;
   const canSendAnnotation =
@@ -1343,6 +1349,8 @@ export function PreviewView({
     readonly height: number;
     readonly label: string | null;
   } | null>(null);
+  const [designSelectedSiblingLayout, setDesignSelectedSiblingLayout] =
+    useState<DesignSiblingLayout | null>(null);
 
   type ServerPickedDesignElement = {
     readonly label: string;
@@ -1363,6 +1371,7 @@ export function PreviewView({
       readonly width: number;
       readonly height: number;
     } | null;
+    readonly siblingLayout?: DesignSiblingLayout | null;
   };
 
   const applyPickedElement = (el: ServerPickedDesignElement) => {
@@ -1370,6 +1379,7 @@ export function PreviewView({
     setSelectedDesignSource(el.source ?? null);
     setDesignHoverBox(null);
     setDesignSelectedBox(el.rect ? { ...el.rect, label: el.displayName ?? el.label } : null);
+    setDesignSelectedSiblingLayout(el.siblingLayout ?? null);
     setDesignSelectedElement({
       source: el.source,
       label: el.label,
@@ -1477,12 +1487,14 @@ export function PreviewView({
         if (currentSelector !== selector) return;
         if (!data?.ok || !data.element?.rect) {
           setDesignSelectedBox(null);
+          setDesignSelectedSiblingLayout(null);
           return;
         }
         setDesignSelectedBox({
           ...data.element.rect,
           label: data.element.displayName ?? data.element.label,
         });
+        setDesignSelectedSiblingLayout(data.element.siblingLayout ?? null);
       })
       .catch(() => undefined);
   });
@@ -1564,6 +1576,7 @@ export function PreviewView({
       readonly css?: Record<string, string>;
       readonly text?: string;
       readonly direction?: "up" | "down";
+      readonly toIndex?: number;
     },
   ) => {
     if (!selector) return;
@@ -1577,6 +1590,7 @@ export function PreviewView({
           readonly width: number;
           readonly height: number;
         } | null;
+        readonly siblingLayout?: DesignSiblingLayout | null;
         readonly computedStyles?: DesignElementComputedStyles | null;
         readonly textContent?: string | null;
       } | null,
@@ -1588,6 +1602,9 @@ export function PreviewView({
           ...data.rect!,
           label: cur?.displayName ?? cur?.label ?? prev?.label ?? null,
         }));
+      }
+      if (data.siblingLayout !== undefined) {
+        setDesignSelectedSiblingLayout(data.siblingLayout ?? null);
       }
       if (cur) {
         setDesignSelectedElement({
@@ -1642,6 +1659,7 @@ export function PreviewView({
             readonly width: number;
             readonly height: number;
           } | null;
+          siblingLayout?: DesignSiblingLayout | null;
           computedStyles?: DesignElementComputedStyles | null;
           textContent?: string | null;
         } | null;
@@ -1703,13 +1721,101 @@ export function PreviewView({
     },
   );
 
+  const handleDesignReorderBlocked = useEffectEvent((reason: string) => {
+    setDesignSaveError(reason);
+    toastManager.add({
+      type: "info",
+      title: reason,
+    });
+  });
+
+  const applyDesignBlockReorder = useEffectEvent(
+    (
+      fromIndex: number,
+      toIndex: number,
+      preMoveElement?: ReturnType<typeof getDesignWorkspaceState>["selectedElement"],
+      alreadyMutatedInPreview = false,
+    ) => {
+      const el =
+        preMoveElement ?? getDesignWorkspaceState().selectedElement ?? selectedDesignElement;
+      if (!el || fromIndex === toIndex) return;
+      const at = el.source ?? selectedDesignSource;
+      setSelectedDesignSource(null);
+      if (!alreadyMutatedInPreview) {
+        mutateDesignPreview(el.selector, { kind: "reorder-sibling", toIndex });
+      }
+      const summary = `reorder block (${fromIndex + 1} -> ${toIndex + 1})`;
+      if (!activeWorkspaceRoot) {
+        notifyPreviewOnlyNoWorkspace();
+        return;
+      }
+      postDesignApply(
+        environmentHttpBaseUrl,
+        {
+          kind: "reorder-sibling",
+          workspaceRoot: activeWorkspaceRoot,
+          ...(url ? { previewUrl: url } : {}),
+          ...(at ? { at: { file: at.file, line: at.line, col: at.col } } : {}),
+          target: buildDesignTarget(el),
+          fromIndex,
+          toIndex,
+        },
+        (outcome) => recordDesignPersistOutcome(summary, at, outcome, false),
+        designAuthHeaders,
+        (reason) => {
+          setDesignSaveError(reason);
+          const currentSelector =
+            getDesignWorkspaceState().selectedElement?.selector ?? el.selector;
+          if (currentSelector) {
+            mutateDesignPreview(currentSelector, { kind: "reorder-sibling", toIndex: fromIndex });
+          }
+        },
+      );
+    },
+  );
+
   const handleNativeDesktopDragCommit = useEffectEvent(
     (payload: {
+      readonly kind?: "translate" | "reorder" | "reorder-blocked" | undefined;
       readonly selector: string;
       readonly translateX: number;
       readonly translateY: number;
+      readonly fromIndex?: number | undefined;
+      readonly toIndex?: number | undefined;
+      readonly blockedReason?: string | undefined;
       readonly element: Omit<ServerPickedDesignElement, "rect">;
     }) => {
+      if (payload.kind === "reorder-blocked") {
+        handleDesignReorderBlocked(
+          payload.blockedReason ??
+            gt`Dynamic list item: style freely here, or ask AI to change structure`,
+        );
+        return;
+      }
+      if (
+        payload.kind === "reorder" &&
+        typeof payload.fromIndex === "number" &&
+        typeof payload.toIndex === "number"
+      ) {
+        const preMoveTarget = {
+          source: payload.element.source,
+          label: payload.element.label,
+          displayName: payload.element.displayName ?? null,
+          componentName: payload.element.componentName ?? null,
+          textContent: payload.element.textContent ?? null,
+          computedStyles: payload.element.computedStyles ?? null,
+          tagName: payload.element.tagName,
+          className: payload.element.className,
+          alt: payload.element.alt ?? null,
+          selector: payload.selector,
+          ...(payload.element.breadcrumb.length > 0
+            ? { breadcrumb: payload.element.breadcrumb }
+            : {}),
+        };
+        applyPickedElement({ ...payload.element, rect: null });
+        applyDesignBlockReorder(payload.fromIndex, payload.toIndex, preMoveTarget, true);
+        return;
+      }
       applyPickedElement({ ...payload.element, rect: null });
       const el = getDesignWorkspaceState().selectedElement;
       if (!el) return;
@@ -1745,7 +1851,9 @@ export function PreviewView({
   useEffect(() => {
     const designApi = previewBridge?.design;
     if (!isNativeDesktopDesign || !designApi || !runtimeTabId) return;
-    void designApi.setMode(runtimeTabId, designEditingActive).catch(() => undefined);
+    void designApi
+      .setMode(runtimeTabId, designEditingActive, designDragMode)
+      .catch(() => undefined);
     if (!designEditingActive) return;
     const unsubSelected = designApi.onElementSelected((eventTabId, element) => {
       if (eventTabId !== runtimeTabId) return;
@@ -1767,9 +1875,9 @@ export function PreviewView({
     return () => {
       unsubSelected();
       unsubDrag();
-      void designApi.setMode(runtimeTabId, false).catch(() => undefined);
+      void designApi.setMode(runtimeTabId, false, designDragMode).catch(() => undefined);
     };
-  }, [designEditingActive, isNativeDesktopDesign, runtimeTabId]);
+  }, [designDragMode, designEditingActive, isNativeDesktopDesign, runtimeTabId]);
 
   const applyDesignCss = (css: Record<string, string>, summary: string) => {
     const el = getDesignWorkspaceState().selectedElement ?? selectedDesignElement;
@@ -1877,6 +1985,17 @@ export function PreviewView({
     },
   );
 
+  const activeDesignViewportPreset: DesignViewportPreset =
+    viewport._tag === "fill"
+      ? "fill"
+      : viewport.width === 1280
+        ? "desktop"
+        : viewport.width === 768
+          ? "tablet"
+          : viewport.width === 390
+            ? "mobile"
+            : designViewportPreset;
+
   return (
     <div
       className="flex min-h-0 flex-1 flex-col bg-background"
@@ -1895,7 +2014,8 @@ export function PreviewView({
       {designMode ? (
         <DesignCanvasToolbar
           url={url}
-          activeViewport={designViewportPreset}
+          activeViewport={activeDesignViewportPreset}
+          activeViewportWidth={viewport._tag === "fill" ? null : viewport.width}
           canUndo={undoStack.length > 0}
           canRedo={redoStack.length > 0}
           onNavigate={(next) => void handleSubmitUrl(next)}
@@ -1905,11 +2025,16 @@ export function PreviewView({
             if (!tabId || !runtimeTabId) return;
             const target = { threadRef, tabId, runtimeTabId };
             const nextViewport =
-              preset === "desktop"
+              preset === "fill"
                 ? FILL_PREVIEW_VIEWPORT
-                : preset === "tablet"
-                  ? { _tag: "freeform" as const, width: 768, height: 1024 }
-                  : { _tag: "freeform" as const, width: 390, height: 844 };
+                : preset === "desktop"
+                  ? { _tag: "freeform" as const, width: 1280, height: 800 }
+                  : preset === "tablet"
+                    ? { _tag: "freeform" as const, width: 768, height: 1024 }
+                    : { _tag: "freeform" as const, width: 390, height: 844 };
+            if (isServerTab) {
+              serverSurfaceRef.current?.viewport(nextViewport);
+            }
             void commitBrowserViewportChange(target, nextViewport).catch(() => undefined);
           }}
           onUndo={() => {
@@ -2072,9 +2197,14 @@ export function PreviewView({
                   onPopup={(popupTabId) => showPreviewPopup(threadRef, popupTabId, "panel")}
                   {...(designEditingActive && environmentHttpBaseUrl
                     ? {
+                        designDragMode,
+                        designSiblingLayout: loading ? null : designSelectedSiblingLayout,
                         onDesignClick: handleServerDesignClick,
                         onDesignHover: handleServerDesignHover,
                         onDesignDragEnd: handleServerDesignDragEnd,
+                        onDesignBlockReorder: ({ fromIndex, toIndex }) =>
+                          applyDesignBlockReorder(fromIndex, toIndex),
+                        onDesignReorderBlocked: handleDesignReorderBlocked,
                         onDesignViewportChange: handleServerDesignViewportChange,
                         designHoverBox: loading ? null : designHoverBox,
                         designSelectedBox: loading ? null : designSelectedBox,

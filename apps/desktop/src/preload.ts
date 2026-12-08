@@ -581,8 +581,12 @@ contextBridge.exposeInMainWorld("desktopBridge", {
         ipcRenderer.removeListener(IpcChannels.PREVIEW_FIND_RESULT_CHANNEL, wrappedListener);
     },
     design: {
-      setMode: (tabId, active) =>
-        ipcRenderer.invoke(IpcChannels.PREVIEW_DESIGN_SET_MODE_CHANNEL, { tabId, active }),
+      setMode: (tabId, active, dragMode) =>
+        ipcRenderer.invoke(IpcChannels.PREVIEW_DESIGN_SET_MODE_CHANNEL, {
+          tabId,
+          active,
+          ...(dragMode ? { dragMode } : {}),
+        }),
       getLayers: (tabId) =>
         ipcRenderer.invoke(IpcChannels.PREVIEW_DESIGN_GET_LAYERS_CHANNEL, { tabId }),
       selectElement: (tabId, selector) =>

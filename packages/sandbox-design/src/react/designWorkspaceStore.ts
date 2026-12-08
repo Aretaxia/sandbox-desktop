@@ -3,6 +3,7 @@ import type { SourceLocation } from "../source-map/readSourceAttr";
 
 export type SandboxWorkspaceMode = "code" | "design";
 export type SandboxDesignInteractionMode = "design" | "navigate";
+export type SandboxDesignDragMode = "blocks" | "freeform";
 
 export type DesignLayerKind =
   | "section"
@@ -84,6 +85,7 @@ export interface DesignEditHistoryEntry {
 export interface DesignWorkspaceState {
   readonly mode: SandboxWorkspaceMode;
   readonly interactionMode: SandboxDesignInteractionMode;
+  readonly dragMode: SandboxDesignDragMode;
   readonly fullPreview: boolean;
   readonly selectedElement: DesignSelectedElement | null;
   readonly layers: ReadonlyArray<DesignLayerNode>;
@@ -99,6 +101,7 @@ const MAX_UNDO_HISTORY = 50;
 let state: DesignWorkspaceState = {
   mode: "code",
   interactionMode: "design",
+  dragMode: "blocks",
   fullPreview: false,
   selectedElement: null,
   layers: [],
@@ -146,6 +149,12 @@ export function setDesignWorkspaceMode(next: SandboxWorkspaceMode): void {
 export function setDesignInteractionMode(next: SandboxDesignInteractionMode): void {
   if (state.interactionMode === next) return;
   state = { ...state, interactionMode: next };
+  emit();
+}
+
+export function setDesignDragMode(next: SandboxDesignDragMode): void {
+  if (state.dragMode === next) return;
+  state = { ...state, dragMode: next };
   emit();
 }
 
@@ -304,6 +313,14 @@ export function useDesignInteractionMode(): SandboxDesignInteractionMode {
     subscribe,
     () => state.interactionMode,
     () => state.interactionMode,
+  );
+}
+
+export function useDesignDragMode(): SandboxDesignDragMode {
+  return useSyncExternalStore(
+    subscribe,
+    () => state.dragMode,
+    () => state.dragMode,
   );
 }
 

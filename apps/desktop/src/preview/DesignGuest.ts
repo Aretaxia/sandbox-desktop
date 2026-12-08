@@ -394,26 +394,56 @@ function inspectDesignLayers(): {
 }
 
 let designActive = false;
+let designDragMode: "blocks" | "freeform" = "blocks";
 let overlayHost: HTMLDivElement | null = null;
 let hoverBoxEl: HTMLDivElement | null = null;
 let hoverLabelEl: HTMLSpanElement | null = null;
 let selectBoxEl: HTMLDivElement | null = null;
 let selectLabelEl: HTMLSpanElement | null = null;
+let parentBoundsEl: HTMLDivElement | null = null;
+let dropLineEl: HTMLDivElement | null = null;
 
 let hoveredEl: Element | null = null;
 let selectedEl: Element | null = null;
 let syncRafId: number | null = null;
 
-let dragState: {
-  readonly el: HTMLElement;
-  readonly startX: number;
-  readonly startY: number;
-  readonly baseTx: number;
-  readonly baseTy: number;
-  dragging: boolean;
-  lastTx: number;
-  lastTy: number;
-} | null = null;
+interface CachedBlockSibling {
+  readonly el: Element;
+  readonly index: number;
+  readonly rect: DOMRect;
+}
+
+const DYNAMIC_LIST_BLOCKED_REASON =
+  "Dynamic list item: style freely here, or ask AI to change structure";
+
+let dragState:
+  | {
+      readonly kind: "freeform";
+      readonly el: HTMLElement;
+      readonly startX: number;
+      readonly startY: number;
+      readonly baseTx: number;
+      readonly baseTy: number;
+      dragging: boolean;
+      lastTx: number;
+      lastTy: number;
+    }
+  | {
+      readonly kind: "blocks";
+      readonly el: HTMLElement;
+      readonly parent: HTMLElement;
+      readonly parentRect: DOMRect;
+      readonly siblings: ReadonlyArray<CachedBlockSibling>;
+      readonly fromIndex: number;
+      readonly axis: "x" | "y";
+      readonly isDynamic: boolean;
+      readonly startX: number;
+      readonly startY: number;
+      dragging: boolean;
+      targetSlot: number;
+      toIndex: number;
+    }
+  | null = null;
 
 function ensureOverlayHost(): void {
   if (overlayHost && overlayHost.isConnected) return;
@@ -427,10 +457,18 @@ function ensureOverlayHost(): void {
     .box { position:fixed; box-sizing:border-box; pointer-events:none; border-radius:2px; display:none; }
     .hover { border:1px dashed #38bdf8; background:rgba(56,189,248,0.08); }
     .select { border:2px solid #3b82f6; background:rgba(59,130,246,0.10); }
+    .parent-bounds { position:fixed; box-sizing:border-box; pointer-events:none; border:1.5px dashed rgba(99,102,241,0.55); background:rgba(99,102,241,0.04); border-radius:4px; display:none; }
+    .drop-line { position:fixed; pointer-events:none; background:#3b82f6; border-radius:2px; box-shadow:0 0 0 1px rgba(255,255,255,0.65); display:none; }
     .badge { position:absolute; top:-18px; left:0; max-width:210px; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; border-radius:2px; padding:1px 5px; font:500 10px/14px ui-monospace,SFMono-Regular,Menlo,monospace; color:#fff; }
     .hover .badge { background:#0284c7; }
     .select .badge { background:#2563eb; }
   `;
+  const pBounds = document.createElement("div");
+  pBounds.className = "parent-bounds";
+
+  const dLine = document.createElement("div");
+  dLine.className = "drop-line";
+
   const hBox = document.createElement("div");
   hBox.className = "box hover";
   const hLabel = document.createElement("span");
@@ -443,13 +481,121 @@ function ensureOverlayHost(): void {
   sLabel.className = "badge";
   sBox.appendChild(sLabel);
 
-  shadow.append(style, hBox, sBox);
+  shadow.append(style, pBounds, hBox, sBox, dLine);
   (document.documentElement || document.body).appendChild(host);
   overlayHost = host;
   hoverBoxEl = hBox;
   hoverLabelEl = hLabel;
   selectBoxEl = sBox;
   selectLabelEl = sLabel;
+  parentBoundsEl = pBounds;
+  dropLineEl = dLine;
+}
+
+function hideBlockDragOverlays(): void {
+  if (parentBoundsEl) parentBoundsEl.style.display = "none";
+  if (dropLineEl) dropLineEl.style.display = "none";
+}
+
+function detectContainerAxis(
+  parent: HTMLElement,
+  siblings: ReadonlyArray<CachedBlockSibling>,
+): "x" | "y" {
+  const cs = window.getComputedStyle(parent);
+  if (cs.display.includes("flex")) {
+    return cs.flexDirection.startsWith("row") ? "x" : "y";
+  }
+  if (siblings.length >= 2) {
+    const first = siblings[0]!.rect;
+    const second = siblings[1]!.rect;
+    const dx = Math.abs(second.left + second.width / 2 - (first.left + first.width / 2));
+    const dy = Math.abs(second.top + second.height / 2 - (first.top + first.height / 2));
+    return dx > dy ? "x" : "y";
+  }
+  return "y";
+}
+
+function detectDynamicSiblings(siblings: ReadonlyArray<CachedBlockSibling>): boolean {
+  if (siblings.length < 2) return false;
+  const seen = new Set<string>();
+  for (const sib of siblings) {
+    const info = readReactFiberInfo(sib.el);
+    if (!info.source) continue;
+    const key = `${info.source.file}:${info.source.line}:${info.source.col}`;
+    if (seen.has(key)) return true;
+    seen.add(key);
+  }
+  return false;
+}
+
+function computeDropSlot(
+  siblings: ReadonlyArray<CachedBlockSibling>,
+  axis: "x" | "y",
+  clientX: number,
+  clientY: number,
+): number {
+  for (let i = 0; i < siblings.length; i += 1) {
+    const r = siblings[i]!.rect;
+    const mid = axis === "x" ? r.left + r.width / 2 : r.top + r.height / 2;
+    const pos = axis === "x" ? clientX : clientY;
+    if (pos < mid) return i;
+  }
+  return siblings.length;
+}
+
+function renderBlockDragOverlays(
+  parentRect: DOMRect,
+  siblings: ReadonlyArray<CachedBlockSibling>,
+  axis: "x" | "y",
+  slot: number,
+): void {
+  if (!parentBoundsEl || !dropLineEl) return;
+  syncOverlayHostZoom();
+  const hostZoom = readCssZoom(overlayHost);
+
+  parentBoundsEl.style.display = "block";
+  parentBoundsEl.style.left = `${parentRect.left / hostZoom}px`;
+  parentBoundsEl.style.top = `${parentRect.top / hostZoom}px`;
+  parentBoundsEl.style.width = `${Math.max(2, parentRect.width / hostZoom)}px`;
+  parentBoundsEl.style.height = `${Math.max(2, parentRect.height / hostZoom)}px`;
+
+  if (siblings.length === 0) {
+    dropLineEl.style.display = "none";
+    return;
+  }
+
+  const prev = slot > 0 ? siblings[slot - 1]!.rect : null;
+  const next = slot < siblings.length ? siblings[slot]!.rect : null;
+  dropLineEl.style.display = "block";
+  if (axis === "x") {
+    const x =
+      prev && next
+        ? (prev.right + next.left) / 2
+        : next
+          ? next.left - 2
+          : prev
+            ? prev.right + 2
+            : parentRect.left;
+    const refRect = next ?? prev ?? parentRect;
+    dropLineEl.style.left = `${(x - 1) / hostZoom}px`;
+    dropLineEl.style.top = `${refRect.top / hostZoom}px`;
+    dropLineEl.style.width = `${Math.max(2, 2 / hostZoom)}px`;
+    dropLineEl.style.height = `${Math.max(12, refRect.height / hostZoom)}px`;
+  } else {
+    const y =
+      prev && next
+        ? (prev.bottom + next.top) / 2
+        : next
+          ? next.top - 2
+          : prev
+            ? prev.bottom + 2
+            : parentRect.top;
+    const refRect = next ?? prev ?? parentRect;
+    dropLineEl.style.left = `${refRect.left / hostZoom}px`;
+    dropLineEl.style.top = `${(y - 1) / hostZoom}px`;
+    dropLineEl.style.width = `${Math.max(12, refRect.width / hostZoom)}px`;
+    dropLineEl.style.height = `${Math.max(2, 2 / hostZoom)}px`;
+  }
 }
 
 function readCssZoom(el: Element | null): number {
@@ -534,6 +680,23 @@ function onPointerMove(event: PointerEvent): void {
     const dy = event.clientY - dragState.startY;
     if (dragState.dragging || Math.hypot(dx, dy) > 5) {
       dragState.dragging = true;
+      if (dragState.kind === "blocks") {
+        if (!dragState.isDynamic && dragState.siblings.length > 1) {
+          const slot = computeDropSlot(
+            dragState.siblings,
+            dragState.axis,
+            event.clientX,
+            event.clientY,
+          );
+          dragState.targetSlot = slot;
+          dragState.toIndex = slot > dragState.fromIndex ? slot - 1 : slot;
+          renderBlockDragOverlays(dragState.parentRect, dragState.siblings, dragState.axis, slot);
+        }
+        hoveredEl = null;
+        event.preventDefault();
+        event.stopPropagation();
+        return;
+      }
       const elZoom = readCssZoom(dragState.el);
       const nextTx = Math.round(dragState.baseTx + dx / elZoom);
       const nextTy = Math.round(dragState.baseTy + dy / elZoom);
@@ -564,6 +727,7 @@ function onPointerDown(event: PointerEvent): void {
 
   if (event.detail >= 2) {
     dragState = null;
+    hideBlockDragOverlays();
     const innerHit = elementAtPoint(event.clientX, event.clientY, true);
     if (innerHit) {
       selectedEl = innerHit;
@@ -580,8 +744,41 @@ function onPointerDown(event: PointerEvent): void {
     selectedEl instanceof HTMLElement &&
     isPointInsideElement(selectedEl, event.clientX, event.clientY)
   ) {
+    if (designDragMode === "blocks") {
+      const parent = selectedEl.parentElement;
+      if (parent) {
+        const visualChildren = [...parent.children].filter(
+          (child) => !SKIP_TAGS.has(child.tagName) && !child.hasAttribute(OVERLAY_ATTR),
+        );
+        const siblings: CachedBlockSibling[] = visualChildren.map((el, index) => ({
+          el,
+          index,
+          rect: el.getBoundingClientRect(),
+        }));
+        const fromIndex = siblings.findIndex((s) => s.el === selectedEl);
+        if (fromIndex >= 0) {
+          dragState = {
+            kind: "blocks",
+            el: selectedEl,
+            parent,
+            parentRect: parent.getBoundingClientRect(),
+            siblings,
+            fromIndex,
+            axis: detectContainerAxis(parent, siblings),
+            isDynamic: detectDynamicSiblings(siblings),
+            startX: event.clientX,
+            startY: event.clientY,
+            dragging: false,
+            targetSlot: fromIndex,
+            toIndex: fromIndex,
+          };
+          return;
+        }
+      }
+    }
     const current = parseTranslate(window.getComputedStyle(selectedEl).transform);
     dragState = {
+      kind: "freeform",
       el: selectedEl,
       startX: event.clientX,
       startY: event.clientY,
@@ -603,17 +800,68 @@ function onPointerDown(event: PointerEvent): void {
   }
 }
 
+function reorderVisualChild(parent: Element, el: Element, toIndex: number): void {
+  const visualChildren = [...parent.children].filter(
+    (child) => !SKIP_TAGS.has(child.tagName) && !child.hasAttribute(OVERLAY_ATTR),
+  );
+  const fromIndex = visualChildren.indexOf(el);
+  if (fromIndex < 0 || toIndex < 0 || toIndex >= visualChildren.length || fromIndex === toIndex) {
+    return;
+  }
+  const target = visualChildren[toIndex]!;
+  if (toIndex < fromIndex) {
+    parent.insertBefore(el, target);
+  } else {
+    parent.insertBefore(el, target.nextElementSibling);
+  }
+}
+
 function onPointerUp(event: PointerEvent): void {
   if (!designActive || !dragState) return;
   const finished = dragState;
   dragState = null;
+  hideBlockDragOverlays();
   event.preventDefault();
   event.stopPropagation();
 
   if (finished.dragging) {
+    if (finished.kind === "blocks") {
+      if (finished.isDynamic) {
+        ipcRenderer.send(DESIGN_DRAG_COMMIT_CHANNEL, {
+          kind: "reorder-blocked",
+          selector: buildSelector(finished.el),
+          translateX: 0,
+          translateY: 0,
+          fromIndex: finished.fromIndex,
+          toIndex: finished.toIndex,
+          blockedReason: DYNAMIC_LIST_BLOCKED_REASON,
+          element: buildElementPayload(finished.el),
+        });
+        return;
+      }
+      if (finished.toIndex !== finished.fromIndex) {
+        const preMovePayload = buildElementPayload(finished.el);
+        reorderVisualChild(finished.parent, finished.el, finished.toIndex);
+        scheduleOverlaySync();
+        ipcRenderer.send(DESIGN_DRAG_COMMIT_CHANNEL, {
+          kind: "reorder",
+          selector: preMovePayload.selector,
+          translateX: 0,
+          translateY: 0,
+          fromIndex: finished.fromIndex,
+          toIndex: finished.toIndex,
+          element: {
+            ...preMovePayload,
+            selector: buildSelector(finished.el),
+          },
+        });
+      }
+      return;
+    }
     scheduleOverlaySync();
     if (finished.lastTx !== finished.baseTx || finished.lastTy !== finished.baseTy) {
       ipcRenderer.send(DESIGN_DRAG_COMMIT_CHANNEL, {
+        kind: "translate",
         selector: buildSelector(finished.el),
         translateX: finished.lastTx,
         translateY: finished.lastTy,
@@ -683,6 +931,8 @@ function setDesignModeActive(active: boolean): void {
     hoverLabelEl = null;
     selectBoxEl = null;
     selectLabelEl = null;
+    parentBoundsEl = null;
+    dropLineEl = null;
   }
 }
 
@@ -715,7 +965,9 @@ function applyMutation(mutation: DesktopPreviewDesignMutation): {
     el.textContent = mutation.text;
   } else if (mutation.kind === "reorder-sibling" && el.parentElement) {
     const parent = el.parentElement;
-    if (mutation.direction === "up" && el.previousElementSibling) {
+    if (typeof mutation.toIndex === "number" && Number.isInteger(mutation.toIndex)) {
+      reorderVisualChild(parent, el, mutation.toIndex);
+    } else if (mutation.direction === "up" && el.previousElementSibling) {
       parent.insertBefore(el, el.previousElementSibling);
     } else if (mutation.direction === "down" && el.nextElementSibling) {
       parent.insertBefore(el.nextElementSibling, el);
@@ -733,8 +985,18 @@ function applyMutation(mutation: DesktopPreviewDesignMutation): {
   };
 }
 
-ipcRenderer.on(DESIGN_MODE_CHANNEL, (_event, active: unknown) => {
-  setDesignModeActive(active === true);
+ipcRenderer.on(DESIGN_MODE_CHANNEL, (_event, payload: unknown) => {
+  if (typeof payload === "boolean") {
+    setDesignModeActive(payload);
+    return;
+  }
+  if (payload && typeof payload === "object") {
+    const record = payload as { readonly active?: unknown; readonly dragMode?: unknown };
+    if (record.dragMode === "blocks" || record.dragMode === "freeform") {
+      designDragMode = record.dragMode;
+    }
+    setDesignModeActive(record.active === true);
+  }
 });
 
 ipcRenderer.on(

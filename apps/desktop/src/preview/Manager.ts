@@ -13,6 +13,7 @@ import type {
   DesktopPreviewAnnotationVoiceState,
   DesktopPreviewColorScheme,
   DesktopPreviewDesignComputedStyles,
+  DesktopPreviewDesignDragMode,
   DesktopPreviewDesignElementPayload,
   DesktopPreviewDesignLayerNode,
   DesktopPreviewDesignMutation,
@@ -1220,7 +1221,7 @@ const makeNativeOperations = Effect.fn("PreviewManager.makeOperations")(function
     if (session) yield* session.cancel;
   });
 
-  const designModeTabs = new Set<string>();
+  const designModeTabs = new Map<string, DesktopPreviewDesignDragMode>();
   let designRpcSeq = 0;
 
   const invokeDesignGuestRpc = Effect.fn("PreviewManager.invokeDesignGuestRpc")(function* <T>(
@@ -1276,9 +1277,10 @@ const makeNativeOperations = Effect.fn("PreviewManager.makeOperations")(function
   const designSetMode = Effect.fn("PreviewManager.designSetMode")(function* (
     tabId: string,
     active: boolean,
+    dragMode: DesktopPreviewDesignDragMode = "blocks",
   ) {
     if (active) {
-      designModeTabs.add(tabId);
+      designModeTabs.set(tabId, dragMode);
     } else {
       designModeTabs.delete(tabId);
     }
@@ -1287,7 +1289,7 @@ const makeNativeOperations = Effect.fn("PreviewManager.makeOperations")(function
     const wc = webContents.fromId(tab.webContentsId);
     if (!wc || wc.isDestroyed()) return;
     yield* attempt({ operation: "designSetMode", tabId, webContentsId: wc.id }, () => {
-      wc.send(DESIGN_MODE_CHANNEL, active);
+      wc.send(DESIGN_MODE_CHANNEL, { active, dragMode });
     }).pipe(Effect.ignore);
   });
 
@@ -1428,9 +1430,10 @@ const makeNativeOperations = Effect.fn("PreviewManager.makeOperations")(function
         }),
       );
     const restoreDesignMode = () => {
-      if (!designModeTabs.has(tabId) || wc.isDestroyed()) return;
+      const dragMode = designModeTabs.get(tabId);
+      if (!dragMode || wc.isDestroyed()) return;
       try {
-        wc.send(DESIGN_MODE_CHANNEL, true);
+        wc.send(DESIGN_MODE_CHANNEL, { active: true, dragMode });
       } catch {}
     };
     const designElementSelected = (_event: unknown, payload: unknown): void => {
@@ -4306,7 +4309,11 @@ export class PreviewManager extends Context.Service<
       state: DesktopPreviewAnnotationVoiceState,
     ) => Effect.Effect<void, PreviewManagerError>;
     readonly cancelPickElement: (tabId: string) => Effect.Effect<void, PreviewManagerError>;
-    readonly designSetMode: (tabId: string, active: boolean) => Effect.Effect<void>;
+    readonly designSetMode: (
+      tabId: string,
+      active: boolean,
+      dragMode?: DesktopPreviewDesignDragMode,
+    ) => Effect.Effect<void>;
     readonly designGetLayers: (tabId: string) => Effect.Effect<{
       readonly layers: ReadonlyArray<DesktopPreviewDesignLayerNode>;
       readonly pages: ReadonlyArray<DesktopPreviewDesignPageEntry>;

@@ -722,6 +722,67 @@ const DESIGN_PAGE_HELPERS = `
     const textContent = leafEditable && rawText ? rawText.slice(0, 500) : null;
     const textPreview = elementTextPreview(target, kind, 160) || (rawText ? rawText.slice(0, 120) : null);
 
+    let siblingLayout = null;
+    const parentEl = target.parentElement;
+    if (parentEl && parentEl !== document.documentElement && parentEl !== document.body) {
+      const skip = new Set(["SCRIPT", "STYLE", "LINK", "META", "NOSCRIPT", "TEMPLATE"]);
+      const visualChildren = Array.from(parentEl.children).filter((child) => !skip.has(child.tagName));
+      const fromIndex = visualChildren.indexOf(target);
+      if (fromIndex >= 0) {
+        const pr = parentEl.getBoundingClientRect();
+        const siblings = visualChildren.map((child, index) => {
+          const cr = child.getBoundingClientRect();
+          return {
+            index,
+            rect: {
+              left: cr.left / vw,
+              top: cr.top / vh,
+              width: cr.width / vw,
+              height: cr.height / vh,
+            },
+          };
+        });
+        const pcs = window.getComputedStyle(parentEl);
+        let axis = "y";
+        if (pcs.display.includes("flex")) {
+          axis = pcs.flexDirection.startsWith("row") ? "x" : "y";
+        } else if (siblings.length >= 2) {
+          const a = siblings[0].rect;
+          const b = siblings[1].rect;
+          const dx = Math.abs(b.left + b.width / 2 - (a.left + a.width / 2)) * vw;
+          const dy = Math.abs(b.top + b.height / 2 - (a.top + a.height / 2)) * vh;
+          axis = dx > dy ? "x" : "y";
+        }
+        let isDynamic = false;
+        if (visualChildren.length >= 2) {
+          const seenSrc = new Set();
+          for (const child of visualChildren) {
+            const cInfo = readReactInfo(child);
+            const cSrc = cInfo && cInfo.source ? cInfo.source : null;
+            if (!cSrc) continue;
+            const key = cSrc.file + ":" + cSrc.line + ":" + cSrc.col;
+            if (seenSrc.has(key)) {
+              isDynamic = true;
+              break;
+            }
+            seenSrc.add(key);
+          }
+        }
+        siblingLayout = {
+          parentRect: {
+            left: pr.left / vw,
+            top: pr.top / vh,
+            width: pr.width / vw,
+            height: pr.height / vh,
+          },
+          axis,
+          fromIndex,
+          isDynamic,
+          siblings,
+        };
+      }
+    }
+
     return {
       label,
       displayName,
@@ -736,6 +797,7 @@ const DESIGN_PAGE_HELPERS = `
       textContent,
       computedStyles: readComputedStyles(target),
       rect: normRect,
+      siblingLayout,
       viewportWidth: vw,
       viewportHeight: vh,
     };
@@ -811,6 +873,17 @@ export interface ServerBrowserDesignRect {
   readonly height: number;
 }
 
+export interface ServerBrowserDesignSiblingLayout {
+  readonly parentRect: ServerBrowserDesignRect;
+  readonly axis: "x" | "y";
+  readonly fromIndex: number;
+  readonly isDynamic?: boolean | undefined;
+  readonly siblings: ReadonlyArray<{
+    readonly index: number;
+    readonly rect: ServerBrowserDesignRect;
+  }>;
+}
+
 export interface ServerBrowserDesignPickedElement {
   readonly label: string;
   readonly displayName?: string | null | undefined;
@@ -824,6 +897,7 @@ export interface ServerBrowserDesignPickedElement {
   readonly textContent?: string | null | undefined;
   readonly computedStyles?: ServerBrowserDesignComputedStyles | null | undefined;
   readonly rect?: ServerBrowserDesignRect | null;
+  readonly siblingLayout?: ServerBrowserDesignSiblingLayout | null | undefined;
   readonly viewportWidth?: number | undefined;
   readonly viewportHeight?: number | undefined;
 }
@@ -832,6 +906,7 @@ export interface ServerBrowserDesignMutateResult {
   readonly ok: boolean;
   readonly selector?: string | null | undefined;
   readonly rect?: ServerBrowserDesignRect | null | undefined;
+  readonly siblingLayout?: ServerBrowserDesignSiblingLayout | null | undefined;
   readonly computedStyles?: ServerBrowserDesignComputedStyles | null | undefined;
   readonly textContent?: string | null | undefined;
 }
@@ -901,6 +976,7 @@ export class ServerBrowser extends Context.Service<
       readonly css?: Readonly<Record<string, string>> | undefined;
       readonly text?: string | undefined;
       readonly direction?: "up" | "down" | undefined;
+      readonly toIndex?: number | undefined;
     }) => Effect.Effect<ServerBrowserDesignMutateResult>;
   }
 >()("t3/preview/ServerBrowser") {}
@@ -4718,6 +4794,7 @@ const make = Effect.gen(function* () {
     readonly css?: Readonly<Record<string, string>> | undefined;
     readonly text?: string | undefined;
     readonly direction?: "up" | "down" | undefined;
+    readonly toIndex?: number | undefined;
   }): Effect.Effect<ServerBrowserDesignMutateResult> =>
     Effect.tryPromise({
       try: async () => {
@@ -4726,10 +4803,14 @@ const make = Effect.gen(function* () {
         const cssLiteral = encodeJsStringRecord(input.css);
         const textLiteral = input.text !== undefined ? `"${escapeJsString(input.text)}"` : "null";
         const dirLiteral = input.direction === "up" ? '"up"' : '"down"';
+        const toIndexLiteral =
+          typeof input.toIndex === "number" && Number.isInteger(input.toIndex)
+            ? String(input.toIndex)
+            : "null";
         const kindLiteral =
           input.kind === "css" ? '"css"' : input.kind === "text" ? '"text"' : '"reorder-sibling"';
         return await tab.page.evaluate<ServerBrowserDesignMutateResult>(
-          `((selector, kind, css, text, direction) => {
+          `((selector, kind, css, text, direction, toIndex) => {
             ${DESIGN_PAGE_HELPERS}
             const el = document.querySelector(selector);
             if (!el || !(el instanceof HTMLElement || el instanceof SVGElement)) {
@@ -4765,8 +4846,19 @@ const make = Effect.gen(function* () {
               }
             } else if (kind === "reorder-sibling" && el.parentElement) {
               const parent = el.parentElement;
-              const isVisual = (n) => n && n.tagName !== "SCRIPT" && n.tagName !== "STYLE";
-              if (direction === "up") {
+              const isVisual = (n) => n && n.tagName !== "SCRIPT" && n.tagName !== "STYLE" && n.tagName !== "LINK" && n.tagName !== "META" && n.tagName !== "NOSCRIPT" && n.tagName !== "TEMPLATE";
+              if (typeof toIndex === "number" && Number.isInteger(toIndex)) {
+                const visual = Array.from(parent.children).filter(isVisual);
+                const fromIndex = visual.indexOf(el);
+                if (fromIndex >= 0 && toIndex >= 0 && toIndex < visual.length && fromIndex !== toIndex) {
+                  const target = visual[toIndex];
+                  if (toIndex < fromIndex) {
+                    parent.insertBefore(el, target);
+                  } else {
+                    parent.insertBefore(el, target.nextElementSibling);
+                  }
+                }
+              } else if (direction === "up") {
                 let prev = el.previousElementSibling;
                 while (prev && !isVisual(prev)) prev = prev.previousElementSibling;
                 if (prev) parent.insertBefore(el, prev);
@@ -4781,10 +4873,11 @@ const make = Effect.gen(function* () {
               ok: true,
               selector: picked.selector,
               rect: picked.rect ?? null,
+              siblingLayout: picked.siblingLayout ?? null,
               computedStyles: picked.computedStyles ?? null,
               textContent: picked.textContent ?? null,
             };
-          })("${escapeJsString(input.selector)}", ${kindLiteral}, ${cssLiteral}, ${textLiteral}, ${dirLiteral})`,
+          })("${escapeJsString(input.selector)}", ${kindLiteral}, ${cssLiteral}, ${textLiteral}, ${dirLiteral}, ${toIndexLiteral})`,
         );
       },
       catch: () => ({ ok: false }),

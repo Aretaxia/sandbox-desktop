@@ -1417,10 +1417,17 @@ export const DesktopPreviewDesignElementPayloadSchema = Schema.Struct({
 export type DesktopPreviewDesignElementPayload =
   typeof DesktopPreviewDesignElementPayloadSchema.Type;
 
+export const DesktopPreviewDesignDragModeSchema = Schema.Literals(["blocks", "freeform"]);
+export type DesktopPreviewDesignDragMode = typeof DesktopPreviewDesignDragModeSchema.Type;
+
 export const DesktopPreviewDesignDragCommitEventSchema = Schema.Struct({
+  kind: Schema.optional(Schema.Literals(["translate", "reorder", "reorder-blocked"])),
   selector: Schema.String,
   translateX: Schema.Number,
   translateY: Schema.Number,
+  fromIndex: Schema.optional(Schema.Number),
+  toIndex: Schema.optional(Schema.Number),
+  blockedReason: Schema.optional(Schema.String),
   element: DesktopPreviewDesignElementPayloadSchema,
 });
 export type DesktopPreviewDesignDragCommitEvent =
@@ -1429,6 +1436,7 @@ export type DesktopPreviewDesignDragCommitEvent =
 export const DesktopPreviewDesignSetModeInputSchema = Schema.Struct({
   tabId: DesktopPreviewTabIdSchema,
   active: Schema.Boolean,
+  dragMode: Schema.optional(DesktopPreviewDesignDragModeSchema),
 });
 
 export const DesktopPreviewDesignSelectInputSchema = Schema.Struct({
@@ -1442,6 +1450,8 @@ export const DesktopPreviewDesignMutationSchema = Schema.Struct({
   css: Schema.optional(Schema.Record(Schema.String, Schema.String)),
   text: Schema.optional(Schema.String),
   direction: Schema.optional(Schema.Literals(["up", "down"])),
+  fromIndex: Schema.optional(Schema.Number),
+  toIndex: Schema.optional(Schema.Number),
 });
 export type DesktopPreviewDesignMutation = typeof DesktopPreviewDesignMutationSchema.Type;
 
@@ -1451,7 +1461,11 @@ export const DesktopPreviewDesignMutateInputSchema = Schema.Struct({
 });
 
 export interface DesktopPreviewDesignBridge {
-  setMode: (tabId: string, active: boolean) => Promise<void>;
+  setMode: (
+    tabId: string,
+    active: boolean,
+    dragMode?: DesktopPreviewDesignDragMode,
+  ) => Promise<void>;
   getLayers: (tabId: string) => Promise<{
     readonly layers: ReadonlyArray<DesktopPreviewDesignLayerNode>;
     readonly pages: ReadonlyArray<DesktopPreviewDesignPageEntry>;

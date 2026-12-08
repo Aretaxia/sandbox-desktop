@@ -14,7 +14,12 @@ import {
   type LiveChange,
 } from "@sandbox/design/live-edit/class-patch";
 import { literalText } from "@sandbox/design/live-edit/literal-text";
-import { moveNode, reorderSibling, type Place } from "@sandbox/design/live-edit/move-node";
+import {
+  moveNode,
+  reorderSibling,
+  reorderSiblingToIndex,
+  type Place,
+} from "@sandbox/design/live-edit/move-node";
 import { styleAttr } from "@sandbox/design/live-edit/style-attr";
 import type { FileChange, ReadFile } from "@sandbox/design/live-edit/files";
 import { resolveViaDevServerSourceMap } from "./sandboxDesignSourceMap.ts";
@@ -104,7 +109,9 @@ export const SandboxDesignApplyRequestSchema = Schema.Union([
     previewUrl: Schema.optional(Schema.String),
     at: Schema.optional(LiveAtSchema),
     target: Schema.optional(LiveTargetSchema),
-    direction: Schema.Literals(["up", "down"]),
+    direction: Schema.optional(Schema.Literals(["up", "down"])),
+    fromIndex: Schema.optional(Schema.Number),
+    toIndex: Schema.optional(Schema.Number),
   }),
   Schema.Struct({
     kind: Schema.Literal("restore"),
@@ -1753,16 +1760,25 @@ export const applySandboxDesignEdit = Effect.fnUntraced(function* (
     if (!resolved) {
       return { ok: false as const, status: "unmatched" as const, reason: UNRESOLVED_SOURCE_REASON };
     }
+    const DYNAMIC_LIST_REASON =
+      "Dynamic list item: style freely here, or ask AI to change structure";
     if (resolved.fileSource && isInsideMapCallback(resolved.fileSource, resolved.offset)) {
       return {
         ok: false as const,
         status: "skipped" as const,
-        reason:
-          "Applied live in preview. Reordering items inside a .map() loop is not supported directly in JSX.",
+        reason: DYNAMIC_LIST_REASON,
       };
     }
     const result = yield* Effect.tryPromise({
-      try: () => reorderSibling(read, resolved.at, payload.direction),
+      try: () => {
+        if (typeof payload.toIndex === "number" && Number.isInteger(payload.toIndex)) {
+          return reorderSiblingToIndex(read, resolved.at, payload.toIndex, payload.fromIndex);
+        }
+        if (payload.direction) {
+          return reorderSibling(read, resolved.at, payload.direction);
+        }
+        return Promise.resolve({ ok: false as const, reason: "Missing reorder target." });
+      },
       catch: (cause) =>
         new SandboxDesignApplyError({
           message: cause instanceof Error ? cause.message : String(cause),
@@ -1770,7 +1786,12 @@ export const applySandboxDesignEdit = Effect.fnUntraced(function* (
         }),
     });
     if (!result.ok) {
-      return { ok: false as const, status: "skipped" as const, reason: result.reason };
+      const isDynamic = result.reason.includes(".map()") || result.reason.includes("{#each}");
+      return {
+        ok: false as const,
+        status: "skipped" as const,
+        reason: isDynamic ? DYNAMIC_LIST_REASON : result.reason,
+      };
     }
     const { written, snapshots } = yield* writeChanges(realRoot, [result.change]);
     return {

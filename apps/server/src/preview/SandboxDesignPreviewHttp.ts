@@ -47,6 +47,7 @@ const decodeSandboxDesignMutateRequest = Schema.decodeUnknownEffect(
     css: Schema.optional(Schema.Record(Schema.String, Schema.String)),
     text: Schema.optional(Schema.String),
     direction: Schema.optional(Schema.Literals(["up", "down"])),
+    toIndex: Schema.optional(Schema.Number),
   }),
 );
 

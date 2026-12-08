@@ -89,6 +89,73 @@ it.effect("reorders JSX siblings up and down and returns snapshots", () =>
   }).pipe(Effect.provide(NodeServices.layer)),
 );
 
+it.effect("reorders JSX siblings by index (fromIndex -> toIndex) and guards .map() items", () =>
+  Effect.gen(function* () {
+    const fs = yield* FileSystem.FileSystem;
+    const path = yield* Path.Path;
+    const root = yield* fs.makeTempDirectoryScoped({ prefix: "t3-design-blocks-reorder-" });
+    const cardFile = path.join(root, "Card.tsx");
+    yield* fs.writeFileString(
+      cardFile,
+      `export function Card() {
+  return (
+    <section className="stack">
+      <h1>Title</h1>
+      <p>Body</p>
+      <button>Action</button>
+    </section>
+  );
+}
+`,
+    );
+
+    const moved = yield* applySandboxDesignEdit({
+      kind: "reorder-sibling",
+      workspaceRoot: root,
+      at: { file: "Card.tsx", line: 4, col: 7 },
+      fromIndex: 0,
+      toIndex: 2,
+    });
+    expect(moved.ok).toBe(true);
+    if (!moved.ok) return;
+    const after = yield* fs.readFileString(cardFile);
+    expect(after).toContain(
+      `      <p>Body</p>\n      <button>Action</button>\n      <h1>Title</h1>`,
+    );
+    expect(after).not.toContain("translate(");
+
+    const listFile = path.join(root, "List.tsx");
+    yield* fs.writeFileString(
+      listFile,
+      `export function List({ items }: { items: string[] }) {
+  return (
+    <ul>
+      {items.map((item) => (
+        <li key={item}>{item}</li>
+      ))}
+    </ul>
+  );
+}
+`,
+    );
+
+    const blocked = yield* applySandboxDesignEdit({
+      kind: "reorder-sibling",
+      workspaceRoot: root,
+      at: { file: "List.tsx", line: 5, col: 9 },
+      fromIndex: 0,
+      toIndex: 1,
+    });
+    expect(blocked.ok).toBe(false);
+    if (!blocked.ok) {
+      expect(blocked.status).toBe("skipped");
+      expect(blocked.reason).toBe(
+        "Dynamic list item: style freely here, or ask AI to change structure",
+      );
+    }
+  }).pipe(Effect.provide(NodeServices.layer)),
+);
+
 it.effect("rejects path traversal outside workspaceRoot on style and restore", () =>
   Effect.gen(function* () {
     const fs = yield* FileSystem.FileSystem;

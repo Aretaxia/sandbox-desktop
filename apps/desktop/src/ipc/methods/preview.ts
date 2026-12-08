@@ -566,9 +566,9 @@ const designSetMode = DesktopIpc.makeIpcMethod({
   channel: IpcChannels.PREVIEW_DESIGN_SET_MODE_CHANNEL,
   payload: DesktopPreviewDesignSetModeInputSchema,
   result: Schema.Void,
-  handler: Effect.fn("desktop.ipc.preview.designSetMode")(function* ({ tabId, active }) {
+  handler: Effect.fn("desktop.ipc.preview.designSetMode")(function* ({ tabId, active, dragMode }) {
     const manager = yield* PreviewManager.PreviewManager;
-    yield* manager.designSetMode(tabId, active);
+    yield* manager.designSetMode(tabId, active, dragMode);
   }),
 });
 

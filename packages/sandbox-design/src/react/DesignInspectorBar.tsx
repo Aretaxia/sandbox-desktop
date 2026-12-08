@@ -1,7 +1,7 @@
 import { useState } from "react";
 import { LiveProp } from "../live-edit/live-fields";
 import type { SourceLocation } from "../source-map/readSourceAttr";
-import type { DesignElementComputedStyles } from "./designWorkspaceStore";
+import { useDesignDragMode, type DesignElementComputedStyles } from "./designWorkspaceStore";
 import {
   clearRecentVisualEdits,
   useRecentVisualEdits,
@@ -145,6 +145,7 @@ export function DesignInspectorBar({
   onApplyText,
   onReorderSibling,
 }: DesignInspectorBarProps) {
+  const dragMode = useDesignDragMode();
   const [activeTab, setActiveTab] = useState<InspectorTab>("properties");
   const [textDraft, setTextDraft] = useState(selectedText ?? "");
   const [widthVal, setWidthVal] = useState(selectedStyles?.width ?? "auto");
@@ -433,13 +434,14 @@ export function DesignInspectorBar({
                 <span className="text-[10px] font-semibold uppercase tracking-wider text-muted-foreground">
                   Position &amp; Order
                 </span>
-                {offsetX !== "0" || offsetY !== "0" ? (
+                {Number(offsetX) !== 0 || Number(offsetY) !== 0 ? (
                   <button
                     type="button"
+                    data-sandbox-reset-xy
                     onClick={() => commitOffset("0", "0")}
-                    className="text-[10px] text-primary hover:underline"
+                    className="rounded px-1.5 py-0.5 text-[10px] font-medium text-primary hover:bg-primary/10 hover:underline"
                   >
-                    Reset
+                    Reset X/Y
                   </button>
                 ) : null}
               </div>
@@ -475,7 +477,9 @@ export function DesignInspectorBar({
               </div>
               <div className="flex items-center justify-between gap-2">
                 <span className="text-[10px] text-muted-foreground">
-                  Drag selected box on canvas or reorder
+                  {dragMode === "blocks"
+                    ? "Drag inside container to reorder, or use ↑ ↓"
+                    : "Drag selected box freely (X/Y), or reorder"}
                 </span>
                 <div className="inline-flex shrink-0 items-center gap-1">
                   <button

@@ -148,6 +148,40 @@ function offerDownload(download: PreviewStreamDownload) {
   });
 }
 
+export interface DesignNormalizedRect {
+  readonly left: number;
+  readonly top: number;
+  readonly width: number;
+  readonly height: number;
+}
+
+export interface DesignSiblingLayout {
+  readonly parentRect: DesignNormalizedRect;
+  readonly axis: "x" | "y";
+  readonly fromIndex: number;
+  readonly isDynamic?: boolean | undefined;
+  readonly siblings: ReadonlyArray<{
+    readonly index: number;
+    readonly rect: DesignNormalizedRect;
+  }>;
+}
+
+const DYNAMIC_LIST_BLOCKED_REASON =
+  "Dynamic list item: style freely here, or ask AI to change structure";
+
+function computeNormalizedDropSlot(
+  layout: DesignSiblingLayout,
+  point: { readonly x: number; readonly y: number },
+): number {
+  for (let i = 0; i < layout.siblings.length; i += 1) {
+    const r = layout.siblings[i]!.rect;
+    const mid = layout.axis === "x" ? r.left + r.width / 2 : r.top + r.height / 2;
+    const pos = layout.axis === "x" ? point.x : point.y;
+    if (pos < mid) return i;
+  }
+  return layout.siblings.length;
+}
+
 export function ServerBrowserSurface(props: {
   readonly environmentId: EnvironmentId;
   readonly threadId: string;
@@ -167,7 +201,14 @@ export function ServerBrowserSurface(props: {
   }) => void;
   readonly onDesignHover?: (point: { readonly x: number; readonly y: number } | null) => void;
   readonly onDesignDragEnd?: (delta: { readonly dx: number; readonly dy: number }) => void;
+  readonly onDesignBlockReorder?: (move: {
+    readonly fromIndex: number;
+    readonly toIndex: number;
+  }) => void;
+  readonly onDesignReorderBlocked?: (reason: string) => void;
   readonly onDesignViewportChange?: () => void;
+  readonly designDragMode?: "blocks" | "freeform";
+  readonly designSiblingLayout?: DesignSiblingLayout | null;
   readonly designHoverBox?: {
     readonly left: number;
     readonly top: number;
@@ -201,7 +242,11 @@ export function ServerBrowserSurface(props: {
     onDesignClick,
     onDesignHover,
     onDesignDragEnd,
+    onDesignBlockReorder,
+    onDesignReorderBlocked,
     onDesignViewportChange,
+    designDragMode = "blocks",
+    designSiblingLayout = null,
     designHoverBox,
     designSelectedBox,
     className,
@@ -257,15 +302,22 @@ export function ServerBrowserSurface(props: {
   const probeRef = useRef<TouchProbe | null>(null);
   const lastProbeRef = useRef<{ x: number; y: number; editable: boolean; at: number } | null>(null);
   const designDragRef = useRef<{
+    kind: "blocks" | "freeform";
     startClientX: number;
     startClientY: number;
     startPoint: { readonly x: number; readonly y: number } | null;
     canDrag: boolean;
     dragging: boolean;
+    siblingLayout: DesignSiblingLayout | null;
+    toIndex: number;
   } | null>(null);
   const [designDragOffset, setDesignDragOffset] = useState<{
     readonly x: number;
     readonly y: number;
+  } | null>(null);
+  const [designBlockDrop, setDesignBlockDrop] = useState<{
+    readonly layout: DesignSiblingLayout;
+    readonly slot: number;
   } | null>(null);
   const [designPendingDrop, setDesignPendingDrop] = useState<{
     readonly anchorBox: typeof designSelectedBox;
@@ -699,19 +751,31 @@ export function ServerBrowserSurface(props: {
         );
         const clickCount = countClick("left", event.clientX, event.clientY, event.timeStamp);
         const drillDown = clickCount >= 2;
+        const isBlocksDrag =
+          designDragMode === "blocks" &&
+          Boolean(onDesignBlockReorder) &&
+          Boolean(designSiblingLayout);
+        const canDrag =
+          !drillDown &&
+          inSelected &&
+          (isBlocksDrag || (designDragMode === "freeform" && Boolean(onDesignDragEnd)));
         designDragRef.current = {
+          kind: isBlocksDrag ? "blocks" : "freeform",
           startClientX: event.clientX,
           startClientY: event.clientY,
           startPoint: point,
-          canDrag: !drillDown && inSelected && Boolean(onDesignDragEnd),
+          canDrag,
           dragging: false,
+          siblingLayout: isBlocksDrag ? designSiblingLayout : null,
+          toIndex: isBlocksDrag && designSiblingLayout ? designSiblingLayout.fromIndex : 0,
         };
-        if (!drillDown && inSelected && onDesignDragEnd) {
+        if (canDrag) {
           event.currentTarget.setPointerCapture(event.pointerId);
         }
         if (drillDown && point) {
           designDragRef.current = null;
           setDesignPendingDrop(null);
+          setDesignBlockDrop(null);
           onDesignClick({ ...point, drillDown: true });
         }
         return;
@@ -723,6 +787,20 @@ export function ServerBrowserSurface(props: {
           const dy = event.clientY - drag.startClientY;
           if (drag.dragging || Math.hypot(dx, dy) > 5) {
             drag.dragging = true;
+            if (drag.kind === "blocks") {
+              const layout = drag.siblingLayout;
+              if (layout && !layout.isDynamic && layout.siblings.length > 1) {
+                const pt = normalizedPagePoint(event.clientX, event.clientY);
+                if (pt) {
+                  const slot = computeNormalizedDropSlot(layout, pt);
+                  drag.toIndex = slot > layout.fromIndex ? slot - 1 : slot;
+                  setDesignBlockDrop((prev) =>
+                    prev && prev.layout === layout && prev.slot === slot ? prev : { layout, slot },
+                  );
+                }
+              }
+              return;
+            }
             setDesignDragOffset({ x: dx, y: dy });
             return;
           }
@@ -734,26 +812,38 @@ export function ServerBrowserSurface(props: {
         const drag = designDragRef.current;
         designDragRef.current = null;
         setDesignDragOffset(null);
+        setDesignBlockDrop(null);
         if (event.currentTarget.hasPointerCapture?.(event.pointerId)) {
           event.currentTarget.releasePointerCapture(event.pointerId);
         }
         if (drag) {
-          if (drag.dragging && event.type === "pointerup" && onDesignDragEnd) {
-            const bounds = designCanvasBounds ?? canvasImageBounds();
-            if (bounds) {
-              const clientDx = event.clientX - drag.startClientX;
-              const clientDy = event.clientY - drag.startClientY;
-              const pageW = viewportRef.current?.width ?? canvasRef.current?.width ?? 1280;
-              const pageH = viewportRef.current?.height ?? canvasRef.current?.height ?? 800;
-              const dxPx = Math.round((clientDx / bounds.width) * pageW);
-              const dyPx = Math.round((clientDy / bounds.height) * pageH);
-              if (dxPx !== 0 || dyPx !== 0) {
-                setDesignPendingDrop({
-                  anchorBox: designSelectedBox,
-                  x: clientDx,
-                  y: clientDy,
+          if (drag.dragging && event.type === "pointerup") {
+            if (drag.kind === "blocks" && drag.siblingLayout) {
+              if (drag.siblingLayout.isDynamic) {
+                onDesignReorderBlocked?.(DYNAMIC_LIST_BLOCKED_REASON);
+              } else if (drag.toIndex !== drag.siblingLayout.fromIndex) {
+                onDesignBlockReorder?.({
+                  fromIndex: drag.siblingLayout.fromIndex,
+                  toIndex: drag.toIndex,
                 });
-                onDesignDragEnd({ dx: dxPx, dy: dyPx });
+              }
+            } else if (drag.kind === "freeform" && onDesignDragEnd) {
+              const bounds = designCanvasBounds ?? canvasImageBounds();
+              if (bounds) {
+                const clientDx = event.clientX - drag.startClientX;
+                const clientDy = event.clientY - drag.startClientY;
+                const pageW = viewportRef.current?.width ?? canvasRef.current?.width ?? 1280;
+                const pageH = viewportRef.current?.height ?? canvasRef.current?.height ?? 800;
+                const dxPx = Math.round((clientDx / bounds.width) * pageW);
+                const dyPx = Math.round((clientDy / bounds.height) * pageH);
+                if (dxPx !== 0 || dyPx !== 0) {
+                  setDesignPendingDrop({
+                    anchorBox: designSelectedBox,
+                    x: clientDx,
+                    y: clientDy,
+                  });
+                  onDesignDragEnd({ dx: dxPx, dy: dyPx });
+                }
               }
             }
           } else if (!drag.dragging && event.type === "pointerup" && drag.startPoint) {
@@ -1121,8 +1211,70 @@ export function ServerBrowserSurface(props: {
                 </div>
               );
             };
+            const renderBlockDropOverlay = () => {
+              if (!designBlockDrop) return null;
+              const { layout, slot } = designBlockDrop;
+              const pr = layout.parentRect;
+              const prev = slot > 0 ? layout.siblings[slot - 1]!.rect : null;
+              const next = slot < layout.siblings.length ? layout.siblings[slot]!.rect : null;
+              const refRect = next ?? prev ?? pr;
+
+              let lineStyle: { left: number; top: number; width: number; height: number };
+              if (layout.axis === "x") {
+                const xNorm =
+                  prev && next
+                    ? (prev.left + prev.width + next.left) / 2
+                    : next
+                      ? next.left
+                      : prev
+                        ? prev.left + prev.width
+                        : pr.left;
+                lineStyle = {
+                  left: bounds.offsetX + xNorm * bounds.width - 1,
+                  top: bounds.offsetY + refRect.top * bounds.height,
+                  width: 2,
+                  height: Math.max(12, refRect.height * bounds.height),
+                };
+              } else {
+                const yNorm =
+                  prev && next
+                    ? (prev.top + prev.height + next.top) / 2
+                    : next
+                      ? next.top
+                      : prev
+                        ? prev.top + prev.height
+                        : pr.top;
+                lineStyle = {
+                  left: bounds.offsetX + refRect.left * bounds.width,
+                  top: bounds.offsetY + yNorm * bounds.height - 1,
+                  width: Math.max(12, refRect.width * bounds.width),
+                  height: 2,
+                };
+              }
+
+              return (
+                <>
+                  <div
+                    data-design-parent-bounds
+                    className="pointer-events-none absolute z-15 rounded border border-dashed border-primary/55 bg-primary/[0.04]"
+                    style={{
+                      left: bounds.offsetX + pr.left * bounds.width,
+                      top: bounds.offsetY + pr.top * bounds.height,
+                      width: Math.max(2, pr.width * bounds.width),
+                      height: Math.max(2, pr.height * bounds.height),
+                    }}
+                  />
+                  <div
+                    data-design-drop-line
+                    className="pointer-events-none absolute z-30 rounded-full bg-primary shadow-xs"
+                    style={lineStyle}
+                  />
+                </>
+              );
+            };
             return (
               <>
+                {renderBlockDropOverlay()}
                 {designHoverBox ? renderBox(designHoverBox, "hover") : null}
                 {designSelectedBox ? renderBox(designSelectedBox, "selected") : null}
               </>

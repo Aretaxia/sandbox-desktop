@@ -2,10 +2,13 @@ import {
   EyeIcon,
   EyeOffIcon,
   LaptopIcon,
+  Maximize2Icon,
   MousePointer2Icon,
+  MoveIcon,
   NavigationIcon,
   Redo2Icon,
   RefreshCwIcon,
+  Rows3Icon,
   SmartphoneIcon,
   TabletIcon,
   Undo2Icon,
@@ -13,18 +16,22 @@ import {
 import { T, useGT } from "gt-react";
 import { useState } from "react";
 import {
+  setDesignDragMode,
   setDesignInteractionMode,
   toggleDesignFullPreview,
+  useDesignDragMode,
   useDesignFullPreview,
   useDesignInteractionMode,
 } from "@sandbox/design/react/designWorkspaceStore";
+import { SharedTooltipTrigger } from "~/components/ui/shared-tooltip";
 import { cn } from "~/lib/utils";
 
-export type DesignViewportPreset = "desktop" | "tablet" | "mobile";
+export type DesignViewportPreset = "fill" | "desktop" | "tablet" | "mobile";
 
 export interface DesignCanvasToolbarProps {
   readonly url: string;
   readonly activeViewport: DesignViewportPreset;
+  readonly activeViewportWidth?: number | null;
   readonly canUndo?: boolean;
   readonly canRedo?: boolean;
   readonly onNavigate: (url: string) => void;
@@ -37,6 +44,7 @@ export interface DesignCanvasToolbarProps {
 export function DesignCanvasToolbar({
   url,
   activeViewport,
+  activeViewportWidth = null,
   canUndo = false,
   canRedo = false,
   onNavigate,
@@ -47,9 +55,21 @@ export function DesignCanvasToolbar({
 }: DesignCanvasToolbarProps) {
   const gt = useGT();
   const interactionMode = useDesignInteractionMode();
+  const dragMode = useDesignDragMode();
   const fullPreview = useDesignFullPreview();
   const [urlDraft, setUrlDraft] = useState<string | null>(null);
   const displayUrl = urlDraft ?? url;
+
+  const viewportWidthLabel =
+    activeViewport === "fill"
+      ? gt`Fill`
+      : activeViewportWidth && activeViewportWidth > 0
+        ? `${activeViewportWidth}px`
+        : activeViewport === "desktop"
+          ? "1280px"
+          : activeViewport === "tablet"
+            ? "768px"
+            : "390px";
 
   return (
     <div
@@ -110,6 +130,58 @@ export function DesignCanvasToolbar({
               </button>
             </div>
 
+            {interactionMode === "design" ? (
+              <div
+                role="group"
+                aria-label={gt`Drag layout mode`}
+                data-sandbox-design-drag-mode
+                className="ml-1 inline-flex h-7 items-center rounded-lg border border-border/70 bg-muted/50 p-0.5 text-2xs font-medium"
+              >
+                <SharedTooltipTrigger
+                  label={gt`Blocks: reorder & style cleanly inside containers`}
+                  render={
+                    <button
+                      type="button"
+                      aria-pressed={dragMode === "blocks"}
+                      onClick={() => setDesignDragMode("blocks")}
+                      className={cn(
+                        "inline-flex h-6 items-center gap-1 rounded-md px-2 transition-colors",
+                        dragMode === "blocks"
+                          ? "bg-card text-foreground shadow-xs"
+                          : "text-muted-foreground hover:text-foreground",
+                      )}
+                    />
+                  }
+                >
+                  <Rows3Icon className="size-3" />
+                  <span>
+                    <T>Blocks</T>
+                  </span>
+                </SharedTooltipTrigger>
+                <SharedTooltipTrigger
+                  label={gt`Freeform: nudge freely with X/Y offsets`}
+                  render={
+                    <button
+                      type="button"
+                      aria-pressed={dragMode === "freeform"}
+                      onClick={() => setDesignDragMode("freeform")}
+                      className={cn(
+                        "inline-flex h-6 items-center gap-1 rounded-md px-2 transition-colors",
+                        dragMode === "freeform"
+                          ? "bg-card text-foreground shadow-xs"
+                          : "text-muted-foreground hover:text-foreground",
+                      )}
+                    />
+                  }
+                >
+                  <MoveIcon className="size-3" />
+                  <span>
+                    <T>Freeform</T>
+                  </span>
+                </SharedTooltipTrigger>
+              </div>
+            ) : null}
+
             <div className="ml-1 inline-flex items-center gap-0.5">
               <button
                 type="button"
@@ -166,35 +238,48 @@ export function DesignCanvasToolbar({
         <div
           role="group"
           aria-label={gt`Viewport presets`}
+          data-sandbox-viewport-presets
           className="inline-flex h-7 items-center rounded-lg border border-border/70 bg-muted/50 p-0.5"
         >
           {(
             [
-              { id: "desktop", label: gt`Desktop`, icon: LaptopIcon },
-              { id: "tablet", label: gt`Tablet`, icon: TabletIcon },
-              { id: "mobile", label: gt`Mobile`, icon: SmartphoneIcon },
+              { id: "fill", label: gt`Fill`, icon: Maximize2Icon },
+              { id: "desktop", label: gt`Desktop (1280px)`, icon: LaptopIcon },
+              { id: "tablet", label: gt`Tablet (768px)`, icon: TabletIcon },
+              { id: "mobile", label: gt`Mobile (390px)`, icon: SmartphoneIcon },
             ] as const
           ).map((item) => {
             const Icon = item.icon;
             const active = activeViewport === item.id;
             return (
-              <button
+              <SharedTooltipTrigger
                 key={item.id}
-                type="button"
-                aria-label={item.label}
-                aria-pressed={active}
-                onClick={() => onSelectViewport(item.id)}
-                className={cn(
-                  "flex size-6 items-center justify-center rounded-md transition-colors",
-                  active
-                    ? "bg-card text-foreground shadow-xs"
-                    : "text-muted-foreground hover:text-foreground",
-                )}
+                label={item.label}
+                render={
+                  <button
+                    type="button"
+                    aria-label={item.label}
+                    aria-pressed={active}
+                    onClick={() => onSelectViewport(item.id)}
+                    className={cn(
+                      "flex size-6 items-center justify-center rounded-md transition-colors",
+                      active
+                        ? "bg-card text-foreground shadow-xs"
+                        : "text-muted-foreground hover:text-foreground",
+                    )}
+                  />
+                }
               >
                 <Icon className="size-3.5" />
-              </button>
+              </SharedTooltipTrigger>
             );
           })}
+          <span
+            data-sandbox-viewport-width
+            className="px-1.5 font-mono text-3xs text-muted-foreground"
+          >
+            {viewportWidthLabel}
+          </span>
         </div>
 
         {!fullPreview ? (

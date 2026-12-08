@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vite-plus/test";
-import { reorderSibling } from "./move-node";
+import { reorderSibling, reorderSiblingToIndex } from "./move-node";
 
 const JSX = `export function Card() {
   return (
@@ -91,6 +91,73 @@ describe("reorderSibling", () => {
       async () => MAPPED,
       { file: "src/List.tsx", line: 5, col: 9 },
       "up",
+    );
+    expect(result.ok).toBe(false);
+    if (!result.ok) {
+      expect(result.reason).toContain(".map()");
+    }
+  });
+});
+
+describe("reorderSiblingToIndex", () => {
+  it("moves the first sibling to the last position (0 -> 2)", async () => {
+    const result = await reorderSiblingToIndex(
+      async () => JSX,
+      { file: "src/Card.tsx", line: 4, col: 7 },
+      2,
+      0,
+    );
+    expect(result.ok).toBe(true);
+    if (!result.ok) return;
+    expect(result.change.after).toBe(`export function Card() {
+  return (
+    <section>
+      <p>Body</p>
+      <button>Action</button>
+      <h1>Title</h1>
+    </section>
+  );
+}
+`);
+  });
+
+  it("moves the last sibling to the first position (2 -> 0)", async () => {
+    const result = await reorderSiblingToIndex(
+      async () => JSX,
+      { file: "src/Card.tsx", line: 6, col: 7 },
+      0,
+      2,
+    );
+    expect(result.ok).toBe(true);
+    if (!result.ok) return;
+    expect(result.change.after).toBe(`export function Card() {
+  return (
+    <section>
+      <button>Action</button>
+      <h1>Title</h1>
+      <p>Body</p>
+    </section>
+  );
+}
+`);
+  });
+
+  it("refuses no-op reorder to the same index", async () => {
+    const result = await reorderSiblingToIndex(
+      async () => JSX,
+      { file: "src/Card.tsx", line: 5, col: 7 },
+      1,
+      1,
+    );
+    expect(result.ok).toBe(false);
+  });
+
+  it("refuses reordering elements inside .map()", async () => {
+    const result = await reorderSiblingToIndex(
+      async () => MAPPED,
+      { file: "src/List.tsx", line: 5, col: 9 },
+      0,
+      1,
     );
     expect(result.ok).toBe(false);
     if (!result.ok) {
