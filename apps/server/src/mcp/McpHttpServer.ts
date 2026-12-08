@@ -75,6 +75,8 @@ import {
 import * as OrchestratorMcpService from "./OrchestratorMcpService.ts";
 import { PreviewControlsToolkit } from "./toolkits/previewControls/tools.ts";
 import * as PreviewControlsHandlers from "./toolkits/previewControls/handlers.ts";
+import { SandboxDesignToolkit } from "./toolkits/sandboxDesign/tools.ts";
+import * as SandboxDesignHandlers from "./toolkits/sandboxDesign/handlers.ts";
 import * as FeedbackHandlers from "./toolkits/feedback/handlers.ts";
 import { FeedbackToolkit } from "./toolkits/feedback/tools.ts";
 import * as Feedback from "../feedback/FeedbackService.ts";
@@ -1559,6 +1561,11 @@ const layerPreviewControlsRegistration = toolkitRegistration(
   PreviewControlsHandlers.layer,
 );
 
+const layerSandboxDesignRegistration = toolkitRegistration(
+  SandboxDesignToolkit,
+  SandboxDesignHandlers.layer,
+);
+
 const layerEnvironmentToolkit = toolkitRegistration(
   EnvironmentToolkit,
   EnvironmentHandlers.layer,
@@ -1649,6 +1656,7 @@ export const layerTools = Layer.mergeAll(
   layerEnvironmentToolkit,
   layerThemeToolkit,
   layerPreviewControlsRegistration,
+  layerSandboxDesignRegistration,
   layerWorktreeToolkitRegistration,
   layerPullRequestsToolkit,
   layerIssuesToolkit,

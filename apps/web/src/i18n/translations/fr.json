@@ -28861,6 +28861,8 @@
   "a9a30551ce8c448f": "Hôtes d’appareils Simlock",
   "852caba091be79ab": "Sur Mac, clone les nouveaux worktrees depuis une copie en cache dans le dossier T3 home au lieu d’écrire chaque fichier. Utilise le checkout Git normal quand ce n’est pas possible. La désactivation supprime le cache.",
   "eaa192350a5a77de": "Checkout rapide des worktrees",
+  "404793f44e4af007": "When a Sandbox Design Mode tool fails or returns an unexpected result, give agents a hint to report and hand off the bug to your Sandbox Desktop project thread. Off by default.",
+  "359f05366efef86e": "Self-Test & Auto-Fix Sandbox",
   "c883c4e2a030429c": "Les machines sélectionnées utilisent des modes de retour des agents différents.",
   "81db114dcfa23e26": "Retours des agents",
   "ec7623deed751c05": [
@@ -31924,6 +31926,7 @@
   "6a6e92b79568d715": "accessibilité a11y lecteur d’écran nvda jaws voiceover orca narrateur titre de fenêtre titre d’onglet alt tab barre des tâches statut du fil ordre en cours approbation",
   "88a0f175a2ee5030": "bêta partager invité invitation lien coéquipier regarder t3 connect tunnel",
   "5100b41c18d510a4": "bêta associer une autre machine vps pair agents y travaillent déléguer",
+  "651ef8b390dd0a59": "beta developer self test auto fix sandbox design mode mcp",
   "250a9fc4b7e8bbda": "bêta workflow exécutions durables automatisation étapes planification webhook dossier",
   "ad9c3407cab83d7a": "workflow historique rétention supprimer anciennes exécutions ignorées webhook history retention skipped runs",
   "7e4e0b984dd8e00d": "bêta tab autocomplétion prédire prochain message claude codex texte fantôme",

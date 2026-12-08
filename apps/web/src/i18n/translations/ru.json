@@ -35308,6 +35308,8 @@
   "a9a30551ce8c448f": "Хосты устройств Simlock",
   "852caba091be79ab": "На Mac клонировать новые рабочие деревья из копии, закешированной в домашней папке T3, вместо записи каждого файла. Если это невозможно, используется обычный checkout Git. При выключении кеш удаляется.",
   "eaa192350a5a77de": "Быстрый checkout рабочих деревьев",
+  "404793f44e4af007": "When a Sandbox Design Mode tool fails or returns an unexpected result, give agents a hint to report and hand off the bug to your Sandbox Desktop project thread. Off by default.",
+  "359f05366efef86e": "Self-Test & Auto-Fix Sandbox",
   "c883c4e2a030429c": "На выбранных компьютерах используются разные режимы обратной связи от агентов.",
   "81db114dcfa23e26": "Обратная связь от агентов",
   "ec7623deed751c05": [
@@ -38615,6 +38617,7 @@
   "6a6e92b79568d715": "доступность a11y экранный диктор nvda jaws voiceover orca экранный диктор заголовок окна заголовок вкладки alt tab панель задач статус треда порядок в работе подтверждение",
   "88a0f175a2ee5030": "бета поделиться гость приглашение ссылка коллега наблюдать t3 connect туннель",
   "5100b41c18d510a4": "бета привязать другой компьютер vps агенты работают там делегировать",
+  "651ef8b390dd0a59": "beta developer self test auto fix sandbox design mode mcp",
   "250a9fc4b7e8bbda": "бета воркфлоу workflow надёжные запуски автоматизация шаги расписание webhook папка",
   "ad9c3407cab83d7a": "воркфлоу история хранение удалить старые пропущенные запуски webhook workflow history retention skipped runs",
   "7e4e0b984dd8e00d": "бета tab автодополнение предсказать следующее сообщение claude codex подсказка",

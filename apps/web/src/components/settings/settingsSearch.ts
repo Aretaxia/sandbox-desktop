@@ -585,6 +585,13 @@ export const SETTINGS_SEARCH_ITEMS = [
     searchTerms: [msg("beta link another machine vps peer agents work there delegate")],
   },
   {
+    id: "sandbox-self-test",
+    title: msg("Self-Test & Auto-Fix Sandbox"),
+    to: "/settings/labs",
+    scope: "environment",
+    searchTerms: [msg("beta developer self test auto fix sandbox design mode mcp")],
+  },
+  {
     id: "workflows-beta",
     title: msg("Workflows"),
     to: "/settings/labs",

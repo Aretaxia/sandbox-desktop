@@ -1,6 +1,11 @@
-import { AuthOrchestrationReadScope } from "@t3tools/contracts";
+import {
+  AuthOrchestrationOperateScope,
+  AuthOrchestrationReadScope,
+  SandboxDesignStatePatch,
+} from "@t3tools/contracts";
 import * as Effect from "effect/Effect";
 import * as Schema from "effect/Schema";
+import * as Stream from "effect/Stream";
 import {
   HttpRouter,
   HttpServerRequest,
@@ -9,6 +14,7 @@ import {
 } from "effect/http";
 
 import { authenticateRawRouteWithScope } from "../http.ts";
+import * as SandboxDesignService from "./SandboxDesignService.ts";
 import * as ServerBrowser from "./ServerBrowser.ts";
 
 const decodeSandboxDesignLayersRequest = Schema.decodeUnknownEffect(
@@ -51,6 +57,13 @@ const decodeSandboxDesignMutateRequest = Schema.decodeUnknownEffect(
   }),
 );
 
+const decodeSandboxDesignStatePostRequest = Schema.decodeUnknownEffect(
+  Schema.Struct({
+    threadId: Schema.String,
+    patch: SandboxDesignStatePatch,
+  }),
+);
+
 const readDesignRouteJson = Effect.fn("SandboxDesignPreviewHttp.readJson")(function* () {
   yield* authenticateRawRouteWithScope(AuthOrchestrationReadScope);
   const request = yield* HttpServerRequest.HttpServerRequest;
@@ -79,6 +92,7 @@ function withDesignRoute<R>(
 export const routeLayer = HttpRouter.use((router) =>
   Effect.gen(function* () {
     const browser = yield* ServerBrowser.ServerBrowser;
+    const designService = yield* SandboxDesignService.SandboxDesignService;
 
     const layersHandler = withDesignRoute(
       (json, svc) =>
@@ -135,9 +149,84 @@ export const routeLayer = HttpRouter.use((router) =>
       { ok: false },
     );
 
+    const getStateHandler = Effect.gen(function* () {
+      yield* authenticateRawRouteWithScope(AuthOrchestrationReadScope);
+      const request = yield* HttpServerRequest.HttpServerRequest;
+      const url = new URL(request.url, "http://localhost");
+      const threadId = url.searchParams.get("threadId")?.trim();
+      if (!threadId) {
+        return HttpServerResponse.jsonUnsafe(
+          { ok: false, error: "threadId is required" },
+          { status: 400 },
+        );
+      }
+      const state = yield* designService.getState(threadId);
+      return HttpServerResponse.jsonUnsafe({ ok: true, state }, { status: 200 });
+    }).pipe(
+      Effect.catchTags({
+        EnvironmentAuthInvalidError: HttpServerRespondable.toResponse,
+        EnvironmentInternalError: HttpServerRespondable.toResponse,
+        EnvironmentScopeRequiredError: HttpServerRespondable.toResponse,
+      }),
+    );
+
+    const postStateHandler = Effect.gen(function* () {
+      yield* authenticateRawRouteWithScope(AuthOrchestrationOperateScope);
+      const request = yield* HttpServerRequest.HttpServerRequest;
+      const rawBody = yield* request.json;
+      const payload = yield* decodeSandboxDesignStatePostRequest(rawBody);
+      const state = yield* designService.updateState(payload.threadId, payload.patch);
+      return HttpServerResponse.jsonUnsafe({ ok: true, state }, { status: 200 });
+    }).pipe(
+      Effect.catchTags({
+        EnvironmentAuthInvalidError: HttpServerRespondable.toResponse,
+        EnvironmentInternalError: HttpServerRespondable.toResponse,
+        EnvironmentScopeRequiredError: HttpServerRespondable.toResponse,
+      }),
+      Effect.orElseSucceed(() => HttpServerResponse.jsonUnsafe({ ok: false }, { status: 400 })),
+    );
+
+    const eventsHandler = Effect.gen(function* () {
+      yield* authenticateRawRouteWithScope(AuthOrchestrationReadScope);
+      const request = yield* HttpServerRequest.HttpServerRequest;
+      const url = new URL(request.url, "http://localhost");
+      const threadId = url.searchParams.get("threadId")?.trim();
+      if (!threadId) {
+        return HttpServerResponse.jsonUnsafe(
+          { ok: false, error: "threadId is required" },
+          { status: 400 },
+        );
+      }
+      const initial = yield* designService.getState(threadId);
+      const encoder = new TextEncoder();
+      const formatEvent = (state: unknown) =>
+        encoder.encode(`event: state\ndata: ${JSON.stringify(state)}\n\n`);
+      const body = Stream.concat(
+        Stream.make(formatEvent(initial)),
+        designService.subscribe(threadId).pipe(Stream.map(formatEvent)),
+      );
+      return HttpServerResponse.stream(body, {
+        status: 200,
+        contentType: "text/event-stream",
+        headers: {
+          "cache-control": "no-cache",
+          connection: "keep-alive",
+        },
+      });
+    }).pipe(
+      Effect.catchTags({
+        EnvironmentAuthInvalidError: HttpServerRespondable.toResponse,
+        EnvironmentInternalError: HttpServerRespondable.toResponse,
+        EnvironmentScopeRequiredError: HttpServerRespondable.toResponse,
+      }),
+    );
+
     yield* router.add("POST", "/api/sandbox-design/layers", layersHandler);
     yield* router.add("POST", "/api/sandbox-design/pick", pickHandler);
     yield* router.add("POST", "/api/sandbox-design/select", selectHandler);
     yield* router.add("POST", "/api/sandbox-design/preview-edit", mutateHandler);
+    yield* router.add("GET", "/api/sandbox-design/state", getStateHandler);
+    yield* router.add("POST", "/api/sandbox-design/state", postStateHandler);
+    yield* router.add("GET", "/api/sandbox-design/events", eventsHandler);
   }),
 );

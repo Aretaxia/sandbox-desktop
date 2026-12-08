@@ -1,0 +1,379 @@
+import * as NodeServices from "@effect/platform-node/NodeServices";
+import { expect, it } from "@effect/vitest";
+import {
+  DEFAULT_SERVER_SETTINGS,
+  EnvironmentId,
+  ProjectId,
+  ProviderInstanceId,
+  ThreadId,
+} from "@t3tools/contracts";
+import * as HostProcess from "@t3tools/shared/HostProcess";
+import * as Effect from "effect/Effect";
+import * as Fiber from "effect/Fiber";
+import * as FileSystem from "effect/FileSystem";
+import * as Layer from "effect/Layer";
+import * as Path from "effect/Path";
+import * as Stream from "effect/Stream";
+
+import * as ThreadManagementService from "../../../orchestration-v2/ThreadManagementService.ts";
+import * as Preview from "../../../preview/Manager.ts";
+import * as SandboxDesignService from "../../../preview/SandboxDesignService.ts";
+import * as ServerBrowser from "../../../preview/ServerBrowser.ts";
+import * as ProjectService from "../../../project/ProjectService.ts";
+import * as ServerSettings from "../../../serverSettings.ts";
+import * as McpInvocationContext from "../../McpInvocationContext.ts";
+import * as McpToolAccess from "../../McpToolAccess.ts";
+import * as McpToolAccessTestkit from "../../McpToolAccess.testkit.ts";
+import * as SandboxDesignHandlers from "./handlers.ts";
+import { SandboxDesignToolkit } from "./tools.ts";
+
+const makeTestHarness = Effect.fn("test.makeSandboxDesignHarness")(function* (input: {
+  readonly workspaceRoot: string;
+  readonly sandboxSelfTestEnabled?: boolean;
+  readonly registerSandboxDesktopProject?: boolean;
+}) {
+  const projectId = ProjectId.make("sandbox-design-test-project");
+  const sandboxDesktopProjectId = ProjectId.make("sandbox-desktop-project");
+  const threadId = ThreadId.make("sandbox-design-test-thread");
+  const tabId = "tab-design-1";
+  const previewUrl = "http://localhost:5173";
+
+  const scope: McpInvocationContext.McpInvocationScope = {
+    environmentId: EnvironmentId.make("sandbox-design-env"),
+    requestNamespace: "sandbox-design-session",
+    thread: {
+      threadId,
+      providerSessionId: "sandbox-design-session",
+      providerInstanceId: ProviderInstanceId.make("codex"),
+    },
+    client: undefined,
+    capabilities: new Set(["preview"]),
+    issuedAt: 0,
+  };
+
+  const platformLayer = Layer.succeed(HostProcess.Platform, "win32" as NodeJS.Platform);
+
+  const designService = yield* SandboxDesignService.make.pipe(
+    Effect.provide(Layer.mergeAll(NodeServices.layer, platformLayer)),
+  );
+
+  const mockBrowser = Layer.mock(ServerBrowser.ServerBrowser)({
+    inspectDesignLayers: () =>
+      Effect.succeed({
+        layers: [
+          {
+            id: "layer-1",
+            tag: "h1",
+            label: "HeroHeading",
+            selector: "main > h1.hero-title",
+            componentName: "HeroHeading",
+            textPreview: "Welcome to Bookshare",
+            children: [],
+          },
+        ],
+        pages: [{ path: "/", label: "Home" }],
+      }),
+    selectDesignElement: ({ selector }) =>
+      Effect.succeed({
+        label: "HeroHeading",
+        selector,
+        tagName: "h1",
+        componentName: "HeroHeading",
+        className: "hero-title text-2xl",
+        textPreview: "Welcome to Bookshare",
+        breadcrumb: ["main", "h1.hero-title"],
+        source: null,
+        rect: { left: 10, top: 20, width: 300, height: 48 },
+      }),
+    pickDesignElement: ({ x, y }) =>
+      Effect.succeed({
+        label: "CtaButton",
+        selector: "button.cta",
+        tagName: "button",
+        componentName: "CtaButton",
+        className: "cta px-4 py-2",
+        textPreview: "Get Started",
+        breadcrumb: ["main", "button.cta"],
+        source: null,
+        rect: { left: x, top: y, width: 140, height: 40 },
+      }),
+    mutateDesignElement: () => Effect.succeed({ ok: true }),
+  });
+
+  const mockPreview = Layer.mock(Preview.PreviewManager)({
+    list: () =>
+      Effect.succeed({
+        sessions: [
+          {
+            tabId,
+            threadId,
+            runtime: "server",
+            navStatus: { _tag: "Success", url: previewUrl, title: "Home" },
+          } as never,
+        ],
+      } as never),
+  });
+
+  const mockThreads = Layer.mock(ThreadManagementService.ThreadManagementService)({
+    getThreadShell: (id) =>
+      Effect.succeed({
+        ...McpToolAccessTestkit.liveThreadShell(id),
+        projectId,
+        worktreePath: null,
+      }),
+  });
+
+  const mockProjects = Layer.mock(ProjectService.ProjectService)({
+    getById: (id) =>
+      Effect.succeedSome({
+        id,
+        title: "Bookshare",
+        workspaceRoot: input.workspaceRoot,
+      } as never),
+    listShells: () =>
+      Effect.succeed(
+        input.registerSandboxDesktopProject
+          ? ([
+              {
+                id: sandboxDesktopProjectId,
+                title: "Sandbox Desktop",
+                workspaceRoot: "C:\\sandbox-desktop",
+              },
+            ] as never)
+          : [],
+      ),
+  });
+
+  const mockSettings = Layer.mock(ServerSettings.ServerSettingsService)({
+    getSettings: Effect.succeed({
+      ...DEFAULT_SERVER_SETTINGS,
+      sandboxSelfTestEnabled: input.sandboxSelfTestEnabled ?? false,
+    }),
+  });
+
+  const layerDependencies = Layer.mergeAll(
+    NodeServices.layer,
+    platformLayer,
+    mockBrowser,
+    mockPreview,
+    mockThreads,
+    mockProjects,
+    mockSettings,
+    Layer.succeed(SandboxDesignService.SandboxDesignService, designService),
+    Layer.succeed(McpInvocationContext.McpInvocationContext, scope),
+  );
+
+  const toolkit = yield* SandboxDesignToolkit.pipe(
+    Effect.provide(
+      McpToolAccess.HandlersLayer.layer(SandboxDesignHandlers.layer).pipe(
+        Layer.provide(layerDependencies),
+      ),
+    ),
+  );
+
+  const call = <Name extends keyof (typeof SandboxDesignToolkit)["tools"]>(
+    name: Name,
+    params: Parameters<typeof toolkit.handle<Name>>[1],
+  ) =>
+    toolkit
+      .handle(name, params)
+      .pipe(Stream.unwrap, Stream.runCollect, Effect.provide(layerDependencies));
+
+  return { call, designService, threadId, tabId, previewUrl, sandboxDesktopProjectId };
+});
+
+it("isAppBundlePath blocks app bundles and allows normal workspaces", () => {
+  expect(
+    SandboxDesignService.isAppBundlePath(
+      "C:\\Users\\dev\\AppData\\Local\\Programs\\sandbox\\resources\\app.asar",
+      {
+        platform: "win32",
+      },
+    ),
+  ).toBe(true);
+  expect(
+    SandboxDesignService.isAppBundlePath("/Applications/Sandbox.app/Contents/Resources", {
+      platform: "darwin",
+    }),
+  ).toBe(true);
+  expect(
+    SandboxDesignService.isAppBundlePath("C:\\Users\\dev\\AppData\\Local\\Programs\\sandbox", {
+      platform: "win32",
+      execPath: "C:\\Users\\dev\\AppData\\Local\\Programs\\sandbox\\Sandbox.exe",
+    }),
+  ).toBe(true);
+  expect(
+    SandboxDesignService.isAppBundlePath("C:\\Users\\dev\\Documents\\GitHub\\Bookshare-V1", {
+      platform: "win32",
+      execPath: "C:\\Users\\dev\\AppData\\Local\\Programs\\sandbox\\Sandbox.exe",
+    }),
+  ).toBe(false);
+});
+
+it.effect("status and control sync live state and gate selfTestHint on the Labs toggle", () =>
+  Effect.gen(function* () {
+    const fs = yield* FileSystem.FileSystem;
+    const tempDir = yield* fs.makeTempDirectoryScoped({ prefix: "sandbox-design-mcp-" });
+
+    const offHarness = yield* makeTestHarness({
+      workspaceRoot: tempDir,
+      sandboxSelfTestEnabled: false,
+      registerSandboxDesktopProject: true,
+    });
+
+    const eventsFiber = yield* offHarness.designService
+      .subscribe(offHarness.threadId)
+      .pipe(Stream.take(1), Stream.runCollect, Effect.forkChild);
+    yield* Effect.yieldNow;
+
+    const updated = yield* offHarness.call("sandbox_design_control", {
+      mode: "design",
+      dragMode: "freeform",
+      viewport: "mobile",
+    });
+    expect(updated.at(-1)?.result).toMatchObject({
+      mode: "design",
+      dragMode: "freeform",
+      viewport: "mobile",
+      workspaceRoot: tempDir,
+      selfTestEnabled: false,
+    });
+    expect(updated.at(-1)?.result).not.toHaveProperty("selfTestHint");
+
+    const receivedEvents = yield* Fiber.join(eventsFiber);
+    expect([...receivedEvents]).toHaveLength(1);
+    expect([...receivedEvents][0]).toMatchObject({
+      mode: "design",
+      dragMode: "freeform",
+      viewport: "mobile",
+    });
+
+    const onHarness = yield* makeTestHarness({
+      workspaceRoot: tempDir,
+      sandboxSelfTestEnabled: true,
+      registerSandboxDesktopProject: true,
+    });
+    const status = yield* onHarness.call("sandbox_design_status", {});
+    expect(status.at(-1)?.result).toMatchObject({
+      selfTestEnabled: true,
+    });
+    expect(
+      String((status.at(-1)?.result as { selfTestHint?: string } | undefined)?.selfTestHint),
+    ).toContain("Sandbox Desktop");
+  }).pipe(Effect.provide(NodeServices.layer)),
+);
+
+it.effect("inspect resolves layers, matches by text, and syncs selected element", () =>
+  Effect.gen(function* () {
+    const fs = yield* FileSystem.FileSystem;
+    const tempDir = yield* fs.makeTempDirectoryScoped({ prefix: "sandbox-design-inspect-" });
+    const harness = yield* makeTestHarness({ workspaceRoot: tempDir });
+
+    const inspected = yield* harness.call("sandbox_design_inspect", {
+      includeLayers: true,
+      text: "Bookshare",
+    });
+    expect(inspected.at(-1)?.result).toMatchObject({
+      tabId: harness.tabId,
+      selectedElement: {
+        selector: "main > h1.hero-title",
+        tagName: "h1",
+        componentName: "HeroHeading",
+      },
+    });
+
+    const status = yield* harness.call("sandbox_design_status", {});
+    expect(status.at(-1)?.result).toMatchObject({
+      selectedElement: {
+        selector: "main > h1.hero-title",
+      },
+    });
+  }).pipe(Effect.provide(NodeServices.layer)),
+);
+
+it.effect(
+  "edit and reorder persist to workspaceRoot, block app bundle writes, and emit selfTestHint on failure",
+  () =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const path = yield* Path.Path;
+      const tempDir = yield* fs.makeTempDirectoryScoped({ prefix: "sandbox-design-edit-" });
+      const filePath = path.join(tempDir, "src", "App.tsx");
+      yield* fs.makeDirectory(path.dirname(filePath), { recursive: true });
+      yield* fs.writeFileString(
+        filePath,
+        [
+          "export function App() {",
+          "  return (",
+          "    <main>",
+          '      <h1 className="hero-title">Hello</h1>',
+          '      <p className="subtitle">World</p>',
+          "    </main>",
+          "  );",
+          "}",
+          "",
+        ].join("\n"),
+      );
+
+      const harness = yield* makeTestHarness({
+        workspaceRoot: tempDir,
+        sandboxSelfTestEnabled: true,
+        registerSandboxDesktopProject: true,
+      });
+
+      const editRes = yield* harness.call("sandbox_design_edit", {
+        kind: "text",
+        selector: "main > h1.hero-title",
+        text: "Hello Sandbox",
+        was: "Hello",
+        at: { file: "src/App.tsx", line: 4, col: 7 },
+      });
+      expect(editRes.at(-1)?.result).toMatchObject({
+        ok: true,
+        status: "saved",
+        previewMutated: true,
+      });
+      const afterEdit = yield* fs.readFileString(filePath);
+      expect(afterEdit).toContain("Hello Sandbox");
+
+      const reorderRes = yield* harness.call("sandbox_design_reorder", {
+        selector: "main > h1.hero-title",
+        direction: "down",
+        at: { file: "src/App.tsx", line: 4, col: 7 },
+      });
+      expect(reorderRes.at(-1)?.result).toMatchObject({
+        ok: true,
+        status: "saved",
+        previewMutated: true,
+      });
+      const afterReorder = yield* fs.readFileString(filePath);
+      expect(afterReorder.indexOf("subtitle")).toBeLessThan(afterReorder.indexOf("hero-title"));
+
+      const unmatchedRes = yield* harness.call("sandbox_design_reorder", {
+        selector: "#nonexistent",
+        direction: "down",
+        at: { file: "src/DoesNotExist.tsx", line: 1, col: 1 },
+      });
+      expect(unmatchedRes.at(-1)?.result).toMatchObject({
+        ok: false,
+      });
+      expect(
+        String(
+          (unmatchedRes.at(-1)?.result as { selfTestHint?: string } | undefined)?.selfTestHint,
+        ),
+      ).toContain("Sandbox Desktop");
+
+      // Workspace lock: refuse app-bundle path
+      const lockedHarness = yield* makeTestHarness({
+        workspaceRoot: "C:\\Users\\dev\\AppData\\Local\\Programs\\sandbox\\resources\\app.asar",
+      });
+      const blocked = yield* lockedHarness.call("sandbox_design_edit", {
+        kind: "text",
+        text: "nope",
+      });
+      expect(blocked.at(-1)?.result).toMatchObject({
+        _tag: "OrchestratorMcpFailure",
+        code: "invalid_request",
+      });
+    }).pipe(Effect.provide(NodeServices.layer)),
+);

@@ -19,6 +19,7 @@ import {
   INCOGNITO_BROWSER_PROFILE_ID,
   FILL_PREVIEW_VIEWPORT,
   type PreviewAnnotationPayload,
+  type SandboxDesignSessionState,
   type ScopedThreadRef,
   DEFAULT_PREVIEW_ZOOM_FACTOR,
   PREVIEW_ZOOM_LEVELS,
@@ -45,6 +46,7 @@ import {
   pushDesignEditHistory,
   requestDesignLayersRefresh,
   setDesignActiveUrl,
+  setDesignDragMode,
   setDesignFullPreview,
   setDesignInteractionMode,
   setDesignLayers,
@@ -2005,6 +2007,177 @@ export function PreviewView({
             ? "mobile"
             : designViewportPreset;
 
+  const lastAppliedServerDesignVersionRef = useRef(0);
+  const lastServerOutcomeAtRef = useRef<string | null>(null);
+  const suppressOutboundDesignSyncRef = useRef(false);
+
+  const applyDesignViewportPreset = useEffectEvent((preset: DesignViewportPreset) => {
+    setDesignViewportPreset(preset);
+    if (!tabId || !runtimeTabId) return;
+    const target = { threadRef, tabId, runtimeTabId };
+    const nextViewport =
+      preset === "fill"
+        ? FILL_PREVIEW_VIEWPORT
+        : preset === "desktop"
+          ? { _tag: "freeform" as const, width: 1280, height: 800 }
+          : preset === "tablet"
+            ? { _tag: "freeform" as const, width: 768, height: 1024 }
+            : { _tag: "freeform" as const, width: 390, height: 844 };
+    if (isServerTab) {
+      serverSurfaceRef.current?.viewport(nextViewport);
+    }
+    void commitBrowserViewportChange(target, nextViewport).catch(() => undefined);
+  });
+
+  const applyInboundDesignState = useEffectEvent((incoming: SandboxDesignSessionState) => {
+    if (incoming.version <= lastAppliedServerDesignVersionRef.current) return;
+    lastAppliedServerDesignVersionRef.current = incoming.version;
+    suppressOutboundDesignSyncRef.current = true;
+    try {
+      if (getDesignWorkspaceState().mode !== incoming.mode) {
+        setDesignWorkspaceMode(incoming.mode);
+      }
+      if (getDesignWorkspaceState().dragMode !== incoming.dragMode) {
+        setDesignDragMode(incoming.dragMode);
+      }
+      if (incoming.viewport !== activeDesignViewportPreset) {
+        applyDesignViewportPreset(incoming.viewport);
+      }
+      const currentSelector = getDesignWorkspaceState().selectedElement?.selector ?? null;
+      const nextSelector = incoming.selectedElement?.selector ?? null;
+      if (nextSelector !== currentSelector) {
+        if (incoming.selectedElement) {
+          setDesignSelectedElement({
+            label:
+              incoming.selectedElement.componentName ??
+              incoming.selectedElement.tagName ??
+              incoming.selectedElement.selector,
+            tagName: incoming.selectedElement.tagName,
+            componentName: incoming.selectedElement.componentName ?? null,
+            className: incoming.selectedElement.className ?? null,
+            textContent: incoming.selectedElement.textPreview ?? null,
+            selector: incoming.selectedElement.selector,
+            source: incoming.selectedElement.source ?? null,
+          });
+        } else {
+          setDesignSelectedElement(null);
+        }
+      }
+      const nextOutcomeAt = incoming.lastOutcome?.updatedAt ?? null;
+      if (nextOutcomeAt && nextOutcomeAt !== lastServerOutcomeAtRef.current) {
+        lastServerOutcomeAtRef.current = nextOutcomeAt;
+        refreshDesignDiff();
+        setTimeout(() => refreshDesignLayers(), 200);
+      }
+    } finally {
+      queueMicrotask(() => {
+        suppressOutboundDesignSyncRef.current = false;
+      });
+    }
+  });
+
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- subscribes to server-sent Design Mode control events from MCP tools
+  useEffect(() => {
+    if (!environmentHttpBaseUrl) return;
+    const controller = new AbortController();
+    const eventsUrl = `${designEndpointUrl(environmentHttpBaseUrl, "/api/sandbox-design/events")}?threadId=${encodeURIComponent(threadRef.threadId)}`;
+    void (async () => {
+      try {
+        const res = await fetch(eventsUrl, {
+          method: "GET",
+          credentials: "include",
+          headers: designAuthHeaders,
+          signal: controller.signal,
+        });
+        if (!res.ok || !res.body) return;
+        const reader = res.body.getReader();
+        const decoder = new TextDecoder();
+        let buffer = "";
+        while (!controller.signal.aborted) {
+          const { done, value } = await reader.read();
+          if (done) break;
+          buffer += decoder.decode(value, { stream: true });
+          const frames = buffer.split("\n\n");
+          buffer = frames.pop() ?? "";
+          for (const frame of frames) {
+            const dataLine = frame
+              .split("\n")
+              .find((line) => line.startsWith("data:"))
+              ?.slice(5)
+              .trim();
+            if (!dataLine) continue;
+            try {
+              const parsed = JSON.parse(dataLine) as SandboxDesignSessionState;
+              if (parsed && typeof parsed.version === "number") {
+                applyInboundDesignState(parsed);
+              }
+            } catch {
+              // Ignore malformed SSE frame.
+            }
+          }
+        }
+      } catch {
+        // Ignore abort / disconnect errors.
+      }
+    })();
+    return () => {
+      controller.abort();
+    };
+  }, [designAuthHeaders, environmentHttpBaseUrl, threadRef.threadId]);
+
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- syncs local Design Mode UI state to server for sandbox_design_status
+  useEffect(() => {
+    if (!environmentHttpBaseUrl || suppressOutboundDesignSyncRef.current) return;
+    const patch = {
+      mode: designMode ? ("design" as const) : ("code" as const),
+      dragMode: designDragMode,
+      viewport: activeDesignViewportPreset,
+      previewUrl: url || null,
+      tabId: snapshot?.tabId ?? null,
+      workspaceRoot: activeWorkspaceRoot ?? null,
+      selectedElement:
+        selectedDesignElement && selectedDesignElement.selector
+          ? {
+              selector: selectedDesignElement.selector,
+              tagName: selectedDesignElement.tagName ?? "*",
+              componentName: selectedDesignElement.componentName ?? null,
+              className: selectedDesignElement.className ?? null,
+              textPreview: selectedDesignElement.textContent ?? null,
+              source: selectedDesignElement.source ?? null,
+            }
+          : null,
+    };
+    void fetch(
+      designEndpointUrl(environmentHttpBaseUrl, "/api/sandbox-design/state"),
+      designFetchInit({ threadId: threadRef.threadId, patch }, designAuthHeaders),
+    )
+      .then(async (res) => {
+        if (!res.ok) return;
+        const data = (await res.json().catch(() => null)) as {
+          ok?: boolean;
+          state?: { version?: number };
+        } | null;
+        if (data?.ok && typeof data.state?.version === "number") {
+          lastAppliedServerDesignVersionRef.current = Math.max(
+            lastAppliedServerDesignVersionRef.current,
+            data.state.version,
+          );
+        }
+      })
+      .catch(() => undefined);
+  }, [
+    activeDesignViewportPreset,
+    activeWorkspaceRoot,
+    designAuthHeaders,
+    designDragMode,
+    designMode,
+    environmentHttpBaseUrl,
+    selectedDesignElement,
+    snapshot?.tabId,
+    threadRef.threadId,
+    url,
+  ]);
+
   return (
     <div
       className="flex min-h-0 flex-1 flex-col bg-background"
@@ -2030,21 +2203,7 @@ export function PreviewView({
           onNavigate={(next) => void handleSubmitUrl(next)}
           onReload={handleRefresh}
           onSelectViewport={(preset) => {
-            setDesignViewportPreset(preset);
-            if (!tabId || !runtimeTabId) return;
-            const target = { threadRef, tabId, runtimeTabId };
-            const nextViewport =
-              preset === "fill"
-                ? FILL_PREVIEW_VIEWPORT
-                : preset === "desktop"
-                  ? { _tag: "freeform" as const, width: 1280, height: 800 }
-                  : preset === "tablet"
-                    ? { _tag: "freeform" as const, width: 768, height: 1024 }
-                    : { _tag: "freeform" as const, width: 390, height: 844 };
-            if (isServerTab) {
-              serverSurfaceRef.current?.viewport(nextViewport);
-            }
-            void commitBrowserViewportChange(target, nextViewport).catch(() => undefined);
+            applyDesignViewportPreset(preset);
           }}
           onUndo={() => {
             const entry = popDesignUndo();

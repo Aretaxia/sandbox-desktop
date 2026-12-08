@@ -47,6 +47,7 @@ export function LabsSettingsPanel() {
         <PromptSuggestionsRow />
         <SimlockHostsRow />
         <FastWorktreeCheckoutRow />
+        <SandboxSelfTestRow />
         <AgentFeedbackRow />
       </SettingsSection>
     </SettingsPageContainer>
@@ -375,6 +376,31 @@ function FastWorktreeCheckoutRow() {
           checked={settings.fastWorktreeCheckout}
           onCheckedChange={(checked) => updateSettings({ fastWorktreeCheckout: Boolean(checked) })}
           aria-label={gt`Fast worktree checkout`}
+        />
+      }
+    />
+  );
+}
+
+function SandboxSelfTestRow() {
+  const searchableSetting = useSearchableSetting();
+  const settings = useScopedSettings();
+  const updateSettings = useUpdateScopedSettings();
+  const gt = useGT();
+  return (
+    <SettingsRow
+      serverScoped
+      {...searchableSetting("sandbox-self-test")}
+      settingKeys={["sandboxSelfTestEnabled"]}
+      description={gt`When a Sandbox Design Mode tool fails or returns an unexpected result, give agents a hint to report and hand off the bug to your Sandbox Desktop project thread. Off by default.`}
+      control={
+        <ScopedSwitch
+          settingKeys={["sandboxSelfTestEnabled"]}
+          checked={settings.sandboxSelfTestEnabled}
+          onCheckedChange={(checked) =>
+            updateSettings({ sandboxSelfTestEnabled: Boolean(checked) })
+          }
+          aria-label={gt`Self-Test & Auto-Fix Sandbox`}
         />
       }
     />

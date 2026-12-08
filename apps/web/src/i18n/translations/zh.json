@@ -26101,6 +26101,8 @@
   "a9a30551ce8c448f": "Simlock 设备主机",
   "852caba091be79ab": "在 Mac 上，从缓存在 T3 主目录中的工作副本克隆新的工作树，无需逐个写入每个文件。无法使用时改为 Git 的常规检出。关闭后会删除缓存。",
   "eaa192350a5a77de": "快速创建工作树",
+  "404793f44e4af007": "When a Sandbox Design Mode tool fails or returns an unexpected result, give agents a hint to report and hand off the bug to your Sandbox Desktop project thread. Off by default.",
+  "359f05366efef86e": "Self-Test & Auto-Fix Sandbox",
   "c883c4e2a030429c": "所选机器使用的智能体反馈模式不同。",
   "81db114dcfa23e26": "智能体反馈",
   "ec7623deed751c05": [
@@ -29051,6 +29053,7 @@
   "6a6e92b79568d715": "无障碍 a11y 屏幕阅读器 nvda jaws voiceover orca 讲述人 窗口标题 标签页标题 alt tab 任务栏 会话状态 顺序 运行中 批准",
   "88a0f175a2ee5030": "测试版 共享 访客 邀请 链接 队友 观看 t3 connect 隧道",
   "5100b41c18d510a4": "测试版 关联 另一台机器 vps 对等 智能体 在那里工作 委派",
+  "651ef8b390dd0a59": "beta developer self test auto fix sandbox design mode mcp",
   "250a9fc4b7e8bbda": "测试版 工作流 workflow 持久 运行 自动化 步骤 计划 webhook 文件夹",
   "ad9c3407cab83d7a": "工作流 历史 保留 删除 旧的 已跳过 运行 webhook workflow history retention skipped runs",
   "7e4e0b984dd8e00d": "测试版 tab 自动补全 预测 下一条消息 claude codex 幽灵文本",

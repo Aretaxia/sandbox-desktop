@@ -29045,6 +29045,8 @@
   "a9a30551ce8c448f": "Simlock device hosts",
   "852caba091be79ab": "On a Mac, clone new worktrees from a checkout cached in the T3 home folder instead of writing every file. Uses Git’s normal checkout when it can’t. Turning it off deletes the cache.",
   "eaa192350a5a77de": "Fast worktree checkout",
+  "404793f44e4af007": "When a Sandbox Design Mode tool fails or returns an unexpected result, give agents a hint to report and hand off the bug to your Sandbox Desktop project thread. Off by default.",
+  "359f05366efef86e": "Self-Test & Auto-Fix Sandbox",
   "c883c4e2a030429c": "The selected machines use different agent feedback modes.",
   "81db114dcfa23e26": "Agent feedback",
   "ec7623deed751c05": [
@@ -32112,6 +32114,7 @@
   "6a6e92b79568d715": "accessibility a11y screen reader nvda jaws voiceover orca narrator window title tab title alt tab taskbar thread status order working approval",
   "88a0f175a2ee5030": "beta share guest invite link teammate watch t3 connect tunnel",
   "5100b41c18d510a4": "beta link another machine vps peer agents work there delegate",
+  "651ef8b390dd0a59": "beta developer self test auto fix sandbox design mode mcp",
   "250a9fc4b7e8bbda": "beta workflow durable runs automation steps schedule webhook folder",
   "ad9c3407cab83d7a": "workflow history retention delete old skipped runs webhook",
   "7e4e0b984dd8e00d": "beta tab autocomplete predict next message claude codex ghost text",
