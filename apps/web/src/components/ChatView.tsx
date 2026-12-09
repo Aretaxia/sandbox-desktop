@@ -47,6 +47,7 @@ import {
   setDesignWorkspaceMode,
   subscribeDesignInsert,
   subscribeDesignPrompt,
+  subscribeDesignWorkspaceModeChange,
 } from "@sandbox/design/react/designWorkspaceStore";
 import { useComposerSend } from "./chat/useComposerSend";
 import { useComposerResume } from "./chat/useComposerResume";
@@ -373,7 +374,6 @@ import {
   type PanelLayoutControlsProps,
   RightPanelMaximizeControl,
   ThreadPanelHeaderControl,
-  WorkspaceCenterModeSwitcher,
   WorkspaceTitlebarControls,
 } from "./chat/PanelLayoutControls";
 import type { ExpandedImagePreview } from "./chat/ExpandedImagePreview";
@@ -3793,6 +3793,16 @@ export default function ChatView(props: ChatViewProps) {
   const designSyncBearerToken = useEnvironmentBearerToken(activeThreadRef?.environmentId ?? null);
   const lastChatDesignVersionRef = useRef(0);
 
+  const handleDesignModeChangeEvent = useEffectEvent((mode: "code" | "design") => {
+    applyDesignModeLayout(mode === "design");
+  });
+
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- subscribes to external Design mode switcher in the left sidebar
+  useEffect(() => {
+    if (embedded) return;
+    return subscribeDesignWorkspaceModeChange(handleDesignModeChangeEvent);
+  }, [embedded]);
+
   const handleServerDesignModeEvent = useEffectEvent(
     (incoming: {
       readonly version?: number;
@@ -3951,9 +3961,6 @@ export default function ChatView(props: ChatViewProps) {
     onToggleTerminal: toggleTerminalVisibilityStable,
     onToggleThreadPanel: toggleThreadPanelStable,
     onToggleRightPanel: toggleRightPanelStable,
-    onDesignModeChange: (next: boolean) => {
-      applyDesignModeLayout(next);
-    },
   } satisfies PanelLayoutControlsProps;
   const rightPanelMaximizeShortcutLabel = shortcutLabelForCommand(
     keybindings,
@@ -4796,12 +4803,6 @@ export default function ChatView(props: ChatViewProps) {
         threadKey={routeThreadKey}
         onAttachFile={canAttachPreviewFile ? onAttachPreviewFile : undefined}
       />
-      {!embedded ? (
-        <WorkspaceCenterModeSwitcher
-          visible={activeProject !== null}
-          onDesignModeChange={panelToggleControlProps.onDesignModeChange}
-        />
-      ) : null}
     </div>
   );
   return (

@@ -9,7 +9,9 @@ function tokenize(text: string): string[] | null {
     if (!match) {
       return text.slice(start).trim() ? null : tokens;
     }
-    tokens.push(match[1]);
+    if (match[1] !== undefined) {
+      tokens.push(match[1]);
+    }
   }
   return tokens;
 }
@@ -30,33 +32,33 @@ class Parser {
 
   private sum(): number | null {
     let left = this.product();
-    while (left !== null && (this.peek() === '+' || this.peek() === '-')) {
+    while (left !== null && (this.peek() === "+" || this.peek() === "-")) {
       const op = this.tokens[this.at++];
       const right = this.product();
       if (right === null) {
         return null;
       }
-      left = op === '+' ? left + right : left - right;
+      left = op === "+" ? left + right : left - right;
     }
     return left;
   }
 
   private product(): number | null {
     let left = this.power();
-    while (left !== null && (this.peek() === '*' || this.peek() === '/')) {
+    while (left !== null && (this.peek() === "*" || this.peek() === "/")) {
       const op = this.tokens[this.at++];
       const right = this.power();
       if (right === null) {
         return null;
       }
-      left = op === '*' ? left * right : left / right;
+      left = op === "*" ? left * right : left / right;
     }
     return left;
   }
 
   private power(): number | null {
     const base = this.unary();
-    if (base === null || this.peek() !== '^') {
+    if (base === null || this.peek() !== "^") {
       return base;
     }
     this.at++;
@@ -66,7 +68,7 @@ class Parser {
 
   private unary(): number | null {
     const token = this.peek();
-    if (token !== '-' && token !== '+') {
+    if (token !== "-" && token !== "+") {
       return this.atom();
     }
     this.at++;
@@ -74,14 +76,14 @@ class Parser {
     if (value === null) {
       return null;
     }
-    return token === '-' ? -value : value;
+    return token === "-" ? -value : value;
   }
 
   private atom(): number | null {
     const token = this.tokens[this.at++];
-    if (token === '(') {
+    if (token === "(") {
       const inner = this.sum();
-      return this.tokens[this.at++] === ')' ? inner : null;
+      return this.tokens[this.at++] === ")" ? inner : null;
     }
     const value = Number(token);
     return token !== undefined && Number.isFinite(value) ? value : null;
@@ -89,7 +91,7 @@ class Parser {
 }
 
 export function parseDecimal(text: string): number | null {
-  const tokens = tokenize(text.replaceAll(',', '.'));
+  const tokens = tokenize(text.replaceAll(",", "."));
   if (!tokens?.length) {
     return null;
   }

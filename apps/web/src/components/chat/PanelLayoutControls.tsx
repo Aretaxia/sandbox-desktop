@@ -6,7 +6,6 @@ import {
   Minimize2Icon,
 } from "lucide-react";
 import { useGT } from "gt-react";
-import { DesignModeToggle } from "@sandbox/design/react/DesignModeToggle";
 import { memo, type ReactNode, useLayoutEffect, useRef } from "react";
 
 import { cn } from "~/lib/utils";
@@ -40,7 +39,6 @@ export interface PanelLayoutControlsProps {
   onToggleTerminal: () => void;
   onToggleThreadPanel: () => void;
   onToggleRightPanel: () => void;
-  onDesignModeChange?: (next: boolean) => void;
 }
 
 export const PanelLayoutControls = memo(function PanelLayoutControls({
@@ -286,31 +284,6 @@ export function WorkspaceTitlebarControls(props: {
         </span>
       ) : null}
       <div className="pointer-events-auto flex h-full items-center">{props.children}</div>
-    </div>
-  );
-}
-
-/** Centered `Code | Design` mode switcher in the top titlebar (`1fr auto 1fr` grid). */
-export function WorkspaceCenterModeSwitcher(props: {
-  readonly visible: boolean;
-  readonly onDesignModeChange?: (next: boolean) => void;
-}) {
-  const mobileSidebarSheetMounted = useMobileSidebarSheetMounted();
-  if (!props.visible || mobileSidebarSheetMounted) return null;
-  return (
-    <div
-      className="pointer-events-none fixed inset-x-0 top-[var(--workspace-controls-top)] z-50 grid h-[var(--workspace-topbar-height)] grid-cols-[1fr_auto_1fr] items-center px-3"
-      data-workspace-center-mode-switcher
-    >
-      <div />
-      <div className="pointer-events-auto flex items-center justify-center [-webkit-app-region:no-drag]">
-        <DesignModeToggle
-          onBeforeToggle={(next) => {
-            props.onDesignModeChange?.(next);
-          }}
-        />
-      </div>
-      <div />
     </div>
   );
 }

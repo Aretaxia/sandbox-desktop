@@ -82,6 +82,12 @@ export interface DesignEditHistoryEntry {
   readonly files: ReadonlyArray<DesignEditHistoryFile>;
 }
 
+export interface DesignAiReviewState {
+  readonly status: "idle" | "running" | "ready";
+  readonly promptLabel: string | null;
+  readonly baselineDiff: string;
+}
+
 export interface DesignWorkspaceState {
   readonly mode: SandboxWorkspaceMode;
   readonly interactionMode: SandboxDesignInteractionMode;
@@ -92,11 +98,18 @@ export interface DesignWorkspaceState {
   readonly pages: ReadonlyArray<DesignPageEntry>;
   readonly activeUrl: string | null;
   readonly agentWorking: boolean;
+  readonly aiReview: DesignAiReviewState;
   readonly undoStack: ReadonlyArray<DesignEditHistoryEntry>;
   readonly redoStack: ReadonlyArray<DesignEditHistoryEntry>;
 }
 
 const MAX_UNDO_HISTORY = 50;
+
+const INITIAL_AI_REVIEW: DesignAiReviewState = {
+  status: "idle",
+  promptLabel: null,
+  baselineDiff: "",
+};
 
 let state: DesignWorkspaceState = {
   mode: "code",
@@ -108,6 +121,7 @@ let state: DesignWorkspaceState = {
   pages: [],
   activeUrl: null,
   agentWorking: false,
+  aiReview: INITIAL_AI_REVIEW,
   undoStack: [],
   redoStack: [],
 };
@@ -118,6 +132,7 @@ const insertListeners = new Set<(elementKind: string, promptHint: string) => voi
 const promptListeners = new Set<(prompt: string) => void>();
 const layersRefreshListeners = new Set<() => void>();
 const selectLayerListeners = new Set<(selector: string) => void>();
+const modeChangeListeners = new Set<(mode: SandboxWorkspaceMode) => void>();
 
 function emit(): void {
   for (const listener of listeners) {
@@ -144,6 +159,18 @@ export function setDesignWorkspaceMode(next: SandboxWorkspaceMode): void {
   if (state.mode === next) return;
   state = { ...state, mode: next, ...(next === "code" ? { fullPreview: false } : {}) };
   emit();
+  for (const listener of modeChangeListeners) {
+    listener(next);
+  }
+}
+
+export function subscribeDesignWorkspaceModeChange(
+  listener: (mode: SandboxWorkspaceMode) => void,
+): () => void {
+  modeChangeListeners.add(listener);
+  return () => {
+    modeChangeListeners.delete(listener);
+  };
 }
 
 export function setDesignInteractionMode(next: SandboxDesignInteractionMode): void {
@@ -192,7 +219,35 @@ export function setDesignActiveUrl(activeUrl: string | null): void {
 
 export function setDesignAgentWorking(agentWorking: boolean): void {
   if (state.agentWorking === agentWorking) return;
-  state = { ...state, agentWorking };
+  const nextAiReview: DesignAiReviewState =
+    !agentWorking && state.aiReview.status === "running"
+      ? { ...state.aiReview, status: "ready" }
+      : state.aiReview;
+  state = { ...state, agentWorking, aiReview: nextAiReview };
+  emit();
+}
+
+export function beginDesignAiReview(promptLabel: string, baselineDiff: string): void {
+  state = {
+    ...state,
+    aiReview: {
+      status: "running",
+      promptLabel,
+      baselineDiff,
+    },
+  };
+  emit();
+}
+
+export function markDesignAiReviewReady(): void {
+  if (state.aiReview.status !== "running") return;
+  state = { ...state, aiReview: { ...state.aiReview, status: "ready" } };
+  emit();
+}
+
+export function clearDesignAiReview(): void {
+  if (state.aiReview.status === "idle") return;
+  state = { ...state, aiReview: INITIAL_AI_REVIEW };
   emit();
 }
 

@@ -17,10 +17,12 @@ import {
   PlusIcon,
   RectangleHorizontalIcon,
   RefreshCwIcon,
+  SearchIcon,
   ShapesIcon,
   SquareIcon,
   TextCursorInputIcon,
   TypeIcon,
+  XIcon,
 } from "lucide-react";
 import { msg, T, useGT, useMessages } from "gt-react";
 import { useState } from "react";
@@ -34,6 +36,7 @@ import {
   setDesignSelectedElement,
   useDesignWorkspaceState,
 } from "@sandbox/design/react/designWorkspaceStore";
+import { DesignModeToggle } from "@sandbox/design/react/DesignModeToggle";
 import { isElectron } from "~/env";
 import { cn } from "~/lib/utils";
 import { SidebarChromeHeader } from "../sidebar/SidebarChrome";
@@ -264,23 +267,50 @@ function LayerTreeRow(props: {
   );
 }
 
+function filterLayerTree(
+  nodes: ReadonlyArray<DesignLayerNode>,
+  rawQuery: string,
+): ReadonlyArray<DesignLayerNode> {
+  const query = rawQuery.trim().toLowerCase();
+  if (!query) return nodes;
+  const result: DesignLayerNode[] = [];
+  for (const node of nodes) {
+    const filteredChildren = node.children ? filterLayerTree(node.children, query) : [];
+    const haystack =
+      `${node.displayName ?? ""} ${node.label} ${node.tag} ${node.textPreview ?? ""}`.toLowerCase();
+    if (haystack.includes(query) || filteredChildren.length > 0) {
+      result.push(filteredChildren.length > 0 ? { ...node, children: filteredChildren } : node);
+    }
+  }
+  return result;
+}
+
 export function DesignLeftSidebar() {
   const gt = useGT();
   const m = useMessages();
   const [activeTab, setActiveTab] = useState<DesignLeftTab>("layers");
   const [rawDom, setRawDom] = useState(false);
+  const [searchQuery, setSearchQuery] = useState("");
   const workspace = useDesignWorkspaceState();
   const [customRoute, setCustomRoute] = useState("");
-  const visibleLayers = rawDom ? workspace.layers : flattenCleanLayers(workspace.layers);
+  const baseLayers = rawDom ? workspace.layers : flattenCleanLayers(workspace.layers);
+  const visibleLayers = filterLayerTree(baseLayers, searchQuery);
 
+  const normalizedQuery = searchQuery.trim().toLowerCase();
   const pages: ReadonlyArray<{
     readonly path: string;
     readonly label: string;
     readonly url?: string;
-  }> =
+  }> = (
     workspace.pages.length > 0
       ? workspace.pages
-      : DEFAULT_ROUTES.map((route) => ({ path: route.path, label: m(route.label) }));
+      : DEFAULT_ROUTES.map((route) => ({ path: route.path, label: m(route.label) }))
+  ).filter(
+    (page) =>
+      !normalizedQuery ||
+      page.label.toLowerCase().includes(normalizedQuery) ||
+      page.path.toLowerCase().includes(normalizedQuery),
+  );
 
   const activePathname = (() => {
     if (!workspace.activeUrl) return "/";
@@ -313,7 +343,10 @@ export function DesignLeftSidebar() {
   return (
     <div className="flex h-full min-h-0 flex-col" data-sandbox-design-left-sidebar>
       <SidebarChromeHeader isElectron={isElectron} />
-      <div className="px-2.5 pb-2">
+      <div className="px-2.5 pb-1.5">
+        <DesignModeToggle fullWidth />
+      </div>
+      <div className="flex flex-col gap-1.5 px-2.5 pb-2">
         <div
           role="tablist"
           aria-label={gt`Design panels`}
@@ -347,6 +380,33 @@ export function DesignLeftSidebar() {
               </button>
             );
           })}
+        </div>
+        <div className="flex h-7 items-center gap-1.5 rounded-md border border-border/60 bg-background/60 px-2 text-xs text-muted-foreground focus-within:border-primary/60 focus-within:text-foreground">
+          <SearchIcon className="size-3.5 shrink-0 opacity-70" />
+          <input
+            type="search"
+            value={searchQuery}
+            onChange={(event) => setSearchQuery(event.currentTarget.value)}
+            placeholder={
+              activeTab === "layers"
+                ? gt`Search layers…`
+                : activeTab === "pages"
+                  ? gt`Search pages…`
+                  : gt`Search blocks…`
+            }
+            aria-label={gt`Filter design panel`}
+            className="min-w-0 flex-1 bg-transparent text-xs text-foreground placeholder:text-muted-foreground outline-none"
+          />
+          {searchQuery ? (
+            <button
+              type="button"
+              onClick={() => setSearchQuery("")}
+              aria-label={gt`Clear filter`}
+              className="rounded p-0.5 text-muted-foreground hover:bg-muted hover:text-foreground"
+            >
+              <XIcon className="size-3" />
+            </button>
+          ) : null}
         </div>
       </div>
 
@@ -465,50 +525,60 @@ export function DesignLeftSidebar() {
 
           {activeTab === "insert" ? (
             <div className="flex flex-col gap-3">
-              {(["Layout", "Typography", "Interactive"] as const).map((group) => (
-                <div key={group} className="flex flex-col gap-1">
-                  <div className="px-1 text-3xs font-semibold tracking-wider text-muted-foreground uppercase">
-                    {m(INSERT_GROUP_LABELS[group])}
-                  </div>
-                  <div className="grid grid-cols-1 gap-1">
-                    {INSERT_PRESETS.filter((item) => item.group === group).map((item) => {
-                      const Icon =
-                        group === "Layout"
-                          ? LayoutGridIcon
-                          : group === "Typography"
-                            ? TypeIcon
-                            : SquareIcon;
-                      return (
-                        <button
-                          key={item.id}
-                          type="button"
-                          draggable
-                          onDragStart={(event) => {
-                            event.dataTransfer.setData(
-                              "application/x-sandbox-insert",
-                              JSON.stringify({ kind: item.id, promptHint: item.promptHint }),
-                            );
-                          }}
-                          onClick={() => requestDesignInsert(item.id, item.promptHint)}
-                          className="flex items-center gap-2 rounded-md border border-border/60 bg-background/70 px-2 py-1.5 text-left transition-colors hover:border-primary/50 hover:bg-muted/50"
-                        >
-                          <span className="flex size-6 shrink-0 items-center justify-center rounded bg-muted/70 text-muted-foreground">
-                            <Icon className="size-3.5" />
-                          </span>
-                          <span className="min-w-0 flex-1">
-                            <span className="block truncate text-xs font-medium text-foreground">
-                              {m(item.label)}
+              {(["Layout", "Typography", "Interactive"] as const).map((group) => {
+                const groupItems = INSERT_PRESETS.filter(
+                  (item) =>
+                    item.group === group &&
+                    (!normalizedQuery ||
+                      m(item.label).toLowerCase().includes(normalizedQuery) ||
+                      m(item.description).toLowerCase().includes(normalizedQuery)),
+                );
+                if (groupItems.length === 0) return null;
+                return (
+                  <div key={group} className="flex flex-col gap-1">
+                    <div className="px-1 text-3xs font-semibold tracking-wider text-muted-foreground uppercase">
+                      {m(INSERT_GROUP_LABELS[group])}
+                    </div>
+                    <div className="grid grid-cols-1 gap-1">
+                      {groupItems.map((item) => {
+                        const Icon =
+                          group === "Layout"
+                            ? LayoutGridIcon
+                            : group === "Typography"
+                              ? TypeIcon
+                              : SquareIcon;
+                        return (
+                          <button
+                            key={item.id}
+                            type="button"
+                            draggable
+                            onDragStart={(event) => {
+                              event.dataTransfer.setData(
+                                "application/x-sandbox-insert",
+                                JSON.stringify({ kind: item.id, promptHint: item.promptHint }),
+                              );
+                            }}
+                            onClick={() => requestDesignInsert(item.id, item.promptHint)}
+                            className="flex items-center gap-2 rounded-md border border-border/60 bg-background/70 px-2 py-1.5 text-left transition-colors hover:border-primary/50 hover:bg-muted/50"
+                          >
+                            <span className="flex size-6 shrink-0 items-center justify-center rounded bg-muted/70 text-muted-foreground">
+                              <Icon className="size-3.5" />
                             </span>
-                            <span className="block truncate text-3xs text-muted-foreground">
-                              {m(item.description)}
+                            <span className="min-w-0 flex-1">
+                              <span className="block truncate text-xs font-medium text-foreground">
+                                {m(item.label)}
+                              </span>
+                              <span className="block truncate text-3xs text-muted-foreground">
+                                {m(item.description)}
+                              </span>
                             </span>
-                          </span>
-                        </button>
-                      );
-                    })}
+                          </button>
+                        );
+                      })}
+                    </div>
                   </div>
-                </div>
-              ))}
+                );
+              })}
             </div>
           ) : null}
         </div>

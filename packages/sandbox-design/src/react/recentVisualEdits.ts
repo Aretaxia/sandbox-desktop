@@ -5,12 +5,98 @@ export interface VisualEditEntry {
   readonly file: string;
   readonly line: number;
   readonly summary: string;
+  readonly technicalSummary?: string;
+  readonly elementLabel?: string;
   readonly timestamp: number;
 }
 
 const MAX_RECENT_EDITS = 10;
 let recentEdits: ReadonlyArray<VisualEditEntry> = [];
 const listeners = new Set<() => void>();
+
+function capitalize(text: string): string {
+  return text ? text.charAt(0).toUpperCase() + text.slice(1) : text;
+}
+
+function formatReadableDesignPhrase(rawSummary: string): string {
+  const trimmed = rawSummary.trim();
+  const lower = trimmed.toLowerCase();
+
+  if (lower === "clear fill") return "removed background color";
+  if (lower === "reset transform" || lower === "reset position") {
+    return "reset position and rotation";
+  }
+  if (lower === "reorder sibling up") return "moved earlier in its section";
+  if (lower === "reorder sibling down") return "moved later in its section";
+  if (lower.startsWith("reorder block ")) return "reordered inside its container";
+
+  const textMatch = /^edit text ->\s*(.+)$/i.exec(trimmed);
+  if (textMatch?.[1]) return `changed text to ${textMatch[1]}`;
+
+  const moveMatch = /^move \(([^)]+)\)$/i.exec(trimmed);
+  if (moveMatch?.[1]) return `nudged position (${moveMatch[1]})`;
+
+  const arrow = /^([a-z-]+)\s*->\s*(.+)$/i.exec(trimmed);
+  if (!arrow) return trimmed;
+  const prop = (arrow[1] ?? "").toLowerCase();
+  const val = (arrow[2] ?? "").trim();
+
+  switch (prop) {
+    case "padding":
+      return val === "0px" ? "removed inner spacing" : `set inner spacing to ${val}`;
+    case "margin":
+      return val === "0px" ? "removed outer spacing" : `set outer spacing to ${val}`;
+    case "gap":
+      return val === "0px" ? "removed spacing between items" : `set item spacing to ${val}`;
+    case "width":
+      if (val === "100%") return "stretched to full width";
+      if (val === "auto") return "reset width to auto";
+      return `set width to ${val}`;
+    case "height":
+      if (val === "100%") return "stretched to full height";
+      if (val === "auto") return "reset height to auto";
+      return `set height to ${val}`;
+    case "font-size":
+      return `changed text size to ${val}`;
+    case "font-weight":
+      if (val === "700" || val === "800") return "made text bold";
+      if (val === "500" || val === "600") return "made text medium weight";
+      if (val === "300") return "made text light";
+      return "reset text weight to normal";
+    case "text-align":
+      return val === "center" ? "centered text" : `aligned text ${val}`;
+    case "color":
+      return `changed text color to ${val}`;
+    case "fill":
+      return `changed background color to ${val}`;
+    case "radius":
+      if (val === "9999px") return "made corners pill-shaped";
+      if (val === "0px") return "made corners square";
+      return `rounded corners to ${val}`;
+    case "opacity":
+      return `set visibility to ${val}`;
+    case "display":
+      return `switched layout to ${val}`;
+    case "flex-direction":
+      return val === "column" ? "stacked items vertically" : "arranged items side by side";
+    case "align":
+      return `aligned items (${val})`;
+    case "justify":
+      return `spaced items (${val})`;
+    case "position":
+      return `set positioning to ${val}`;
+    case "transform":
+      return `adjusted position/scale (${val})`;
+    default:
+      return trimmed;
+  }
+}
+
+export function humanizeDesignChange(rawSummary: string, elementLabel?: string | null): string {
+  const phrase = formatReadableDesignPhrase(rawSummary);
+  const label = elementLabel?.trim();
+  return label ? `${label}: ${phrase}` : capitalize(phrase);
+}
 
 function emit(): void {
   for (const listener of listeners) {

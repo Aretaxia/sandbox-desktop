@@ -290,6 +290,7 @@ import {
   SidebarThreadGroup,
   useSidebarOutlines,
 } from "./sidebar/SidebarThreadGroup";
+import { DesignModeToggle } from "@sandbox/design/react/DesignModeToggle";
 import { SidebarChromeFooter, SidebarChromeHeader } from "./sidebar/SidebarChrome";
 import { isSidebarUtilityPage } from "./sidebar/mainAppLocation";
 import { onNavigationBlocked } from "../lib/navigationBlockers";
@@ -3498,6 +3499,9 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
   return (
     <SidebarFolderDrop>
       <SidebarChromeHeader isElectron={isElectron} />
+      <div className="px-2.5 pb-1.5">
+        <DesignModeToggle fullWidth />
+      </div>
       <SidebarContent
         ref={sidebarContentRef}
         className="min-h-full"
