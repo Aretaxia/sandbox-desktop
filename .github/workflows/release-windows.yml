@@ -56,6 +56,8 @@ jobs:
 
       - name: Build Windows x64 NSIS installer
         shell: pwsh
+        env:
+          T3CODE_DESKTOP_UNTRUSTED_BUNDLE: "true"
         run: |
           $ErrorActionPreference = "Continue"
           vp run dist:desktop:win:x64 2>&1 | Tee-Object -FilePath build.log
