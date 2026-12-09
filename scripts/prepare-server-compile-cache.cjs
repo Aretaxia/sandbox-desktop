@@ -68,5 +68,19 @@ module.exports = async ({ appOutDir, electronPlatformName, arch, packager }) => 
   }
   if (result.status !== 0)
     throw new Error(`Server compile cache generation failed: ${result.error || result.stderr}`);
+  // On Windows, Defender/OS can briefly hold a handle on the just-exited executable before
+  // electron-builder runs @electron/fuses against it. Wait until it is writable.
+  if (electronPlatformName === "win32") {
+    const deadline = Date.now() + 10_000;
+    while (Date.now() < deadline) {
+      try {
+        const fd = fs.openSync(executable, "r+");
+        fs.closeSync(fd);
+        break;
+      } catch {
+        Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 200);
+      }
+    }
+  }
   console.log("[server-compile-cache] Prepared server bytecode with packaged Electron");
 };
