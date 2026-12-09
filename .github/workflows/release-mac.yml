@@ -1,0 +1,79 @@
+name: Release macOS Desktop
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Release tag to build and attach DMGs to (e.g. v0.1.19). Leave blank to build from the selected branch as an artifact."
+        required: false
+        type: string
+
+permissions:
+  contents: write
+
+jobs:
+  build-mac:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: x64
+            runs_on: macos-26-intel
+            rust_target: x86_64-apple-darwin
+          - arch: arm64
+            runs_on: macos-26
+            rust_target: aarch64-apple-darwin
+    runs-on: ${{ matrix.runs_on }}
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.tag || github.ref }}
+
+      - name: Setup pnpm
+        uses: pnpm/action-setup@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: "26.14.0"
+          cache: "pnpm"
+
+      - name: Install Vite+ CLI and Rust target
+        run: |
+          npm install -g vite-plus
+          if ! command -v rustup >/dev/null 2>&1; then
+            curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y
+            export PATH="$HOME/.cargo/bin:$PATH"
+            echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
+          fi
+          rustup target add ${{ matrix.rust_target }}
+
+      - name: Install dependencies
+        run: vp i --frozen-lockfile
+
+      - name: Build macOS DMG (${{ matrix.arch }})
+        run: vp run dist:desktop:dmg:${{ matrix.arch }}
+
+      - name: Upload DMG artifact (${{ matrix.arch }})
+        uses: actions/upload-artifact@v4
+        with:
+          name: sandbox-mac-${{ matrix.arch }}
+          path: |
+            release/Sandbox-*-${{ matrix.arch }}.dmg
+            release/Sandbox-*-${{ matrix.arch }}.dmg.blockmap
+
+      - name: Attach to GitHub Release
+        if: ${{ startsWith(inputs.tag || github.ref_name, 'v') }}
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ inputs.tag || github.ref_name }}
+          generate_release_notes: true
+          fail_on_unmatched_files: false
+          files: |
+            release/Sandbox-*-${{ matrix.arch }}.dmg
+            release/Sandbox-*-${{ matrix.arch }}.dmg.blockmap
+            release/latest-mac.yml
