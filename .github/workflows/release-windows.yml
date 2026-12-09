@@ -36,11 +36,37 @@ jobs:
           npm install -g vite-plus
           rustup target add x86_64-pc-windows-msvc
 
+      - name: Ensure MSVC Spectre libraries
+        shell: pwsh
+        run: |
+          $vswhere = "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe"
+          $vsPath = & $vswhere -latest -products * -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath
+          $msvcTools = Get-ChildItem (Join-Path $vsPath "VC\Tools\MSVC") -Directory | Sort-Object Name -Descending | Select-Object -First 1
+          if (-not (Test-Path (Join-Path $msvcTools.FullName "lib\spectre\x64"))) {
+            Write-Host "Installing Spectre-mitigated MSVC libraries..."
+            $installer = "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vs_installer.exe"
+            $proc = Start-Process -FilePath $installer -ArgumentList "modify", "--installPath", "`"$vsPath`"", "--add", "Microsoft.VisualStudio.Component.VC.Runtimes.x86.x64.Spectre", "--quiet", "--norestart", "--wait" -Wait -PassThru
+            Write-Host "vs_installer exit code: $($proc.ExitCode)"
+          } else {
+            Write-Host "Spectre libraries already present."
+          }
+
       - name: Install dependencies
         run: vp i --frozen-lockfile
 
       - name: Build Windows x64 NSIS installer
-        run: vp run dist:desktop:win:x64
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Continue"
+          vp run dist:desktop:win:x64 2>&1 | Tee-Object -FilePath build.log
+          $code = $LASTEXITCODE
+          if ($code -ne 0) {
+            "### Build failed (exit $code)" | Out-File -FilePath $env:GITHUB_STEP_SUMMARY -Append -Encoding utf8
+            '```' | Out-File -FilePath $env:GITHUB_STEP_SUMMARY -Append -Encoding utf8
+            Get-Content build.log -Tail 60 | Out-File -FilePath $env:GITHUB_STEP_SUMMARY -Append -Encoding utf8
+            '```' | Out-File -FilePath $env:GITHUB_STEP_SUMMARY -Append -Encoding utf8
+            exit $code
+          }
 
       - name: Publish GitHub Release
         uses: softprops/action-gh-release@v2
