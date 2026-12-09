@@ -2,6 +2,12 @@ import { ArrowUpIcon, BotIcon, XIcon } from "lucide-react";
 import { T, useGT } from "gt-react";
 import { useState } from "react";
 import {
+  clearRecentVisualEdits,
+  formatRecentVisualEditsContext,
+  useRecentVisualEdits,
+} from "@sandbox/design/react/recentVisualEdits";
+import {
+  beginDesignAiReview,
   requestDesignPrompt,
   setDesignSelectedElement,
   useDesignWorkspaceState,
@@ -11,6 +17,7 @@ import { cn } from "~/lib/utils";
 export function DesignFloatingComposer() {
   const gt = useGT();
   const { selectedElement, agentWorking } = useDesignWorkspaceState();
+  const recentEdits = useRecentVisualEdits();
   const [draft, setDraft] = useState("");
 
   const scopeLabel = selectedElement?.label
@@ -32,7 +39,15 @@ export function DesignFloatingComposer() {
       : selectedElement?.label
         ? `[Design target: ${selectedElement.label}]\n`
         : "";
-    requestDesignPrompt(`${contextPrefix}${trimmed}`);
+    const recentContext = formatRecentVisualEditsContext();
+    if (recentContext) {
+      clearRecentVisualEdits();
+    }
+    const fullPrompt = [contextPrefix ? contextPrefix.trimEnd() : null, recentContext, trimmed]
+      .filter(Boolean)
+      .join("\n\n");
+    beginDesignAiReview(trimmed, "");
+    requestDesignPrompt(fullPrompt);
     setDraft("");
   };
 
@@ -79,6 +94,12 @@ export function DesignFloatingComposer() {
           aria-label={gt`Design AI prompt`}
           className="h-7 min-w-0 flex-1 bg-transparent text-xs text-foreground placeholder:text-muted-foreground outline-none"
         />
+
+        {recentEdits.length > 0 ? (
+          <span className="hidden shrink-0 rounded-full bg-muted px-2 py-0.5 text-2xs text-muted-foreground sm:inline">
+            {gt`+${{ count: recentEdits.length }} edits`}
+          </span>
+        ) : null}
 
         {agentWorking ? (
           <span className="shrink-0 rounded-full bg-muted px-2 py-0.5 text-2xs font-medium text-muted-foreground">

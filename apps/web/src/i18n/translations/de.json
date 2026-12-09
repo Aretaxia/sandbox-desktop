@@ -23285,5 +23285,19 @@
   "8a7fde7c3ead39fc": "Review-Leitfaden bereit",
   "6d7f7e9d1c304fbf": "Review-Leitfaden fehlgeschlagen",
   "3c0251c48f1b09b1": "Leitfaden öffnen",
-  "f105ebba00bd4f07": "Review-Leitfaden konnte nicht gestartet werden"
+  "f105ebba00bd4f07": "Review-Leitfaden konnte nicht gestartet werden",
+  "c7dd24f481080571": "Optional: ask AI to align & structure your manual layout edits",
+  "91e9a001f85c8343": "Refine with AI",
+  "98cc1f5da5efdf30": ["+", ["count"], " edits"],
+  "65fd2bc611fe772e": "Search layers…",
+  "3e888d7b56141297": "Search pages…",
+  "1a21af6d895e0c1f": "Search blocks…",
+  "330ce767f7edf8e3": "Filter design panel",
+  "66f913e97eedb754": "Clear filter",
+  "23ca56e0cf658494": ["AI is structuring your design (", ["label"], ")…"],
+  "778becd669cfa027": ["AI changes applied (", ["label"], "): review before continuing"],
+  "1820d5c823cda540": "Hide diff",
+  "ce2a39d5c43765ad": "Review diff",
+  "a51e035ce74eef1f": "Keep",
+  "be6bd8b60197c8a8": "No git diff detected yet. Click Review diff again to refresh."
 }

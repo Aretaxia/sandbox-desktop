@@ -1,8 +1,4 @@
 import * as Equal from "effect/Equal";
-import {
-  clearRecentVisualEdits,
-  formatRecentVisualEditsContext,
-} from "@sandbox/design/react/recentVisualEdits";
 import { msg } from "gt-react";
 import { thrownErrorMessage } from "@t3tools/client-runtime/errors";
 import { m } from "~/i18n/messages";
@@ -1033,15 +1029,7 @@ export function useComposerSend(input: ComposerSendInput) {
       environmentContexts: composerEnvironmentContextsSnapshot,
       messageText: rawMessageTextForSend,
     } = sendSnapshot;
-    const recentVisualEdits = formatRecentVisualEditsContext();
-    const messageTextForSend = recentVisualEdits
-      ? rawMessageTextForSend
-        ? `${rawMessageTextForSend}\n\n${recentVisualEdits}`
-        : recentVisualEdits
-      : rawMessageTextForSend;
-    if (recentVisualEdits) {
-      clearRecentVisualEdits();
-    }
+    const messageTextForSend = rawMessageTextForSend;
     // Until Git status loads the folder counts as a repository, which would refuse a plain
     // folder's worktree send for want of a base branch, so ask once before deciding.
     let projectIsGitRepo = knownIsGitRepo ?? true;

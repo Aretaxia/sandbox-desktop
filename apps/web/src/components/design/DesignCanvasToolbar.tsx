@@ -1,4 +1,5 @@
 import {
+  BotIcon,
   EyeIcon,
   EyeOffIcon,
   LaptopIcon,
@@ -34,11 +35,13 @@ export interface DesignCanvasToolbarProps {
   readonly activeViewportWidth?: number | null;
   readonly canUndo?: boolean;
   readonly canRedo?: boolean;
+  readonly agentWorking?: boolean;
   readonly onNavigate: (url: string) => void;
   readonly onReload: () => void;
   readonly onSelectViewport: (preset: DesignViewportPreset) => void;
   readonly onUndo: () => void;
   readonly onRedo: () => void;
+  readonly onRefineWithAi?: () => void;
 }
 
 export function DesignCanvasToolbar({
@@ -47,11 +50,13 @@ export function DesignCanvasToolbar({
   activeViewportWidth = null,
   canUndo = false,
   canRedo = false,
+  agentWorking = false,
   onNavigate,
   onReload,
   onSelectViewport,
   onUndo,
   onRedo,
+  onRefineWithAi,
 }: DesignCanvasToolbarProps) {
   const gt = useGT();
   const interactionMode = useDesignInteractionMode();
@@ -281,6 +286,25 @@ export function DesignCanvasToolbar({
             {viewportWidthLabel}
           </span>
         </div>
+
+        {!fullPreview && onRefineWithAi ? (
+          <SharedTooltipTrigger
+            label={gt`Optional: ask AI to align & structure your manual layout edits`}
+            render={
+              <button
+                type="button"
+                disabled={agentWorking}
+                onClick={onRefineWithAi}
+                className="inline-flex h-7 items-center gap-1 rounded-lg border border-border/70 bg-muted/50 px-2.5 text-2xs font-medium text-foreground transition-colors hover:border-primary/50 hover:bg-muted disabled:pointer-events-none disabled:opacity-50"
+              />
+            }
+          >
+            <BotIcon className="size-3.5 text-primary" />
+            <span>
+              <T>Refine with AI</T>
+            </span>
+          </SharedTooltipTrigger>
+        ) : null}
 
         {!fullPreview ? (
           <button

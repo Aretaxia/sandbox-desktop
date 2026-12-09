@@ -38,13 +38,21 @@ import {
   resolveElementSource,
   type SourceLocation,
 } from "@sandbox/design/source-map/readSourceAttr";
-import { recordVisualEdit } from "@sandbox/design/react/recentVisualEdits";
 import {
+  clearRecentVisualEdits,
+  formatRecentVisualEditsContext,
+  humanizeDesignChange,
+  recordVisualEdit,
+} from "@sandbox/design/react/recentVisualEdits";
+import {
+  beginDesignAiReview,
+  clearDesignAiReview,
   getDesignWorkspaceState,
   popDesignRedo,
   popDesignUndo,
   pushDesignEditHistory,
   requestDesignLayersRefresh,
+  requestDesignPrompt,
   setDesignActiveUrl,
   setDesignDragMode,
   setDesignFullPreview,
@@ -231,7 +239,7 @@ function postDesignApply(
   onSuccess: (outcome: DesignApplyOutcome) => void,
   authHeaders?: Record<string, string>,
   onError?: (reason: string) => void,
-) {
+): Promise<void> {
   if (!environmentHttpBaseUrl) {
     const reason = m(msg("Preview environment is not connected to save changes."));
     onError?.(reason);
@@ -240,7 +248,7 @@ function postDesignApply(
       title: m(msg("Edit applied in preview only")),
       description: reason,
     });
-    return;
+    return Promise.resolve();
   }
   const run = async () => {
     try {
@@ -306,6 +314,7 @@ function postDesignApply(
     }
   };
   designApplyQueue = designApplyQueue.then(run, run);
+  return designApplyQueue;
 }
 
 function normalizeComputedStyles(
@@ -384,11 +393,12 @@ export function PreviewView({
   const designFullPreview = useDesignFullPreview();
   const designEditingActive =
     designMode && !designFullPreview && designInteractionMode === "design";
-  const { undoStack, redoStack } = useDesignWorkspaceState();
+  const { undoStack, redoStack, aiReview, agentWorking } = useDesignWorkspaceState();
   const selectedDesignElement = useDesignSelectedElement();
   const [selectedDesignSource, setSelectedDesignSource] = useState<SourceLocation | null>(null);
   const [designViewportPreset, setDesignViewportPreset] = useState<DesignViewportPreset>("fill");
   const [designGitDiff, setDesignGitDiff] = useState<string>("");
+  const [showAiDiffPreview, setShowAiDiffPreview] = useState(false);
   const effectiveDesignSource = selectedDesignElement?.source ?? selectedDesignSource;
   const canSendAnnotation =
     useEnvironmentScope(threadRef.environmentId, AuthOrchestrationOperateScope) &&
@@ -481,6 +491,16 @@ export function PreviewView({
     isServerTab && !showEmptyState && !isUnreachable && serverStreamSettledTabId !== runtimeTabId;
   const controller = desktopOverlay?.controller ?? "none";
   const viewport = snapshot?.viewport ?? FILL_PREVIEW_VIEWPORT;
+  const activeDesignViewportPreset: DesignViewportPreset =
+    viewport._tag === "fill"
+      ? "fill"
+      : viewport.width === 1280
+        ? "desktop"
+        : viewport.width === 768
+          ? "tablet"
+          : viewport.width === 390
+            ? "mobile"
+            : designViewportPreset;
   const browserDefaults = useBrowserDefaults();
   // IPC interprets undefined profile ids as all profiles.
   const activeProfileId = snapshot?.profileId ?? DEFAULT_BROWSER_PROFILE_ID;
@@ -1691,19 +1711,23 @@ export function PreviewView({
     outcome: DesignApplyOutcome,
     updateSource = true,
     refreshLayers = true,
+    elementLabel?: string | null,
   ) => {
     setDesignSaveError(null);
     if (updateSource && outcome.resolvedAt && outcome.status !== "css-fallback") {
       setSelectedDesignSource(outcome.resolvedAt);
     }
+    const readableSummary = humanizeDesignChange(summary, elementLabel);
     if (outcome.snapshots.length > 0) {
-      pushDesignEditHistory({ summary, files: outcome.snapshots });
+      pushDesignEditHistory({ summary: readableSummary, files: outcome.snapshots });
     }
     const at = outcome.resolvedAt ?? fallbackAt;
     recordVisualEdit({
       file: at?.file ?? "live-preview",
       line: at?.line ?? 1,
-      summary,
+      summary: readableSummary,
+      technicalSummary: summary,
+      ...(elementLabel ? { elementLabel } : {}),
     });
     refreshDesignDiff();
     if (refreshLayers) {
@@ -1756,7 +1780,15 @@ export function PreviewView({
           fromIndex,
           toIndex,
         },
-        (outcome) => recordDesignPersistOutcome(summary, at, outcome, false),
+        (outcome) =>
+          recordDesignPersistOutcome(
+            summary,
+            at,
+            outcome,
+            false,
+            true,
+            el.displayName ?? el.label ?? el.tagName ?? null,
+          ),
         designAuthHeaders,
         (reason) => {
           setDesignSaveError(reason);
@@ -1836,7 +1868,15 @@ export function PreviewView({
               : {}),
           },
         },
-        (outcome) => recordDesignPersistOutcome(summary, at, outcome, true, false),
+        (outcome) =>
+          recordDesignPersistOutcome(
+            summary,
+            at,
+            outcome,
+            true,
+            false,
+            el.displayName ?? el.label ?? el.tagName ?? null,
+          ),
         designAuthHeaders,
         setDesignSaveError,
       );
@@ -1898,6 +1938,7 @@ export function PreviewView({
     }
     mutateDesignPreview(el.selector, { kind: "css", css });
     const at = el.source ?? selectedDesignSource;
+    const elementLabel = el.displayName ?? el.label ?? el.tagName ?? null;
     if (!activeWorkspaceRoot) {
       notifyPreviewOnlyNoWorkspace();
       return;
@@ -1912,7 +1953,7 @@ export function PreviewView({
         target: buildDesignTarget(el),
         css,
       },
-      (outcome) => recordDesignPersistOutcome(summary, at, outcome, true, false),
+      (outcome) => recordDesignPersistOutcome(summary, at, outcome, true, false, elementLabel),
       designAuthHeaders,
       setDesignSaveError,
     );
@@ -1928,6 +1969,7 @@ export function PreviewView({
     mutateDesignPreview(el.selector, { kind: "text", text: nextText });
     const summary = `edit text -> "${nextText.slice(0, 40)}"`;
     const at = el.source ?? selectedDesignSource;
+    const elementLabel = el.displayName ?? el.label ?? el.tagName ?? null;
     if (!activeWorkspaceRoot) {
       notifyPreviewOnlyNoWorkspace();
       return;
@@ -1943,7 +1985,7 @@ export function PreviewView({
         value: nextText,
         ...(previousText ? { was: previousText } : {}),
       },
-      (outcome) => recordDesignPersistOutcome(summary, at, outcome, false),
+      (outcome) => recordDesignPersistOutcome(summary, at, outcome, false, true, elementLabel),
       designAuthHeaders,
       setDesignSaveError,
     );
@@ -1956,6 +1998,7 @@ export function PreviewView({
       return;
     }
     const at = el.source ?? selectedDesignSource;
+    const elementLabel = el.displayName ?? el.label ?? el.tagName ?? null;
     setSelectedDesignSource(null);
     mutateDesignPreview(el.selector, { kind: "reorder-sibling", direction });
     const summary = `reorder sibling ${direction}`;
@@ -1973,10 +2016,34 @@ export function PreviewView({
         target: buildDesignTarget(el),
         direction,
       },
-      (outcome) => recordDesignPersistOutcome(summary, at, outcome, false),
+      (outcome) => recordDesignPersistOutcome(summary, at, outcome, false, true, elementLabel),
       designAuthHeaders,
       setDesignSaveError,
     );
+  };
+
+  const handleRefineWithAi = () => {
+    const current = getDesignWorkspaceState();
+    const recentContext = formatRecentVisualEditsContext();
+    if (recentContext) {
+      clearRecentVisualEdits();
+    }
+    const targetLine = current.selectedElement?.source
+      ? `Selected element: ${current.selectedElement.displayName ?? current.selectedElement.label ?? "element"} at ${current.selectedElement.source.file}:${current.selectedElement.source.line}`
+      : current.selectedElement?.label
+        ? `Selected element: ${current.selectedElement.label}`
+        : "Scope: current page";
+    const prompt = [
+      `[Refine Design Mode layout, viewport: ${activeDesignViewportPreset}${url ? `, url: ${url}` : ""}]`,
+      targetLine,
+      recentContext,
+      "Please refine and structure these visual edits cleanly into proper responsive layout containers (flex/grid alignment, consistent spacing, no broken overlap) while preserving the exact visual intent.",
+    ]
+      .filter(Boolean)
+      .join("\n\n");
+    beginDesignAiReview("Refine with AI", designGitDiff);
+    setShowAiDiffPreview(false);
+    requestDesignPrompt(prompt);
   };
 
   const handleServerDesignDragEnd = useEffectEvent(
@@ -1995,17 +2062,6 @@ export function PreviewView({
       );
     },
   );
-
-  const activeDesignViewportPreset: DesignViewportPreset =
-    viewport._tag === "fill"
-      ? "fill"
-      : viewport.width === 1280
-        ? "desktop"
-        : viewport.width === 768
-          ? "tablet"
-          : viewport.width === 390
-            ? "mobile"
-            : designViewportPreset;
 
   const lastAppliedServerDesignVersionRef = useRef(0);
   const lastServerOutcomeAtRef = useRef<string | null>(null);
@@ -2200,11 +2256,13 @@ export function PreviewView({
           activeViewportWidth={viewport._tag === "fill" ? null : viewport.width}
           canUndo={undoStack.length > 0}
           canRedo={redoStack.length > 0}
+          agentWorking={agentWorking}
           onNavigate={(next) => void handleSubmitUrl(next)}
           onReload={handleRefresh}
           onSelectViewport={(preset) => {
             applyDesignViewportPreset(preset);
           }}
+          onRefineWithAi={handleRefineWithAi}
           onUndo={() => {
             const entry = popDesignUndo();
             if (!entry || !activeWorkspaceRoot) return;
@@ -2317,6 +2375,49 @@ export function PreviewView({
           }
         />
       )}
+      {designMode && !designFullPreview && aiReview.status !== "idle" ? (
+        <div
+          data-sandbox-ai-review-banner
+          className="flex flex-col border-b border-primary/30 bg-primary/8 px-3 py-1.5 text-xs"
+        >
+          <div className="flex items-center justify-between gap-2">
+            <span className="truncate font-medium text-foreground">
+              {aiReview.status === "running"
+                ? gt`AI is structuring your design (${{ label: aiReview.promptLabel ?? "prompt" }})…`
+                : gt`AI changes applied (${{ label: aiReview.promptLabel ?? "prompt" }}): review before continuing`}
+            </span>
+            <div className="flex shrink-0 items-center gap-1.5">
+              {aiReview.status === "ready" ? (
+                <button
+                  type="button"
+                  onClick={() => {
+                    refreshDesignDiff();
+                    setShowAiDiffPreview((prev) => !prev);
+                  }}
+                  className="rounded border border-border bg-background px-2 py-0.5 text-2xs font-medium text-foreground hover:bg-muted"
+                >
+                  {showAiDiffPreview ? gt`Hide diff` : gt`Review diff`}
+                </button>
+              ) : null}
+              <button
+                type="button"
+                onClick={() => {
+                  setShowAiDiffPreview(false);
+                  clearDesignAiReview();
+                }}
+                className="rounded bg-primary px-2 py-0.5 text-2xs font-medium text-primary-foreground hover:bg-primary/90"
+              >
+                {aiReview.status === "ready" ? gt`Keep` : gt`Dismiss`}
+              </button>
+            </div>
+          </div>
+          {showAiDiffPreview && aiReview.status === "ready" ? (
+            <pre className="mt-1.5 max-h-44 overflow-auto rounded border border-border/70 bg-background/90 p-2 font-mono text-2xs leading-relaxed text-muted-foreground">
+              {designGitDiff || gt`No git diff detected yet. Click Review diff again to refresh.`}
+            </pre>
+          ) : null}
+        </div>
+      ) : null}
       <div className="flex min-h-0 flex-1 overflow-hidden">
         <div ref={serverBodyRef} className="relative min-h-0 flex-1 overflow-hidden">
           {runtimeTabId && snapshot && isServerTab ? (
