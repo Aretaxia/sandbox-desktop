@@ -710,6 +710,30 @@ const make = Effect.gen(function* () {
       }
 
       if (matching.value.requiresConnectApproval === 1 && matching.value.connectApproved === 0) {
+        if (!input?.proofKeyThumbprint) {
+          return yield* new BootstrapCredentialProofKeyMismatchError({});
+        }
+        if (matching.value.proofKeyThumbprint === null) {
+          const bound = yield* pairingLinks
+            .bindConnectRequestProofKey({
+              id: matching.value.id,
+              proofKeyThumbprint: input.proofKeyThumbprint,
+            })
+            .pipe(
+              Effect.mapError(
+                (cause) => new ConnectDevicesError({ operation: "record-request", cause }),
+              ),
+            );
+          if (!bound) {
+            return yield* new BootstrapCredentialProofKeyMismatchError({});
+          }
+          const updated = yield* pairingLinks
+            .getActiveById({ id: matching.value.id, now })
+            .pipe(Effect.mapError((cause) => new BootstrapCredentialLookupError({ cause })));
+          if (Option.isSome(updated)) {
+            yield* emitUpsert(toPairingLink(updated.value));
+          }
+        }
         return yield* new BootstrapCredentialConnectApprovalPendingError({
           pairingLinkId: matching.value.id,
         });

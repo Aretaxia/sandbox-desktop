@@ -526,6 +526,11 @@ export const AuthCreatePairingCredentialInput = Schema.Union([
      * read off a plain-HTTP network is useless to anyone else. Hosts advertise `sessionKeyPairing`.
      */
     bindToSessionKey: Schema.optionalKey(Schema.Literal(true)),
+    /**
+     * Require Desktop approval of the redeeming client's DPoP key before this link can be spent.
+     * The first DPoP client that attempts redemption binds its key and waits for approval.
+     */
+    requireApproval: Schema.optionalKey(Schema.Boolean),
   }),
   Schema.Struct({
     ...pairingCredentialFields,

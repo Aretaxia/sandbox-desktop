@@ -1086,5 +1086,69 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodePlatformCrypto.layer))(
         Effect.provide(layerEnvironmentAuth({ desktopBootstrapToken: "desktop-bootstrap-token" })),
       ),
     );
+
+    it.effect(
+      "binds the first DPoP key on an approval-gated pairing credential and issues a renewable session after approval",
+      () =>
+        Effect.gen(function* () {
+          const serverAuth = yield* EnvironmentAuth.EnvironmentAuth;
+          const mobileKey = makeDpopKey();
+          const attackerKey = makeDpopKey();
+          const issued = yield* serverAuth.issuePairingCredential({
+            label: "Sandbox Mobile",
+            requireApproval: true,
+          });
+
+          // Without a DPoP key, an approval-gated pairing credential is rejected.
+          const withoutDpop = yield* Effect.flip(
+            serverAuth.exchangeBootstrapCredentialForAccessToken(
+              issued.credential,
+              undefined,
+              requestMetadata,
+            ),
+          );
+          expect(withoutDpop._tag).toBe("ServerAuthInvalidCredentialError");
+
+          // First DPoP attempt binds mobileKey and pauses for Desktop approval.
+          const pending = yield* Effect.flip(
+            serverAuth.exchangeBootstrapCredentialForAccessToken(
+              issued.credential,
+              undefined,
+              { ...requestMetadata, label: "Pixel 9", deviceType: "mobile" },
+              { proofKeyThumbprint: mobileKey.thumbprint },
+            ),
+          );
+          expect(pending._tag).toBe("ServerAuthConnectApprovalPendingError");
+
+          // A different device key cannot hijack the bound pending request.
+          const hijacked = yield* Effect.flip(
+            serverAuth.exchangeBootstrapCredentialForAccessToken(
+              issued.credential,
+              undefined,
+              requestMetadata,
+              { proofKeyThumbprint: attackerKey.thumbprint },
+            ),
+          );
+          expect(hijacked._tag).toBe("ServerAuthInvalidCredentialError");
+
+          // Desktop sees the pending request with verification code and approves it.
+          const activeLinks = yield* serverAuth.listPairingLinks();
+          const waiting = activeLinks.find((link) => link.id === issued.id);
+          expect(waiting?.connectDeviceRequest?.verificationCode).toBeTypeOf("string");
+          expect(yield* serverAuth.approveConnectDevice(issued.id)).toBe(true);
+
+          // Mobile retries and receives a DPoP-bound renewable session.
+          const exchanged = yield* serverAuth.exchangeBootstrapCredentialForAccessToken(
+            issued.credential,
+            undefined,
+            { ...requestMetadata, label: "Pixel 9", deviceType: "mobile" },
+            { proofKeyThumbprint: mobileKey.thumbprint },
+          );
+          expect(exchanged.token_type).toBe("DPoP");
+
+          // Revoking the device immediately ends its session.
+          expect(yield* serverAuth.revokeConnectDevice(mobileKey.thumbprint)).toBe(true);
+        }).pipe(Effect.provide(layerEnvironmentAuth())),
+    );
   },
 );

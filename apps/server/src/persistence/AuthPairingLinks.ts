@@ -116,6 +116,12 @@ export const RecordConnectRequestClientInput = Schema.Struct({
 });
 export type RecordConnectRequestClientInput = typeof RecordConnectRequestClientInput.Type;
 
+export const BindConnectRequestProofKeyInput = Schema.Struct({
+  id: Schema.String,
+  proofKeyThumbprint: Schema.String,
+});
+export type BindConnectRequestProofKeyInput = typeof BindConnectRequestProofKeyInput.Type;
+
 const AuthPairingLinkRawDbRow = Schema.Struct({
   id: Schema.String,
   credential: Schema.Unknown,
@@ -163,6 +169,10 @@ export class AuthPairingLinkRepository extends Context.Service<
     /** Keeps the first description a device gave, so it cannot be swapped while someone decides. */
     readonly recordConnectRequestClient: (
       input: RecordConnectRequestClientInput,
+    ) => Effect.Effect<boolean, AuthPairingLinkRepositoryError>;
+    /** Binds the first DPoP key that attempts to redeem an unbound approval-gated link. */
+    readonly bindConnectRequestProofKey: (
+      input: BindConnectRequestProofKeyInput,
     ) => Effect.Effect<boolean, AuthPairingLinkRepositoryError>;
     readonly revokeUnspentByProofKey: (
       input: RevokeUnspentByProofKeyInput,
@@ -253,7 +263,9 @@ export const make = Effect.gen(function* () {
           )
           AND (
             requires_connect_approval = 0
-            OR proof_key_thumbprint IN (SELECT proof_key_thumbprint FROM auth_connect_devices)
+            OR COALESCE(proof_key_thumbprint, ${proofKeyThumbprint}) IN (
+              SELECT proof_key_thumbprint FROM auth_connect_devices
+            )
           )
           AND (${requestedScopes === undefined ? 1 : 0} OR EXISTS (
             SELECT 1
@@ -437,6 +449,22 @@ export const make = Effect.gen(function* () {
       `,
   });
 
+  const bindConnectRequestProofKeyRow = SqlSchema.findAll({
+    Request: BindConnectRequestProofKeyInput,
+    Result: Schema.Struct({ id: Schema.String }),
+    execute: ({ id, proofKeyThumbprint }) =>
+      sql`
+        UPDATE auth_pairing_links
+        SET proof_key_thumbprint = ${proofKeyThumbprint}
+        WHERE id = ${id}
+          AND requires_connect_approval = 1
+          AND revoked_at IS NULL
+          AND consumed_at IS NULL
+          AND (proof_key_thumbprint IS NULL OR proof_key_thumbprint = ${proofKeyThumbprint})
+        RETURNING id AS "id"
+      `,
+  });
+
   const decodeOptionalRow =
     (operation: string) => (rowOption: Option.Option<typeof AuthPairingLinkRawDbRow.Type>) =>
       Option.match(rowOption, {
@@ -482,6 +510,19 @@ export const make = Effect.gen(function* () {
           toPersistenceSqlOrDecodeError(
             "AuthPairingLinkRepository.recordConnectRequestClient:query",
             "AuthPairingLinkRepository.recordConnectRequestClient:encodeRequest",
+            { pairingLinkId: input.id },
+          ),
+        ),
+        Effect.map((rows) => rows.length > 0),
+      );
+
+  const bindConnectRequestProofKey: AuthPairingLinkRepository["Service"]["bindConnectRequestProofKey"] =
+    (input) =>
+      bindConnectRequestProofKeyRow(input).pipe(
+        Effect.mapError(
+          toPersistenceSqlOrDecodeError(
+            "AuthPairingLinkRepository.bindConnectRequestProofKey:query",
+            "AuthPairingLinkRepository.bindConnectRequestProofKey:encodeRequest",
             { pairingLinkId: input.id },
           ),
         ),
@@ -632,6 +673,7 @@ export const make = Effect.gen(function* () {
     getActiveById,
     findPendingConnect,
     recordConnectRequestClient,
+    bindConnectRequestProofKey,
     revokeUnspentByProofKey,
   } satisfies AuthPairingLinkRepository["Service"];
 });

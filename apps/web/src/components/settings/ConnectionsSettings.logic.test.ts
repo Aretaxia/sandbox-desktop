@@ -5,6 +5,7 @@ import {
   selectQrEndpointOption,
   togglePairingScopeSelection,
 } from "./ConnectionsSettings.logic";
+import { buildSandboxMobilePairingLinks, collectSandboxMobileRoutes } from "./pairingUrls";
 
 describe("togglePairingScopeSelection", () => {
   it.each([
@@ -83,5 +84,68 @@ describe("isServerNetworkAccessible", () => {
     { authPolicy: "loopback-browser", directEndpoints: served, expected: true },
   ] as const)("$authPolicy with $directEndpoints.length endpoints", (row) => {
     expect(isServerNetworkAccessible(row)).toBe(row.expected);
+  });
+});
+
+describe("buildSandboxMobilePairingLinks", () => {
+  it("excludes loopback/unavailable endpoints, orders LAN -> Tailscale -> Relay, and puts token in fragment", () => {
+    const routes = collectSandboxMobileRoutes({
+      endpoints: [
+        {
+          id: "loopback",
+          label: "Loopback",
+          provider: { id: "desktop-core", label: "Local", kind: "core", isAddon: false },
+          httpBaseUrl: "http://127.0.0.1:3773",
+          wsBaseUrl: "ws://127.0.0.1:3773",
+          reachability: "loopback",
+          compatibility: { hostedHttpsApp: "mixed-content-blocked", desktopApp: "compatible" },
+          source: "desktop-core",
+          status: "available",
+        },
+        {
+          id: "tailscale-https",
+          label: "Tailscale HTTPS",
+          provider: { id: "tailscale", label: "Tailscale", kind: "private-network", isAddon: true },
+          httpBaseUrl: "https://zephyr.tailnet.ts.net/",
+          wsBaseUrl: "wss://zephyr.tailnet.ts.net/",
+          reachability: "private-network",
+          compatibility: { hostedHttpsApp: "compatible", desktopApp: "compatible" },
+          source: "desktop-addon",
+          status: "available",
+        },
+        {
+          id: "lan-1",
+          label: "LAN",
+          provider: { id: "desktop-core", label: "LAN", kind: "core", isAddon: false },
+          httpBaseUrl: "http://192.168.1.42:3773/",
+          wsBaseUrl: "ws://192.168.1.42:3773/",
+          reachability: "lan",
+          compatibility: { hostedHttpsApp: "mixed-content-blocked", desktopApp: "compatible" },
+          source: "desktop-core",
+          status: "available",
+        },
+      ],
+      tunnelHostname: "zephyr.t3coderelay.com",
+    });
+
+    expect(routes).toEqual([
+      { kind: "lan", url: "http://192.168.1.42:3773" },
+      { kind: "tailscale", url: "https://zephyr.tailnet.ts.net" },
+      { kind: "relay", url: "https://zephyr.t3coderelay.com" },
+    ]);
+
+    const links = buildSandboxMobilePairingLinks({
+      environmentId: "env-zephyr",
+      label: "Zephyr",
+      credential: "ABCD-EFGH-IJKL",
+      routes,
+    });
+
+    expect(links.deepLink.startsWith("sandbox://pair?")).toBe(true);
+    expect(links.deepLink).toContain("#token=ABCD-EFGH-IJKL");
+    expect(links.deepLink.split("#")[0]).not.toContain("ABCD-EFGH-IJKL");
+    expect(links.fallbackUrl.startsWith("https://sandbox.aretaxia.com/app/code?pair=")).toBe(true);
+    expect(links.fallbackUrl).toContain("#token=ABCD-EFGH-IJKL");
+    expect(links.fallbackUrl.split("#")[0]).not.toContain("ABCD-EFGH-IJKL");
   });
 });

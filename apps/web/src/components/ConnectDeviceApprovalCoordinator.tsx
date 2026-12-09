@@ -60,15 +60,13 @@ export function ConnectDeviceApprovalCoordinator() {
   const hosts = connected.filter((host) => managed.has(host.environmentId));
   return (
     <>
-      {hosts.map((host) =>
-        host.approvalRequired ? (
-          <ConnectDeviceRequestToasts
-            key={host.environmentId}
-            environmentId={host.environmentId}
-            environmentLabel={host.label}
-          />
-        ) : null,
-      )}
+      {hosts.map((host) => (
+        <ConnectDeviceRequestToasts
+          key={host.environmentId}
+          environmentId={host.environmentId}
+          environmentLabel={host.label}
+        />
+      ))}
       <NewConnectDeviceToast hosts={hosts} />
     </>
   );
