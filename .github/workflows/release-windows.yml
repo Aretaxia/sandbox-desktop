@@ -1,0 +1,53 @@
+name: Release Windows Desktop
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Existing tag to publish (defaults to ref_name)"
+        required: false
+        type: string
+
+permissions:
+  contents: write
+
+jobs:
+  build-windows:
+    runs-on: windows-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup pnpm
+        uses: pnpm/action-setup@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: "26.14.0"
+          cache: "pnpm"
+
+      - name: Install Vite+ CLI and Rust target
+        shell: pwsh
+        run: |
+          npm install -g vite-plus
+          rustup target add x86_64-pc-windows-msvc
+
+      - name: Install dependencies
+        run: vp i --frozen-lockfile
+
+      - name: Build Windows x64 NSIS installer
+        run: vp run dist:desktop:win:x64
+
+      - name: Publish GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ inputs.tag || github.ref_name }}
+          generate_release_notes: true
+          files: |
+            release/Sandbox-*-x64.exe
+            release/Sandbox-*-x64.exe.blockmap
+            release/latest.yml
