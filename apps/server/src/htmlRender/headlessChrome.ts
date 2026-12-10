@@ -525,6 +525,23 @@ const launchBrowser = Effect.fnUntraced(function* (input: {
         sessionId,
       ).pipe(Effect.map(({ data }) => data));
 
+    const printToPdf = (height: number) =>
+      send(
+        "Page.printToPDF",
+        {
+          printBackground: true,
+          paperWidth: width / 96,
+          paperHeight: height / 96,
+          marginTop: 0,
+          marginBottom: 0,
+          marginLeft: 0,
+          marginRight: 0,
+          preferCSSPageSize: false,
+        },
+        Schema.Struct({ data: Schema.String }),
+        sessionId,
+      ).pipe(Effect.map(({ data }) => data));
+
     const consoleMessages = (): ReadonlyArray<ConsoleMessage> =>
       events.omittedConsoleMessages === 0
         ? [...events.consoleMessages]
@@ -541,7 +558,7 @@ const launchBrowser = Effect.fnUntraced(function* (input: {
       Effect.ignore,
     );
 
-    return { load, screenshot, consoleMessages, close };
+    return { load, screenshot, printToPdf, consoleMessages, close };
   });
 
   // Each capture opens one page per browser, so this note belongs to that page alone.
@@ -594,6 +611,57 @@ export const captureHtmlScreenshot = Effect.fn("headlessChrome.captureHtmlScreen
       contentHeight,
       capturedHeight,
       consoleMessages: [...page.consoleMessages(), ...browser.fakeIpNote()],
+    };
+  },
+  Effect.scoped,
+  Effect.timeoutOrElse({
+    duration: CAPTURE_TIMEOUT,
+    orElse: () =>
+      Effect.fail(
+        new HtmlRenderBrowserError({
+          reason: `the page did not finish loading within ${CAPTURE_TIMEOUT}`,
+        }),
+      ),
+  }),
+);
+
+/** Capture a full-resolution PNG or PDF export of an HTML document at explicit pixel dimensions. */
+export const captureHtmlExport = Effect.fn("headlessChrome.captureHtmlExport")(
+  function* (input: {
+    readonly executable: string;
+    readonly noSandbox: boolean;
+    readonly html: string;
+    readonly format: "png" | "pdf";
+    readonly width: number;
+    readonly height?: number | undefined;
+    readonly urlFragment?: string | undefined;
+    readonly appearance?: ThemeAppearance | undefined;
+  }) {
+    const path = yield* Path.Path;
+    const directory = yield* scratchDirectory;
+    const browser = yield* launchBrowser({
+      executable: input.executable,
+      noSandbox: input.noSandbox,
+      profileDirectory: path.join(directory, "profile"),
+    });
+    const page = yield* browser.openPage(input.width, input.appearance ?? "light");
+    const contentHeight = yield* page.load(pageBody(input.html), input.urlFragment ?? "");
+    const targetHeight = Math.max(
+      1,
+      Math.min(
+        input.height && input.height > 0 ? Math.round(input.height) : contentHeight,
+        MAX_CAPTURE_HEIGHT,
+      ),
+    );
+    const dataBase64 =
+      input.format === "pdf"
+        ? yield* page.printToPdf(targetHeight)
+        : yield* page.screenshot(targetHeight);
+    return {
+      format: input.format,
+      dataBase64,
+      width: input.width,
+      height: targetHeight,
     };
   },
   Effect.scoped,

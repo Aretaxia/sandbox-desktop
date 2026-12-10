@@ -806,6 +806,9 @@ const DESIGN_PAGE_HELPERS = `
       computedStyles: readComputedStyles(target),
       rect: normRect,
       siblingLayout,
+      locked: target.getAttribute("data-sandbox-locked") === "true",
+      hidden: target.getAttribute("data-sandbox-hidden") === "true",
+      imageSrc: target.tagName === "IMG" ? target.getAttribute("src") : null,
       viewportWidth: vw,
       viewportHeight: vh,
     };
@@ -860,6 +863,8 @@ export interface ServerBrowserDesignLayerNode {
   readonly isWrapper?: boolean | undefined;
   readonly className?: string;
   readonly selector?: string;
+  readonly locked?: boolean | undefined;
+  readonly hidden?: boolean | undefined;
   readonly source?: ServerBrowserDesignSource | null;
   readonly children?: ReadonlyArray<ServerBrowserDesignLayerNode>;
 }
@@ -906,6 +911,9 @@ export interface ServerBrowserDesignPickedElement {
   readonly computedStyles?: ServerBrowserDesignComputedStyles | null | undefined;
   readonly rect?: ServerBrowserDesignRect | null;
   readonly siblingLayout?: ServerBrowserDesignSiblingLayout | null | undefined;
+  readonly locked?: boolean | undefined;
+  readonly hidden?: boolean | undefined;
+  readonly imageSrc?: string | null | undefined;
   readonly viewportWidth?: number | undefined;
   readonly viewportHeight?: number | undefined;
 }
@@ -918,11 +926,19 @@ export interface ServerBrowserDesignPageContext {
 
 export interface ServerBrowserDesignMutateResult {
   readonly ok: boolean;
+  readonly deleted?: boolean | undefined;
   readonly selector?: string | null | undefined;
+  readonly label?: string | null | undefined;
+  readonly displayName?: string | null | undefined;
+  readonly tagName?: string | null | undefined;
   readonly rect?: ServerBrowserDesignRect | null | undefined;
   readonly siblingLayout?: ServerBrowserDesignSiblingLayout | null | undefined;
   readonly computedStyles?: ServerBrowserDesignComputedStyles | null | undefined;
   readonly textContent?: string | null | undefined;
+  readonly locked?: boolean | undefined;
+  readonly hidden?: boolean | undefined;
+  readonly imageSrc?: string | null | undefined;
+  readonly documentHtml?: string | undefined;
 }
 
 export class ServerBrowser extends Context.Service<
@@ -992,11 +1008,23 @@ export class ServerBrowser extends Context.Service<
       readonly threadId: string;
       readonly tabId: string;
       readonly selector: string;
-      readonly kind: "css" | "text" | "reorder-sibling";
+      readonly kind:
+        | "css"
+        | "text"
+        | "reorder-sibling"
+        | "lock"
+        | "hide"
+        | "duplicate"
+        | "delete"
+        | "image";
       readonly css?: Readonly<Record<string, string>> | undefined;
       readonly text?: string | undefined;
       readonly direction?: "up" | "down" | undefined;
       readonly toIndex?: number | undefined;
+      readonly locked?: boolean | undefined;
+      readonly hidden?: boolean | undefined;
+      readonly imageSrc?: string | undefined;
+      readonly captureHtml?: boolean | undefined;
     }) => Effect.Effect<ServerBrowserDesignMutateResult>;
   }
 >()("t3/preview/ServerBrowser") {}
@@ -4891,6 +4919,8 @@ const make = Effect.gen(function* () {
                 if (mapped) children.push(mapped);
               }
             }
+            const locked = el.getAttribute("data-sandbox-locked") === "true";
+            const hidden = el.getAttribute("data-sandbox-hidden") === "true";
             return {
               id,
               tag,
@@ -4902,6 +4932,8 @@ const make = Effect.gen(function* () {
               ...(isWrapper ? { isWrapper: true } : {}),
               ...(className ? { className } : {}),
               selector: buildSelector(el),
+              ...(locked ? { locked: true } : {}),
+              ...(hidden ? { hidden: true } : {}),
               ...(source ? { source } : {}),
               ...(children.length > 0 ? { children } : {}),
             };
@@ -5048,11 +5080,23 @@ const make = Effect.gen(function* () {
     readonly threadId: string;
     readonly tabId: string;
     readonly selector: string;
-    readonly kind: "css" | "text" | "reorder-sibling";
+    readonly kind:
+      | "css"
+      | "text"
+      | "reorder-sibling"
+      | "lock"
+      | "hide"
+      | "duplicate"
+      | "delete"
+      | "image";
     readonly css?: Readonly<Record<string, string>> | undefined;
     readonly text?: string | undefined;
     readonly direction?: "up" | "down" | undefined;
     readonly toIndex?: number | undefined;
+    readonly locked?: boolean | undefined;
+    readonly hidden?: boolean | undefined;
+    readonly imageSrc?: string | undefined;
+    readonly captureHtml?: boolean | undefined;
   }): Effect.Effect<ServerBrowserDesignMutateResult> =>
     Effect.tryPromise({
       try: async () => {
@@ -5065,15 +5109,29 @@ const make = Effect.gen(function* () {
           typeof input.toIndex === "number" && Number.isInteger(input.toIndex)
             ? String(input.toIndex)
             : "null";
-        const kindLiteral =
-          input.kind === "css" ? '"css"' : input.kind === "text" ? '"text"' : '"reorder-sibling"';
+        const kindLiteral = JSON.stringify(input.kind);
+        const lockedLiteral = typeof input.locked === "boolean" ? String(input.locked) : "null";
+        const hiddenLiteral = typeof input.hidden === "boolean" ? String(input.hidden) : "null";
+        const imageSrcLiteral =
+          input.imageSrc !== undefined ? `"${escapeJsString(input.imageSrc)}"` : "null";
+        const captureHtmlLiteral = input.captureHtml ? "true" : "false";
         return await tab.page.evaluate<ServerBrowserDesignMutateResult>(
-          `((selector, kind, css, text, direction, toIndex) => {
+          `((selector, kind, css, text, direction, toIndex, locked, hidden, imageSrc, captureHtml) => {
             ${DESIGN_PAGE_HELPERS}
+            const serializeCleanHtml = () => {
+              if (!captureHtml) return undefined;
+              const clone = document.documentElement.cloneNode(true);
+              if (clone && clone instanceof HTMLElement) {
+                clone.querySelectorAll("#__sandbox_design_highlight__, #__sandbox_design_hover__, script[data-sandbox-artboard-reload]").forEach((n) => n.remove());
+                return "<!doctype html>\\n" + clone.outerHTML;
+              }
+              return undefined;
+            };
             const el = document.querySelector(selector);
             if (!el || !(el instanceof HTMLElement || el instanceof SVGElement)) {
               return { ok: false };
             }
+            let targetEl = el;
             if (kind === "css" && css && typeof css === "object") {
               for (const [prop, val] of Object.entries(css)) {
                 if (val === "") {
@@ -5125,17 +5183,64 @@ const make = Effect.gen(function* () {
                 while (next && !isVisual(next)) next = next.nextElementSibling;
                 if (next) parent.insertBefore(next, el);
               }
+            } else if (kind === "lock") {
+              const nextLocked = typeof locked === "boolean" ? locked : el.getAttribute("data-sandbox-locked") !== "true";
+              if (nextLocked) {
+                el.setAttribute("data-sandbox-locked", "true");
+              } else {
+                el.removeAttribute("data-sandbox-locked");
+              }
+            } else if (kind === "hide") {
+              const nextHidden = typeof hidden === "boolean" ? hidden : el.getAttribute("data-sandbox-hidden") !== "true";
+              if (nextHidden) {
+                el.setAttribute("data-sandbox-hidden", "true");
+                el.style.setProperty("display", "none", "important");
+              } else {
+                el.removeAttribute("data-sandbox-hidden");
+                el.style.removeProperty("display");
+              }
+            } else if (kind === "duplicate" && el.parentElement) {
+              const clone = el.cloneNode(true);
+              if (clone instanceof HTMLElement || clone instanceof SVGElement) {
+                if (clone.id) clone.removeAttribute("id");
+                el.parentElement.insertBefore(clone, el.nextElementSibling);
+                targetEl = clone;
+              }
+            } else if (kind === "delete") {
+              if (el.tagName === "BODY" || el.tagName === "HTML" || el.getAttribute("data-sandbox-artboard") === "true") {
+                return { ok: false };
+              }
+              el.remove();
+              return {
+                ok: true,
+                deleted: true,
+                selector: null,
+                documentHtml: serializeCleanHtml(),
+              };
+            } else if (kind === "image" && typeof imageSrc === "string") {
+              if (el.tagName === "IMG") {
+                el.setAttribute("src", imageSrc);
+              } else {
+                el.style.setProperty("background-image", 'url("' + imageSrc + '")', "important");
+              }
             }
-            const picked = buildPickedPayload(el);
+            const picked = buildPickedPayload(targetEl);
             return {
               ok: true,
               selector: picked.selector,
+              label: picked.label,
+              displayName: picked.displayName,
+              tagName: picked.tagName,
               rect: picked.rect ?? null,
               siblingLayout: picked.siblingLayout ?? null,
               computedStyles: picked.computedStyles ?? null,
               textContent: picked.textContent ?? null,
+              locked: picked.locked ?? false,
+              hidden: picked.hidden ?? false,
+              imageSrc: picked.imageSrc ?? null,
+              documentHtml: serializeCleanHtml(),
             };
-          })("${escapeJsString(input.selector)}", ${kindLiteral}, ${cssLiteral}, ${textLiteral}, ${dirLiteral}, ${toIndexLiteral})`,
+          })("${escapeJsString(input.selector)}", ${kindLiteral}, ${cssLiteral}, ${textLiteral}, ${dirLiteral}, ${toIndexLiteral}, ${lockedLiteral}, ${hiddenLiteral}, ${imageSrcLiteral}, ${captureHtmlLiteral})`,
         );
       },
       catch: () => ({ ok: false }),

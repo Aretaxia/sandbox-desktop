@@ -14,6 +14,7 @@ import {
 } from "effect/http";
 
 import { authenticateRawRouteWithScope } from "../http.ts";
+import * as HtmlRender from "../htmlRender/HtmlRender.ts";
 import * as SandboxDesignService from "./SandboxDesignService.ts";
 import * as ServerBrowser from "./ServerBrowser.ts";
 
@@ -49,11 +50,62 @@ const decodeSandboxDesignMutateRequest = Schema.decodeUnknownEffect(
     threadId: Schema.String,
     tabId: Schema.String,
     selector: Schema.String,
-    kind: Schema.Literals(["css", "text", "reorder-sibling"]),
+    kind: Schema.Literals([
+      "css",
+      "text",
+      "reorder-sibling",
+      "lock",
+      "hide",
+      "duplicate",
+      "delete",
+      "image",
+    ]),
     css: Schema.optional(Schema.Record(Schema.String, Schema.String)),
     text: Schema.optional(Schema.String),
     direction: Schema.optional(Schema.Literals(["up", "down"])),
     toIndex: Schema.optional(Schema.Number),
+    locked: Schema.optional(Schema.Boolean),
+    hidden: Schema.optional(Schema.Boolean),
+    imageSrc: Schema.optional(Schema.String),
+    captureHtml: Schema.optional(Schema.Boolean),
+  }),
+);
+
+const decodeArtboardCreateRequest = Schema.decodeUnknownEffect(
+  Schema.Struct({
+    scope: Schema.Literals(["project", "studio"]),
+    workspaceRoot: Schema.optional(Schema.NullOr(Schema.String)),
+    title: Schema.optional(Schema.String),
+    preset: Schema.optional(Schema.Literals(["1:1", "4:5", "16:9", "og", "a4", "custom"])),
+    width: Schema.optional(Schema.Number),
+    height: Schema.optional(Schema.Number),
+    initialImageSrc: Schema.optional(Schema.String),
+  }),
+);
+
+const decodeArtboardDeleteRequest = Schema.decodeUnknownEffect(
+  Schema.Struct({
+    scope: Schema.Literals(["project", "studio"]),
+    fileName: Schema.String,
+    workspaceRoot: Schema.optional(Schema.NullOr(Schema.String)),
+  }),
+);
+
+const decodeArtboardSaveRequest = Schema.decodeUnknownEffect(
+  Schema.Struct({
+    scope: Schema.Literals(["project", "studio"]),
+    fileName: Schema.String,
+    html: Schema.String,
+    workspaceRoot: Schema.optional(Schema.NullOr(Schema.String)),
+  }),
+);
+
+const decodeArtboardExportRequest = Schema.decodeUnknownEffect(
+  Schema.Struct({
+    scope: Schema.Literals(["project", "studio"]),
+    fileName: Schema.String,
+    format: Schema.Literals(["png", "svg", "pdf"]),
+    workspaceRoot: Schema.optional(Schema.NullOr(Schema.String)),
   }),
 );
 
@@ -61,6 +113,14 @@ const decodeSandboxDesignStatePostRequest = Schema.decodeUnknownEffect(
   Schema.Struct({
     threadId: Schema.String,
     patch: SandboxDesignStatePatch,
+  }),
+);
+
+const decodeSandboxDesignPreviewServerRequest = Schema.decodeUnknownEffect(
+  Schema.Struct({
+    action: Schema.Literals(["status", "ensure", "stop", "restart"]),
+    workspaceRoot: Schema.String,
+    command: Schema.optional(Schema.String),
   }),
 );
 
@@ -93,6 +153,7 @@ export const routeLayer = HttpRouter.use((router) =>
   Effect.gen(function* () {
     const browser = yield* ServerBrowser.ServerBrowser;
     const designService = yield* SandboxDesignService.SandboxDesignService;
+    const htmlRender = yield* HtmlRender.HtmlRender;
 
     const layersHandler = withDesignRoute(
       (json, svc) =>
@@ -221,6 +282,285 @@ export const routeLayer = HttpRouter.use((router) =>
       }),
     );
 
+    const previewServerHandler = Effect.gen(function* () {
+      const request = yield* HttpServerRequest.HttpServerRequest;
+      const rawBody = yield* request.json;
+      const payload = yield* decodeSandboxDesignPreviewServerRequest(rawBody);
+      yield* authenticateRawRouteWithScope(
+        payload.action === "status" ? AuthOrchestrationReadScope : AuthOrchestrationOperateScope,
+      );
+      const snapshot =
+        payload.action === "status"
+          ? yield* designService.getPreviewServerStatus(payload.workspaceRoot)
+          : payload.action === "stop"
+            ? yield* designService.stopPreviewServer(payload.workspaceRoot)
+            : payload.action === "restart"
+              ? yield* designService.restartPreviewServer({
+                  workspaceRoot: payload.workspaceRoot,
+                  command: payload.command,
+                })
+              : yield* designService.ensurePreviewServer({
+                  workspaceRoot: payload.workspaceRoot,
+                  command: payload.command,
+                });
+      return HttpServerResponse.jsonUnsafe({ ok: true, server: snapshot }, { status: 200 });
+    }).pipe(
+      Effect.catchTags({
+        EnvironmentAuthInvalidError: HttpServerRespondable.toResponse,
+        EnvironmentInternalError: HttpServerRespondable.toResponse,
+        EnvironmentScopeRequiredError: HttpServerRespondable.toResponse,
+        SandboxDesignWorkspaceLockError: (error) =>
+          Effect.succeed(
+            HttpServerResponse.jsonUnsafe({ ok: false, error: error.message }, { status: 403 }),
+          ),
+      }),
+      Effect.orElseSucceed(() =>
+        HttpServerResponse.jsonUnsafe({ ok: false, error: "Invalid request" }, { status: 400 }),
+      ),
+    );
+
+    const authorizeArtboardRead = (url: URL) =>
+      designService.verifyArtboardToken(url.searchParams.get("token"))
+        ? Effect.void
+        : authenticateRawRouteWithScope(AuthOrchestrationReadScope);
+
+    const listArtboardsHandler = Effect.gen(function* () {
+      yield* authenticateRawRouteWithScope(AuthOrchestrationReadScope);
+      const request = yield* HttpServerRequest.HttpServerRequest;
+      const url = new URL(request.url, "http://localhost");
+      const workspaceRoot = url.searchParams.get("workspaceRoot")?.trim() || null;
+      const artboards = yield* designService.listArtboards(workspaceRoot);
+      return HttpServerResponse.jsonUnsafe({ ok: true, artboards }, { status: 200 });
+    }).pipe(
+      Effect.catchTags({
+        EnvironmentAuthInvalidError: HttpServerRespondable.toResponse,
+        EnvironmentInternalError: HttpServerRespondable.toResponse,
+        EnvironmentScopeRequiredError: HttpServerRespondable.toResponse,
+        SandboxDesignWorkspaceLockError: (error) =>
+          Effect.succeed(
+            HttpServerResponse.jsonUnsafe({ ok: false, error: error.message }, { status: 403 }),
+          ),
+      }),
+    );
+
+    const createArtboardHandler = Effect.gen(function* () {
+      yield* authenticateRawRouteWithScope(AuthOrchestrationOperateScope);
+      const request = yield* HttpServerRequest.HttpServerRequest;
+      const rawBody = yield* request.json;
+      const payload = yield* decodeArtboardCreateRequest(rawBody);
+      const artboard = yield* designService.createArtboard(payload);
+      return HttpServerResponse.jsonUnsafe({ ok: true, artboard }, { status: 200 });
+    }).pipe(
+      Effect.catchTags({
+        EnvironmentAuthInvalidError: HttpServerRespondable.toResponse,
+        EnvironmentInternalError: HttpServerRespondable.toResponse,
+        EnvironmentScopeRequiredError: HttpServerRespondable.toResponse,
+        SandboxDesignWorkspaceLockError: (error) =>
+          Effect.succeed(
+            HttpServerResponse.jsonUnsafe({ ok: false, error: error.message }, { status: 403 }),
+          ),
+        SandboxDesignArtboardError: (error) =>
+          Effect.succeed(
+            HttpServerResponse.jsonUnsafe({ ok: false, error: error.message }, { status: 400 }),
+          ),
+      }),
+      Effect.orElseSucceed(() =>
+        HttpServerResponse.jsonUnsafe({ ok: false, error: "Invalid request" }, { status: 400 }),
+      ),
+    );
+
+    const deleteArtboardHandler = Effect.gen(function* () {
+      yield* authenticateRawRouteWithScope(AuthOrchestrationOperateScope);
+      const request = yield* HttpServerRequest.HttpServerRequest;
+      const rawBody = yield* request.json;
+      const payload = yield* decodeArtboardDeleteRequest(rawBody);
+      yield* designService.deleteArtboard(payload);
+      return HttpServerResponse.jsonUnsafe({ ok: true }, { status: 200 });
+    }).pipe(
+      Effect.catchTags({
+        EnvironmentAuthInvalidError: HttpServerRespondable.toResponse,
+        EnvironmentInternalError: HttpServerRespondable.toResponse,
+        EnvironmentScopeRequiredError: HttpServerRespondable.toResponse,
+        SandboxDesignWorkspaceLockError: (error) =>
+          Effect.succeed(
+            HttpServerResponse.jsonUnsafe({ ok: false, error: error.message }, { status: 403 }),
+          ),
+        SandboxDesignArtboardError: (error) =>
+          Effect.succeed(
+            HttpServerResponse.jsonUnsafe({ ok: false, error: error.message }, { status: 400 }),
+          ),
+      }),
+      Effect.orElseSucceed(() =>
+        HttpServerResponse.jsonUnsafe({ ok: false, error: "Invalid request" }, { status: 400 }),
+      ),
+    );
+
+    const saveArtboardHandler = Effect.gen(function* () {
+      yield* authenticateRawRouteWithScope(AuthOrchestrationOperateScope);
+      const request = yield* HttpServerRequest.HttpServerRequest;
+      const rawBody = yield* request.json;
+      const payload = yield* decodeArtboardSaveRequest(rawBody);
+      const artboard = yield* designService.saveArtboardHtml(payload);
+      return HttpServerResponse.jsonUnsafe({ ok: true, artboard }, { status: 200 });
+    }).pipe(
+      Effect.catchTags({
+        EnvironmentAuthInvalidError: HttpServerRespondable.toResponse,
+        EnvironmentInternalError: HttpServerRespondable.toResponse,
+        EnvironmentScopeRequiredError: HttpServerRespondable.toResponse,
+        SandboxDesignWorkspaceLockError: (error) =>
+          Effect.succeed(
+            HttpServerResponse.jsonUnsafe({ ok: false, error: error.message }, { status: 403 }),
+          ),
+        SandboxDesignArtboardError: (error) =>
+          Effect.succeed(
+            HttpServerResponse.jsonUnsafe({ ok: false, error: error.message }, { status: 400 }),
+          ),
+      }),
+      Effect.orElseSucceed(() =>
+        HttpServerResponse.jsonUnsafe({ ok: false, error: "Invalid request" }, { status: 400 }),
+      ),
+    );
+
+    const artboardFileHandler = Effect.gen(function* () {
+      const request = yield* HttpServerRequest.HttpServerRequest;
+      const url = new URL(request.url, "http://localhost");
+      yield* authorizeArtboardRead(url);
+      const prefix = "/api/sandbox-design/artboard-file/";
+      const rest = url.pathname.slice(prefix.length);
+      const slashIndex = rest.indexOf("/");
+      if (slashIndex <= 0) {
+        return HttpServerResponse.text("Not Found", { status: 404 });
+      }
+      const rawScope = rest.slice(0, slashIndex);
+      if (rawScope !== "project" && rawScope !== "studio") {
+        return HttpServerResponse.text("Not Found", { status: 404 });
+      }
+      const fileName = decodeURIComponent(rest.slice(slashIndex + 1));
+      const workspaceRoot = url.searchParams.get("workspaceRoot")?.trim() || null;
+      const doc = yield* designService.readArtboardDocument({
+        scope: rawScope,
+        fileName,
+        workspaceRoot,
+      });
+      return HttpServerResponse.text(doc.servedContent, {
+        status: 200,
+        contentType: doc.summary.format === "svg" ? "image/svg+xml" : "text/html",
+        headers: {
+          "cache-control": "no-store",
+        },
+      });
+    }).pipe(
+      Effect.catchTags({
+        EnvironmentAuthInvalidError: HttpServerRespondable.toResponse,
+        EnvironmentInternalError: HttpServerRespondable.toResponse,
+        EnvironmentScopeRequiredError: HttpServerRespondable.toResponse,
+        SandboxDesignWorkspaceLockError: (error) =>
+          Effect.succeed(HttpServerResponse.text(error.message, { status: 403 })),
+        SandboxDesignArtboardError: () =>
+          Effect.succeed(HttpServerResponse.text("Not Found", { status: 404 })),
+      }),
+      Effect.orElseSucceed(() => HttpServerResponse.text("Bad Request", { status: 400 })),
+    );
+
+    const artboardEventsHandler = Effect.gen(function* () {
+      const request = yield* HttpServerRequest.HttpServerRequest;
+      const url = new URL(request.url, "http://localhost");
+      yield* authorizeArtboardRead(url);
+      const rawScope = url.searchParams.get("scope");
+      const fileName = url.searchParams.get("fileName")?.trim() ?? "";
+      const workspaceRoot = url.searchParams.get("workspaceRoot")?.trim() || null;
+      if ((rawScope !== "project" && rawScope !== "studio") || !fileName) {
+        return HttpServerResponse.jsonUnsafe(
+          { ok: false, error: "scope and fileName are required" },
+          { status: 400 },
+        );
+      }
+      const encoder = new TextEncoder();
+      const body = Stream.concat(
+        Stream.make(encoder.encode(": connected\n\n")),
+        designService
+          .watchArtboardEvents({ scope: rawScope, fileName, workspaceRoot })
+          .pipe(Stream.map((ev) => encoder.encode(`event: ${ev.type}\ndata: {}\n\n`))),
+      );
+      return HttpServerResponse.stream(body, {
+        status: 200,
+        contentType: "text/event-stream",
+        headers: {
+          "cache-control": "no-cache",
+          connection: "keep-alive",
+        },
+      });
+    }).pipe(
+      Effect.catchTags({
+        EnvironmentAuthInvalidError: HttpServerRespondable.toResponse,
+        EnvironmentInternalError: HttpServerRespondable.toResponse,
+        EnvironmentScopeRequiredError: HttpServerRespondable.toResponse,
+      }),
+    );
+
+    const exportArtboardHandler = Effect.gen(function* () {
+      yield* authenticateRawRouteWithScope(AuthOrchestrationReadScope);
+      const request = yield* HttpServerRequest.HttpServerRequest;
+      const rawBody = yield* request.json;
+      const payload = yield* decodeArtboardExportRequest(rawBody);
+      const doc = yield* designService.readArtboardDocument({
+        scope: payload.scope,
+        fileName: payload.fileName,
+        workspaceRoot: payload.workspaceRoot,
+      });
+      if (payload.format === "svg") {
+        const svgText =
+          doc.summary.format === "svg"
+            ? doc.content
+            : `<svg xmlns="http://www.w3.org/2000/svg" width="${doc.summary.width}" height="${doc.summary.height}" viewBox="0 0 ${doc.summary.width} ${doc.summary.height}"><foreignObject width="100%" height="100%"><div xmlns="http://www.w3.org/1999/xhtml">${doc.content}</div></foreignObject></svg>`;
+        return HttpServerResponse.jsonUnsafe(
+          {
+            ok: true,
+            format: "svg",
+            mimeType: "image/svg+xml",
+            fileName: `${doc.summary.slug}.svg`,
+            dataBase64: Buffer.from(svgText, "utf8").toString("base64"),
+          },
+          { status: 200 },
+        );
+      }
+      const exported = yield* htmlRender.exportDocument({
+        html: doc.content,
+        format: payload.format,
+        width: doc.summary.width,
+        height: doc.summary.height,
+        appearance: "light",
+        localImages: true,
+      });
+      return HttpServerResponse.jsonUnsafe(
+        {
+          ok: true,
+          format: exported.format,
+          mimeType: exported.mimeType,
+          fileName: `${doc.summary.slug}.${exported.format}`,
+          dataBase64: exported.dataBase64,
+        },
+        { status: 200 },
+      );
+    }).pipe(
+      Effect.catchTags({
+        EnvironmentAuthInvalidError: HttpServerRespondable.toResponse,
+        EnvironmentInternalError: HttpServerRespondable.toResponse,
+        EnvironmentScopeRequiredError: HttpServerRespondable.toResponse,
+        SandboxDesignWorkspaceLockError: (error) =>
+          Effect.succeed(
+            HttpServerResponse.jsonUnsafe({ ok: false, error: error.message }, { status: 403 }),
+          ),
+        SandboxDesignArtboardError: (error) =>
+          Effect.succeed(
+            HttpServerResponse.jsonUnsafe({ ok: false, error: error.message }, { status: 404 }),
+          ),
+      }),
+      Effect.orElseSucceed(() =>
+        HttpServerResponse.jsonUnsafe({ ok: false, error: "Export failed" }, { status: 500 }),
+      ),
+    );
+
     yield* router.add("POST", "/api/sandbox-design/layers", layersHandler);
     yield* router.add("POST", "/api/sandbox-design/pick", pickHandler);
     yield* router.add("POST", "/api/sandbox-design/select", selectHandler);
@@ -228,5 +568,13 @@ export const routeLayer = HttpRouter.use((router) =>
     yield* router.add("GET", "/api/sandbox-design/state", getStateHandler);
     yield* router.add("POST", "/api/sandbox-design/state", postStateHandler);
     yield* router.add("GET", "/api/sandbox-design/events", eventsHandler);
+    yield* router.add("POST", "/api/sandbox-design/preview-server", previewServerHandler);
+    yield* router.add("GET", "/api/sandbox-design/artboards", listArtboardsHandler);
+    yield* router.add("POST", "/api/sandbox-design/artboards", createArtboardHandler);
+    yield* router.add("POST", "/api/sandbox-design/artboards/delete", deleteArtboardHandler);
+    yield* router.add("POST", "/api/sandbox-design/artboards/save", saveArtboardHandler);
+    yield* router.add("POST", "/api/sandbox-design/artboards/export", exportArtboardHandler);
+    yield* router.add("GET", "/api/sandbox-design/artboard-file/*", artboardFileHandler);
+    yield* router.add("GET", "/api/sandbox-design/artboard-events", artboardEventsHandler);
   }),
 );

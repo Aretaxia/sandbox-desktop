@@ -1,5 +1,9 @@
 import { GENERIC_MIME_TYPES, imageMimeTypeFromBytes } from "@t3tools/shared/image";
 import { thrownErrorMessage } from "@t3tools/client-runtime/errors";
+import {
+  requestDesignCreateArtboard,
+  setDesignWorkspaceMode,
+} from "@sandbox/design/react/designWorkspaceStore";
 import { contextMenuSourceOf } from "../../contextMenuSource";
 import {
   formatFilePathForClipboard,
@@ -132,7 +136,48 @@ export function useMediaActions(source: MediaActionSource) {
         : null;
     return new File([blob], mediaFileName(source), { type: sniffedType ?? reportedType });
   };
-  return { save, copyImage, readAttachmentFile, canReadMedia, assertCanReadMedia };
+  const editInDesignMode = async () => {
+    const url = await actionUrl();
+    const blob = await readMediaBlob(url);
+    const dataUrl = await new Promise<string>((resolve, reject) => {
+      const reader = new FileReader();
+      reader.onload = () => {
+        if (typeof reader.result === "string") resolve(reader.result);
+        else reject(new Error("Could not read image data."));
+      };
+      reader.onerror = () => reject(reader.error ?? new Error("Could not read image data."));
+      reader.readAsDataURL(blob);
+    });
+    const dims = await new Promise<{ width: number; height: number } | null>((resolve) => {
+      const img = new Image();
+      img.onload = () => {
+        if (img.naturalWidth > 0 && img.naturalHeight > 0) {
+          resolve({ width: img.naturalWidth, height: img.naturalHeight });
+        } else {
+          resolve(null);
+        }
+      };
+      img.onerror = () => resolve(null);
+      img.src = dataUrl;
+    });
+    const title = mediaFileName(source).replace(/\.[^.]+$/, "") || "Poster";
+    requestDesignCreateArtboard({
+      title,
+      preset: "custom",
+      width: dims ? Math.max(240, Math.min(2400, dims.width)) : 1080,
+      height: dims ? Math.max(240, Math.min(2400, dims.height)) : 1350,
+      initialImageSrc: dataUrl,
+    });
+    setDesignWorkspaceMode("design");
+  };
+  return {
+    save,
+    copyImage,
+    readAttachmentFile,
+    editInDesignMode,
+    canReadMedia,
+    assertCanReadMedia,
+  };
 }
 
 export function MediaActions({
@@ -144,7 +189,8 @@ export function MediaActions({
   children: ReactElement;
   showTooltip?: boolean;
 }) {
-  const { save, copyImage, canReadMedia, assertCanReadMedia } = useMediaActions(source);
+  const { save, copyImage, editInDesignMode, canReadMedia, assertCanReadMedia } =
+    useMediaActions(source);
   const [tooltipOpen, setTooltipOpen] = useState(false);
   const menuOpen = useRef(false);
   const reference = source.reference;
@@ -164,7 +210,7 @@ export function MediaActions({
         typeof navigator !== "undefined" &&
         Boolean(navigator.clipboard?.write) &&
         typeof ClipboardItem !== "undefined";
-      const items: ContextMenuItem<MediaActionId>[] = [];
+      const items: ContextMenuItem<MediaActionId | "edit-in-design-mode">[] = [];
       if (reference?.kind === "file") {
         items.push({ id: "copy-full-path", label: m(msg("Copy full path")) });
         if (reference.relativePath)
@@ -189,6 +235,11 @@ export function MediaActions({
           label: m(msg("Copy image")),
           disabled: unavailable || !canCopyImage,
         });
+        items.push({
+          id: "edit-in-design-mode",
+          label: m(msg("Edit in Design Mode")),
+          disabled: unavailable,
+        });
       }
 
       const action = await api.contextMenu.show(items, position, menuSource);
@@ -208,7 +259,9 @@ export function MediaActions({
                     : m(msg("Could not save video"))
                   : action === "copy-image"
                     ? m(msg("Could not copy image"))
-                    : m(msg("Could not complete media action"));
+                    : action === "edit-in-design-mode"
+                      ? m(msg("Could not open in Design Mode"))
+                      : m(msg("Could not complete media action"));
       const text =
         action === "copy-full-path" && reference?.kind === "file"
           ? reference.path
@@ -237,6 +290,13 @@ export function MediaActions({
       } else if (action === "open-file") {
         assertCanReadMedia();
         source.onOpenFile?.();
+      } else if (action === "edit-in-design-mode") {
+        progressToast = toastManager.add({
+          type: "loading",
+          title: m(msg("Opening in Design Mode…")),
+        });
+        await editInDesignMode();
+        toastManager.close(progressToast);
       } else if (action === "save" || action === "copy-image") {
         progressToast = toastManager.add({
           type: "loading",

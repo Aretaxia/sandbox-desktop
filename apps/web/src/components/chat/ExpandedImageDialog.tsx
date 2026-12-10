@@ -6,6 +6,7 @@ import {
   ChevronRightIcon,
   ImageIcon,
   MessageSquarePlusIcon,
+  PaletteIcon,
   PencilIcon,
   TextIcon,
   XIcon,
@@ -77,6 +78,41 @@ function AttachPreviewFileButton(props: {
       label={label}
     >
       <MessageSquarePlusIcon className="size-3" aria-hidden="true" />
+    </SharedTooltipTrigger>
+  );
+}
+
+function EditInDesignModeButton(props: {
+  readonly source: MediaActionSource;
+  readonly disabled: boolean;
+  readonly onDone: () => void;
+}) {
+  const gt = useGT();
+  const { editInDesignMode, canReadMedia } = useMediaActions(props.source);
+  const [opening, setOpening] = useState(false);
+  const disabled = props.disabled || !canReadMedia || opening;
+  const label = gt`Edit in Design Mode`;
+  return (
+    <SharedTooltipTrigger
+      render={
+        <Button
+          type="button"
+          aria-label={label}
+          aria-disabled={disabled}
+          onClick={() => {
+            if (disabled) return;
+            setOpening(true);
+            void editInDesignMode()
+              .then(() => props.onDone())
+              .finally(() => setOpening(false));
+          }}
+          size="icon-micro"
+          variant="overlay"
+        />
+      }
+      label={label}
+    >
+      <PaletteIcon className="size-3" aria-hidden="true" />
     </SharedTooltipTrigger>
   );
 }
@@ -423,6 +459,17 @@ export const ExpandedImageDialog = memo(function ExpandedImageDialog({
                 >
                   <PencilIcon className="size-3" aria-hidden="true" />
                 </SharedTooltipTrigger>
+              ) : null}
+              {!isVideo ? (
+                <EditInDesignModeButton
+                  source={actionsSource}
+                  disabled={
+                    (item.src === null && actionsSource.asset === undefined) ||
+                    failedImageSrc === item.src ||
+                    editing
+                  }
+                  onDone={onClose}
+                />
               ) : null}
               {onAttachFile ? (
                 <AttachPreviewFileButton

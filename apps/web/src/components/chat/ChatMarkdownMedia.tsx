@@ -1,7 +1,7 @@
 import { mediaFileReference, mediaUrlReference } from "@t3tools/client-runtime/media-reference";
 import type { AssetResource, EnvironmentId, SOURCE_CONTROL_MEDIA_ASSET } from "@t3tools/contracts";
-import { msg, useGT, useMessages } from "gt-react";
-import { TriangleAlertIcon } from "lucide-react";
+import { msg, T, useGT, useMessages } from "gt-react";
+import { PaletteIcon, TriangleAlertIcon } from "lucide-react";
 import {
   createContext,
   memo,
@@ -17,7 +17,7 @@ import { useAssetUrlRefresh, useAssetUrlState } from "../../assets/assetUrls";
 import type { MessageResolver } from "../../i18n/messages";
 import { cn } from "../../lib/utils";
 import { useRightPanelStore } from "../../rightPanelStore";
-import { MediaActions, type MediaActionSource } from "../media/MediaActions";
+import { MediaActions, type MediaActionSource, useMediaActions } from "../media/MediaActions";
 import { MediaVideoPlayer } from "../media/MediaVideoPlayer";
 import type { ExpandedImagePreview } from "./ExpandedImagePreview";
 import { markdownImageGallery, markdownImageItems } from "./markdownImageGallery";
@@ -205,6 +205,8 @@ export function ChatMarkdownImage(props: {
 }) {
   const gt = useGT();
   const m = useMessages();
+  const { editInDesignMode, canReadMedia } = useMediaActions(props.actionsSource);
+  const [openingDesign, setOpeningDesign] = useState(false);
   const [loadedSrc, setLoadedSrc] = useState<string | null>(null);
   const [failedSrc, setFailedSrc] = useState<string | null>(null);
   const src = props.src ?? loadedSrc;
@@ -235,23 +237,44 @@ export function ChatMarkdownImage(props: {
   if (settled) {
     return (
       <MediaActions source={props.actionsSource}>
-        <img
-          {...props.imageProps}
-          ref={markLoadedIfComplete}
-          src={src}
-          alt={props.alt}
-          data-markdown-copy={props.copyMarkdown}
-          decoding="async"
-          loading="lazy"
-          className={cn(
-            CHAT_MARKDOWN_IMAGE_SIZE_CLASS_NAME,
-            props.className,
-            props.onImageExpand && "cursor-zoom-in",
-          )}
-          style={props.style}
-          {...expandableMarkdownImageProps(props.onImageExpand, props.alt, m)}
-          {...imageEvents(src)}
-        />
+        <span className="group/chat-image relative inline-block max-w-full align-top">
+          <img
+            {...props.imageProps}
+            ref={markLoadedIfComplete}
+            src={src}
+            alt={props.alt}
+            data-markdown-copy={props.copyMarkdown}
+            decoding="async"
+            loading="lazy"
+            className={cn(
+              CHAT_MARKDOWN_IMAGE_SIZE_CLASS_NAME,
+              props.className,
+              props.onImageExpand && "cursor-zoom-in",
+            )}
+            style={props.style}
+            {...expandableMarkdownImageProps(props.onImageExpand, props.alt, m)}
+            {...imageEvents(src)}
+          />
+          {canReadMedia ? (
+            <button
+              type="button"
+              disabled={openingDesign}
+              onClick={(event) => {
+                event.preventDefault();
+                event.stopPropagation();
+                setOpeningDesign(true);
+                void editInDesignMode().finally(() => setOpeningDesign(false));
+              }}
+              aria-label={gt`Edit in Design Mode`}
+              className="absolute right-2 bottom-2 z-10 inline-flex h-7 items-center gap-1 rounded-md border border-border/80 bg-background/90 px-2 text-2xs font-medium text-foreground opacity-0 shadow-sm backdrop-blur-xs transition-opacity group-hover/chat-image:opacity-100 focus-visible:opacity-100 hover:bg-background disabled:opacity-50"
+            >
+              <PaletteIcon className="size-3 text-primary" aria-hidden="true" />
+              <span>
+                <T>Edit in Design Mode</T>
+              </span>
+            </button>
+          ) : null}
+        </span>
       </MediaActions>
     );
   }

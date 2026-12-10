@@ -10,6 +10,15 @@ on:
         description: "Release tag to build and attach DMGs to (e.g. v0.1.19). Leave blank to build from the selected branch as an artifact."
         required: false
         type: string
+      arch:
+        description: "macOS architecture to build"
+        required: false
+        default: "both"
+        type: choice
+        options:
+          - both
+          - x64
+          - arm64
 
 permissions:
   contents: write
@@ -19,14 +28,8 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        include:
-          - arch: x64
-            runs_on: macos-26-intel
-            rust_target: x86_64-apple-darwin
-          - arch: arm64
-            runs_on: macos-26
-            rust_target: aarch64-apple-darwin
-    runs-on: ${{ matrix.runs_on }}
+        arch: ${{ github.event_name == 'workflow_dispatch' && inputs.arch != 'both' && fromJSON(format('["{0}"]', inputs.arch)) || fromJSON('["x64", "arm64"]') }}
+    runs-on: ${{ matrix.arch == 'arm64' && 'macos-26' || 'macos-26-intel' }}
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
@@ -50,7 +53,7 @@ jobs:
             export PATH="$HOME/.cargo/bin:$PATH"
             echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
           fi
-          rustup target add ${{ matrix.rust_target }}
+          rustup target add ${{ matrix.arch == 'arm64' && 'aarch64-apple-darwin' || 'x86_64-apple-darwin' }}
 
       - name: Install dependencies
         run: vp i --frozen-lockfile

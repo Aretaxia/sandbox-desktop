@@ -44,8 +44,16 @@ function formatReadableDesignPhrase(rawSummary: string): string {
   switch (prop) {
     case "padding":
       return val === "0px" ? "removed inner spacing" : `set inner spacing to ${val}`;
+    case "padding-x":
+      return `set horizontal inner spacing to ${val}`;
+    case "padding-y":
+      return `set vertical inner spacing to ${val}`;
     case "margin":
       return val === "0px" ? "removed outer spacing" : `set outer spacing to ${val}`;
+    case "margin-x":
+      return `set horizontal outer spacing to ${val}`;
+    case "margin-y":
+      return `set vertical outer spacing to ${val}`;
     case "gap":
       return val === "0px" ? "removed spacing between items" : `set item spacing to ${val}`;
     case "width":
@@ -56,6 +64,8 @@ function formatReadableDesignPhrase(rawSummary: string): string {
       if (val === "100%") return "stretched to full height";
       if (val === "auto") return "reset height to auto";
       return `set height to ${val}`;
+    case "font-family":
+      return `changed font to ${val}`;
     case "font-size":
       return `changed text size to ${val}`;
     case "font-weight":
@@ -63,12 +73,22 @@ function formatReadableDesignPhrase(rawSummary: string): string {
       if (val === "500" || val === "600") return "made text medium weight";
       if (val === "300") return "made text light";
       return "reset text weight to normal";
+    case "line-height":
+      return `set line spacing to ${val}`;
+    case "letter-spacing":
+      return `set letter spacing to ${val}`;
     case "text-align":
       return val === "center" ? "centered text" : `aligned text ${val}`;
     case "color":
       return `changed text color to ${val}`;
     case "fill":
       return `changed background color to ${val}`;
+    case "border-width":
+      return val === "0px" ? "removed border" : `set border thickness to ${val}`;
+    case "border-color":
+      return `changed border color to ${val}`;
+    case "shadow":
+      return val === "none" ? "removed shadow" : `applied ${val} shadow`;
     case "radius":
       if (val === "9999px") return "made corners pill-shaped";
       if (val === "0px") return "made corners square";
@@ -79,6 +99,14 @@ function formatReadableDesignPhrase(rawSummary: string): string {
       return `switched layout to ${val}`;
     case "flex-direction":
       return val === "column" ? "stacked items vertically" : "arranged items side by side";
+    case "flex-wrap":
+      return val === "wrap" ? "enabled item wrapping" : "disabled item wrapping";
+    case "grid-cols":
+      return `set grid to ${val}`;
+    case "object-fit":
+      return `set image fit to ${val}`;
+    case "overflow":
+      return val === "hidden" ? "clipped overflowing content" : `set overflow to ${val}`;
     case "align":
       return `aligned items (${val})`;
     case "justify":

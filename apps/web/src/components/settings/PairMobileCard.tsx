@@ -97,6 +97,7 @@ export function PairMobileCard() {
   });
 
   const [created, setCreated] = useState<AuthPairingCredentialResult | null>(null);
+  const [qrTarget, setQrTarget] = useState<"web" | "app">("web");
   const [isCreating, setIsCreating] = useState(false);
   const [approvalBusy, setApprovalBusy] = useState(false);
   const [approvedLinkId, setApprovedLinkId] = useState<string | null>(null);
@@ -153,6 +154,13 @@ export function PairMobileCard() {
           credential: created.credential,
           routes,
         })
+      : null;
+
+  const activeQrUrl =
+    pairingLinks !== null
+      ? qrTarget === "web"
+        ? pairingLinks.fallbackUrl
+        : pairingLinks.deepLink
       : null;
 
   const handleGenerate = async () => {
@@ -369,17 +377,19 @@ export function PairMobileCard() {
                   <SharedTooltipTrigger
                     render={
                       <code className="min-w-0 flex-1 truncate font-mono text-2xs text-muted-foreground">
-                        {pairingLinks.deepLink}
+                        {activeQrUrl ?? pairingLinks.fallbackUrl}
                       </code>
                     }
-                    label={pairingLinks.deepLink}
+                    label={activeQrUrl ?? pairingLinks.fallbackUrl}
                   />
                   <Button
                     size="xs"
                     variant="ghost"
                     className="shrink-0"
                     onClick={() =>
-                      copyToClipboard(pairingLinks.deepLink, { label: gt`pairing link` })
+                      copyToClipboard(activeQrUrl ?? pairingLinks.fallbackUrl, {
+                        label: gt`pairing link`,
+                      })
                     }
                   >
                     <CopyIcon aria-hidden className="size-3" />
@@ -392,10 +402,13 @@ export function PairMobileCard() {
                     size="xs"
                     variant="outline"
                     onClick={() =>
-                      copyToClipboard(pairingLinks.fallbackUrl, { label: gt`fallback URL` })
+                      copyToClipboard(
+                        qrTarget === "web" ? pairingLinks.deepLink : pairingLinks.fallbackUrl,
+                        { label: qrTarget === "web" ? gt`app link` : gt`web URL` },
+                      )
                     }
                   >
-                    <T>Copy browser fallback URL</T>
+                    {qrTarget === "web" ? <T>Copy app link</T> : <T>Copy web URL</T>}
                   </Button>
                   <Button
                     size="xs"
@@ -412,14 +425,46 @@ export function PairMobileCard() {
                 </div>
               </div>
 
-              <div className="w-fit shrink-0 self-center rounded-xl bg-white p-3 sm:self-start">
-                <QRCodeSvg
-                  value={pairingLinks.deepLink}
-                  size={176}
-                  level="M"
-                  marginSize={1}
-                  title={gt`Sandbox Mobile pairing QR code`}
-                />
+              <div className="flex shrink-0 flex-col items-center gap-2 self-center sm:self-start">
+                <div className="w-fit rounded-xl bg-white p-3">
+                  <QRCodeSvg
+                    value={activeQrUrl ?? pairingLinks.fallbackUrl}
+                    size={176}
+                    level="M"
+                    marginSize={1}
+                    title={gt`Sandbox Mobile pairing QR code`}
+                  />
+                </div>
+                <div
+                  role="group"
+                  aria-label={gt`QR link mode`}
+                  className="inline-flex rounded-md border border-border/70 bg-muted/40 p-0.5 text-2xs font-medium"
+                >
+                  <button
+                    type="button"
+                    aria-pressed={qrTarget === "web"}
+                    onClick={() => setQrTarget("web")}
+                    className={`rounded px-2 py-0.5 transition-colors ${
+                      qrTarget === "web"
+                        ? "bg-background text-foreground shadow-xs"
+                        : "text-muted-foreground hover:text-foreground"
+                    }`}
+                  >
+                    <T>Camera / Web</T>
+                  </button>
+                  <button
+                    type="button"
+                    aria-pressed={qrTarget === "app"}
+                    onClick={() => setQrTarget("app")}
+                    className={`rounded px-2 py-0.5 transition-colors ${
+                      qrTarget === "app"
+                        ? "bg-background text-foreground shadow-xs"
+                        : "text-muted-foreground hover:text-foreground"
+                    }`}
+                  >
+                    <T>App link</T>
+                  </button>
+                </div>
               </div>
             </div>
           )}

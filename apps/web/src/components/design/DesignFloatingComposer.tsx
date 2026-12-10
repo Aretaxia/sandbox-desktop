@@ -1,6 +1,6 @@
 import { ArrowUpIcon, BotIcon, XIcon } from "lucide-react";
-import { T, useGT } from "gt-react";
-import { useState } from "react";
+import { msg, T, useGT, useMessages } from "gt-react";
+import { useRef, useState } from "react";
 import {
   clearRecentVisualEdits,
   formatRecentVisualEditsContext,
@@ -16,9 +16,11 @@ import { cn } from "~/lib/utils";
 
 export function DesignFloatingComposer() {
   const gt = useGT();
-  const { selectedElement, agentWorking } = useDesignWorkspaceState();
+  const m = useMessages();
+  const { selectedElement, activeArtboard, agentWorking } = useDesignWorkspaceState();
   const recentEdits = useRecentVisualEdits();
   const [draft, setDraft] = useState("");
+  const inputRef = useRef<HTMLInputElement | null>(null);
 
   const scopeLabel = selectedElement?.label
     ? selectedElement.label.startsWith("<")
@@ -30,15 +32,16 @@ export function DesignFloatingComposer() {
     ? `${selectedElement.source.file.split("/").pop()}:${selectedElement.source.line}`
     : null;
 
-  const handleSubmit = (event: React.FormEvent) => {
-    event.preventDefault();
-    const trimmed = draft.trim();
+  const submitPromptText = (rawText: string) => {
+    const trimmed = rawText.trim();
     if (!trimmed) return;
     const contextPrefix = selectedElement?.source
       ? `[Design target: ${selectedElement.label ?? "element"} at ${selectedElement.source.file}:${selectedElement.source.line}]\n`
       : selectedElement?.label
-        ? `[Design target: ${selectedElement.label}]\n`
-        : "";
+        ? `[Design target: ${selectedElement.label}${activeArtboard ? ` in ${activeArtboard.fileName}` : ""}]\n`
+        : activeArtboard
+          ? `[Design target: artboard ${activeArtboard.fileName}]\n`
+          : "";
     const recentContext = formatRecentVisualEditsContext();
     if (recentContext) {
       clearRecentVisualEdits();
@@ -48,14 +51,61 @@ export function DesignFloatingComposer() {
       .join("\n\n");
     beginDesignAiReview(trimmed, "");
     requestDesignPrompt(fullPrompt);
+  };
+
+  const handleSubmit = (event: React.FormEvent) => {
+    event.preventDefault();
+    if (!draft.trim()) return;
+    submitPromptText(draft);
     setDraft("");
   };
+
+  const quickChips = [
+    {
+      id: "remove-bg",
+      label: msg("Remove background"),
+      prompt: "Remove the background cleanly from the selected element or image.",
+    },
+    {
+      id: "blend-colors",
+      label: msg("Blend / match colors"),
+      prompt:
+        "Blend and match the colors, lighting, and contrast of the selected element with the surrounding design.",
+    },
+    {
+      id: "edit-ai",
+      label: msg("Edit with AI"),
+      prompt: null,
+    },
+  ] as const;
 
   return (
     <div
       data-sandbox-design-floating-composer
-      className="pointer-events-none absolute inset-x-0 bottom-4 z-30 flex justify-center px-4"
+      className="pointer-events-none absolute inset-x-0 bottom-4 z-30 flex flex-col items-center gap-1.5 px-4"
     >
+      {selectedElement || activeArtboard ? (
+        <div className="pointer-events-auto flex flex-wrap items-center justify-center gap-1">
+          {quickChips.map((chip) => (
+            <button
+              key={chip.id}
+              type="button"
+              disabled={agentWorking}
+              onClick={() => {
+                if (chip.prompt) {
+                  submitPromptText(chip.prompt);
+                } else {
+                  inputRef.current?.focus();
+                }
+              }}
+              className="inline-flex h-6 items-center gap-1 rounded-full border border-border/80 bg-card/95 px-2.5 text-3xs font-medium text-foreground shadow-sm transition-colors hover:border-primary/60 hover:bg-muted disabled:opacity-50"
+            >
+              <BotIcon className="size-2.5 text-primary" />
+              <span>{m(chip.label)}</span>
+            </button>
+          ))}
+        </div>
+      ) : null}
       <form
         onSubmit={handleSubmit}
         className={cn(
@@ -85,6 +135,7 @@ export function DesignFloatingComposer() {
         ) : null}
 
         <input
+          ref={inputRef}
           type="text"
           value={draft}
           onChange={(event) => setDraft(event.target.value)}

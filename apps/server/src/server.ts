@@ -130,6 +130,7 @@ import * as PreviewTunnel from "./preview/PreviewTunnel.ts";
 import * as ServerBrowser from "./preview/ServerBrowser.ts";
 import * as PreviewAgentActivity from "./preview/PreviewAgentActivity.ts";
 import * as DesktopBrowserChannel from "./preview/DesktopBrowserChannel.ts";
+import * as HtmlRender from "./htmlRender/HtmlRender.ts";
 import * as SandboxDesignPreviewHttp from "./preview/SandboxDesignPreviewHttp.ts";
 import * as SandboxDesignService from "./preview/SandboxDesignService.ts";
 import * as ServerBrowserStream from "./preview/ServerBrowserStream.ts";
@@ -1013,6 +1014,7 @@ const layerMakeRoutes = Layer.mergeAll(
     ),
   ),
   Layer.provide(SandboxDesignService.layer),
+  Layer.provide(HtmlRender.layer),
   Layer.provide(PreviewBrowser.layer),
   // Links to other environments, shared by clients (WebSocket) and agents (/mcp).
   Layer.provide(

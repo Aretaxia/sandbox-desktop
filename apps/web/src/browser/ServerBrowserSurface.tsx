@@ -245,6 +245,7 @@ export function ServerBrowserSurface(props: {
   }) => void;
   readonly onDesignHover?: (point: { readonly x: number; readonly y: number } | null) => void;
   readonly onDesignDragEnd?: (delta: { readonly dx: number; readonly dy: number }) => void;
+  readonly onDesignResizeEnd?: (next: { readonly width: number; readonly height: number }) => void;
   readonly onDesignBlockReorder?: (move: {
     readonly fromIndex: number;
     readonly toIndex: number;
@@ -252,6 +253,7 @@ export function ServerBrowserSurface(props: {
   readonly onDesignReorderBlocked?: (reason: string) => void;
   readonly onDesignViewportChange?: () => void;
   readonly designDragMode?: "blocks" | "freeform";
+  readonly designElementLocked?: boolean;
   readonly designSiblingLayout?: DesignSiblingLayout | null;
   readonly designHoverBox?: {
     readonly left: number;
@@ -286,10 +288,12 @@ export function ServerBrowserSurface(props: {
     onDesignClick,
     onDesignHover,
     onDesignDragEnd,
+    onDesignResizeEnd,
     onDesignBlockReorder,
     onDesignReorderBlocked,
     onDesignViewportChange,
     designDragMode = "blocks",
+    designElementLocked = false,
     designSiblingLayout = null,
     designHoverBox,
     designSelectedBox,
@@ -370,6 +374,26 @@ export function ServerBrowserSurface(props: {
   const [designDragOffset, setDesignDragOffset] = useState<{
     readonly x: number;
     readonly y: number;
+  } | null>(null);
+  const [designSnapGuides, setDesignSnapGuides] = useState<
+    ReadonlyArray<{ readonly axis: "x" | "y"; readonly pos: number }>
+  >([]);
+  const [designResizePreview, setDesignResizePreview] = useState<{
+    readonly left: number;
+    readonly top: number;
+    readonly width: number;
+    readonly height: number;
+  } | null>(null);
+  const designResizeRef = useRef<{
+    corner: "nw" | "ne" | "sw" | "se";
+    startClientX: number;
+    startClientY: number;
+    startLeft: number;
+    startTop: number;
+    startWidth: number;
+    startHeight: number;
+    boundsWidth: number;
+    boundsHeight: number;
   } | null>(null);
   const [designBlockDrop, setDesignBlockDrop] = useState<{
     readonly layout: DesignSiblingLayout;
@@ -902,6 +926,7 @@ export function ServerBrowserSurface(props: {
           Boolean(designSiblingLayout);
         const canDrag =
           !drillDown &&
+          !designElementLocked &&
           inSelected &&
           (isBlocksDrag || (designDragMode === "freeform" && Boolean(onDesignDragEnd)));
         designDragRef.current = {
@@ -946,7 +971,82 @@ export function ServerBrowserSurface(props: {
               }
               return;
             }
-            setDesignDragOffset({ x: dx, y: dy });
+            const bounds = designCanvasBounds ?? canvasImageBounds();
+            let snappedDx = dx;
+            let snappedDy = dy;
+            const activeGuides: Array<{ readonly axis: "x" | "y"; readonly pos: number }> = [];
+            if (bounds && designSelectedBox && !event.altKey) {
+              const snapThresh = 6;
+              const candLeft = bounds.offsetX + designSelectedBox.left * bounds.width + dx;
+              const candWidth = designSelectedBox.width * bounds.width;
+              const candRight = candLeft + candWidth;
+              const candCenterX = candLeft + candWidth / 2;
+              const candTop = bounds.offsetY + designSelectedBox.top * bounds.height + dy;
+              const candHeight = designSelectedBox.height * bounds.height;
+              const candBottom = candTop + candHeight;
+              const candCenterY = candTop + candHeight / 2;
+
+              const xTargets = [0.5];
+              const yTargets = [0.5];
+              if (designSiblingLayout) {
+                const pr = designSiblingLayout.parentRect;
+                xTargets.push(pr.left, pr.left + pr.width / 2, pr.left + pr.width);
+                yTargets.push(pr.top, pr.top + pr.height / 2, pr.top + pr.height);
+                for (const sib of designSiblingLayout.siblings) {
+                  if (sib.index === designSiblingLayout.fromIndex) continue;
+                  xTargets.push(
+                    sib.rect.left,
+                    sib.rect.left + sib.rect.width / 2,
+                    sib.rect.left + sib.rect.width,
+                  );
+                  yTargets.push(
+                    sib.rect.top,
+                    sib.rect.top + sib.rect.height / 2,
+                    sib.rect.top + sib.rect.height,
+                  );
+                }
+              }
+
+              let bestXDiff = snapThresh + 1;
+              let bestXDelta = 0;
+              let bestXGuide: number | null = null;
+              for (const normX of xTargets) {
+                const targetPx = bounds.offsetX + normX * bounds.width;
+                for (const edgePx of [candLeft, candCenterX, candRight]) {
+                  const diff = targetPx - edgePx;
+                  if (Math.abs(diff) < Math.abs(bestXDiff)) {
+                    bestXDiff = diff;
+                    bestXDelta = diff;
+                    bestXGuide = normX;
+                  }
+                }
+              }
+              if (bestXGuide !== null) {
+                snappedDx = Math.round(dx + bestXDelta);
+                activeGuides.push({ axis: "x", pos: bestXGuide });
+              }
+
+              let bestYDiff = snapThresh + 1;
+              let bestYDelta = 0;
+              let bestYGuide: number | null = null;
+              for (const normY of yTargets) {
+                const targetPx = bounds.offsetY + normY * bounds.height;
+                for (const edgePx of [candTop, candCenterY, candBottom]) {
+                  const diff = targetPx - edgePx;
+                  if (Math.abs(diff) < Math.abs(bestYDiff)) {
+                    bestYDiff = diff;
+                    bestYDelta = diff;
+                    bestYGuide = normY;
+                  }
+                }
+              }
+              if (bestYGuide !== null) {
+                snappedDy = Math.round(dy + bestYDelta);
+                activeGuides.push({ axis: "y", pos: bestYGuide });
+              }
+            }
+            setDesignSnapGuides(activeGuides);
+            setDesignDragOffset({ x: snappedDx, y: snappedDy });
             return;
           }
         }
@@ -955,8 +1055,10 @@ export function ServerBrowserSurface(props: {
       }
       if (event.type === "pointerup" || event.type === "pointercancel") {
         const drag = designDragRef.current;
+        const lastOffset = designDragOffset;
         designDragRef.current = null;
         setDesignDragOffset(null);
+        setDesignSnapGuides([]);
         setDesignBlockDrop(null);
         if (event.currentTarget.hasPointerCapture?.(event.pointerId)) {
           event.currentTarget.releasePointerCapture(event.pointerId);
@@ -975,8 +1077,8 @@ export function ServerBrowserSurface(props: {
             } else if (drag.kind === "freeform" && onDesignDragEnd) {
               const bounds = designCanvasBounds ?? canvasImageBounds();
               if (bounds) {
-                const clientDx = event.clientX - drag.startClientX;
-                const clientDy = event.clientY - drag.startClientY;
+                const clientDx = lastOffset ? lastOffset.x : event.clientX - drag.startClientX;
+                const clientDy = lastOffset ? lastOffset.y : event.clientY - drag.startClientY;
                 const pageW = viewportRef.current?.width ?? canvasRef.current?.width ?? 1280;
                 const pageH = viewportRef.current?.height ?? canvasRef.current?.height ?? 800;
                 const dxPx = Math.round((clientDx / bounds.width) * pageW);
@@ -1327,10 +1429,17 @@ export function ServerBrowserSurface(props: {
               },
               kind: "hover" | "selected",
             ) => {
-              const left = bounds.offsetX + box.left * bounds.width;
-              const top = bounds.offsetY + box.top * bounds.height;
-              const width = Math.max(2, box.width * bounds.width);
-              const height = Math.max(2, box.height * bounds.height);
+              const activeSelectedBox =
+                kind === "selected" && designResizePreview ? designResizePreview : box;
+              const left = bounds.offsetX + activeSelectedBox.left * bounds.width;
+              const top = bounds.offsetY + activeSelectedBox.top * bounds.height;
+              const width = Math.max(2, activeSelectedBox.width * bounds.width);
+              const height = Math.max(2, activeSelectedBox.height * bounds.height);
+              const showResizeHandles =
+                kind === "selected" &&
+                designDragMode === "freeform" &&
+                !designElementLocked &&
+                Boolean(onDesignResizeEnd);
               return (
                 <div
                   key={kind}
@@ -1366,9 +1475,127 @@ export function ServerBrowserSurface(props: {
                       {box.label}
                     </span>
                   ) : null}
+                  {showResizeHandles
+                    ? (
+                        [
+                          { id: "nw", cls: "-top-1.5 -left-1.5 cursor-nwse-resize" },
+                          { id: "ne", cls: "-top-1.5 -right-1.5 cursor-nesw-resize" },
+                          { id: "sw", cls: "-bottom-1.5 -left-1.5 cursor-nesw-resize" },
+                          { id: "se", cls: "-bottom-1.5 -right-1.5 cursor-nwse-resize" },
+                        ] as const
+                      ).map((handle) => (
+                        <span
+                          key={handle.id}
+                          role="presentation"
+                          onPointerDown={(e) => {
+                            e.stopPropagation();
+                            e.preventDefault();
+                            e.currentTarget.setPointerCapture(e.pointerId);
+                            designResizeRef.current = {
+                              corner: handle.id,
+                              startClientX: e.clientX,
+                              startClientY: e.clientY,
+                              startLeft: box.left,
+                              startTop: box.top,
+                              startWidth: box.width,
+                              startHeight: box.height,
+                              boundsWidth: bounds.width,
+                              boundsHeight: bounds.height,
+                            };
+                          }}
+                          onPointerMove={(e) => {
+                            const r = designResizeRef.current;
+                            if (!r || r.corner !== handle.id) return;
+                            e.stopPropagation();
+                            const dxNorm = (e.clientX - r.startClientX) / r.boundsWidth;
+                            const dyNorm = (e.clientY - r.startClientY) / r.boundsHeight;
+                            let nextLeft = r.startLeft;
+                            let nextTop = r.startTop;
+                            let nextWidth = r.startWidth;
+                            let nextHeight = r.startHeight;
+                            const minW = 16 / r.boundsWidth;
+                            const minH = 16 / r.boundsHeight;
+                            if (r.corner.includes("e")) {
+                              nextWidth = Math.max(minW, r.startWidth + dxNorm);
+                            } else {
+                              nextWidth = Math.max(minW, r.startWidth - dxNorm);
+                              nextLeft = r.startLeft + (r.startWidth - nextWidth);
+                            }
+                            if (r.corner.includes("s")) {
+                              nextHeight = Math.max(minH, r.startHeight + dyNorm);
+                            } else {
+                              nextHeight = Math.max(minH, r.startHeight - dyNorm);
+                              nextTop = r.startTop + (r.startHeight - nextHeight);
+                            }
+                            setDesignResizePreview({
+                              left: nextLeft,
+                              top: nextTop,
+                              width: nextWidth,
+                              height: nextHeight,
+                            });
+                          }}
+                          onPointerUp={(e) => {
+                            const r = designResizeRef.current;
+                            if (!r || r.corner !== handle.id) return;
+                            e.stopPropagation();
+                            designResizeRef.current = null;
+                            if (e.currentTarget.hasPointerCapture?.(e.pointerId)) {
+                              e.currentTarget.releasePointerCapture(e.pointerId);
+                            }
+                            const finalPreview = designResizePreview;
+                            setDesignResizePreview(null);
+                            if (finalPreview && onDesignResizeEnd) {
+                              const pageW =
+                                viewportRef.current?.width ?? canvasRef.current?.width ?? 1280;
+                              const pageH =
+                                viewportRef.current?.height ?? canvasRef.current?.height ?? 800;
+                              onDesignResizeEnd({
+                                width: Math.round(finalPreview.width * pageW),
+                                height: Math.round(finalPreview.height * pageH),
+                              });
+                            }
+                          }}
+                          onPointerCancel={() => {
+                            designResizeRef.current = null;
+                            setDesignResizePreview(null);
+                          }}
+                          className={cn(
+                            "pointer-events-auto absolute size-3 rounded-xs border border-primary bg-background shadow-xs",
+                            handle.cls,
+                          )}
+                        />
+                      ))
+                    : null}
                 </div>
               );
             };
+            const renderSnapGuides = () =>
+              designSnapGuides.map((guide) => (
+                <div
+                  key={`${guide.axis}:${guide.pos}`}
+                  data-sandbox-snap-guide={guide.axis}
+                  className="pointer-events-none absolute z-30 border-primary/80"
+                  style={
+                    guide.axis === "x"
+                      ? {
+                          left: bounds.offsetX + guide.pos * bounds.width,
+                          top: bounds.offsetY,
+                          width: 0,
+                          height: bounds.height,
+                          borderLeftWidth: 1,
+                          borderLeftStyle: "dashed",
+                        }
+                      : {
+                          left: bounds.offsetX,
+                          top: bounds.offsetY + guide.pos * bounds.height,
+                          width: bounds.width,
+                          height: 0,
+                          borderTopWidth: 1,
+                          borderTopStyle: "dashed",
+                        }
+                  }
+                />
+              ));
             const renderBlockDropOverlay = () => {
               if (!designBlockDrop) return null;
               const { layout, slot } = designBlockDrop;
@@ -1433,6 +1660,7 @@ export function ServerBrowserSurface(props: {
             return (
               <>
                 {renderBlockDropOverlay()}
+                {renderSnapGuides()}
                 {designHoverBox ? renderBox(designHoverBox, "hover") : null}
                 {designSelectedBox ? renderBox(designSelectedBox, "selected") : null}
               </>

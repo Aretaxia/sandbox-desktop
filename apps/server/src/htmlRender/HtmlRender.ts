@@ -197,6 +197,14 @@ export interface HtmlPreview {
   readonly missingImages?: ReadonlyArray<string>;
 }
 
+export interface HtmlExportResult {
+  readonly format: "png" | "pdf";
+  readonly dataBase64: string;
+  readonly mimeType: "image/png" | "application/pdf";
+  readonly width: number;
+  readonly height: number;
+}
+
 export class HtmlRender extends Context.Service<
   HtmlRender,
   {
@@ -230,6 +238,22 @@ export class HtmlRender extends Context.Service<
       HtmlPreview,
       | HtmlRenderFileError
       | HtmlRenderFileTooLargeError
+      | Exclude<HtmlRenderPrepareError, HtmlRenderImagesNotFoundError>
+      | PreviewBrowser.PreviewBrowserInstallError
+      | PreviewBrowser.PreviewBrowserInstallingError
+      | PreviewBrowser.PreviewBrowserUnsupportedError
+      | PreviewBrowserHost.PreviewBrowserHostError
+      | HeadlessChrome.HtmlRenderBrowserError
+    >;
+    readonly exportDocument: (input: {
+      readonly html: string;
+      readonly format: "png" | "pdf";
+      readonly width: number;
+      readonly height?: number | undefined;
+      readonly appearance?: ThemeAppearance | undefined;
+      readonly localImages: boolean;
+    }) => Effect.Effect<
+      HtmlExportResult,
       | Exclude<HtmlRenderPrepareError, HtmlRenderImagesNotFoundError>
       | PreviewBrowser.PreviewBrowserInstallError
       | PreviewBrowser.PreviewBrowserInstallingError
@@ -730,7 +754,40 @@ const make = Effect.gen(function* () {
     } satisfies HtmlPreview;
   });
 
-  return HtmlRender.of({ prepare, publish, preview });
+  const exportDocument = Effect.fn("HtmlRender.exportDocument")(function* (input: {
+    readonly html: string;
+    readonly format: "png" | "pdf";
+    readonly width: number;
+    readonly height?: number | undefined;
+    readonly appearance?: ThemeAppearance | undefined;
+    readonly localImages: boolean;
+  }) {
+    const width = Math.min(4096, Math.max(MIN_PREVIEW_WIDTH, Math.round(input.width)));
+    const inlined = yield* inlineLocalImages(input.html, input.localImages).pipe(
+      Effect.provideContext(services),
+    );
+    const executable = yield* previewBrowser.executable;
+    const exported = yield* launching(executable, (noSandbox) =>
+      HeadlessChrome.captureHtmlExport({
+        executable,
+        noSandbox,
+        html: inlined.html,
+        format: input.format,
+        width,
+        height: input.height,
+        appearance: input.appearance ?? "light",
+      }).pipe(Effect.provideContext(services)),
+    );
+    return {
+      format: exported.format,
+      dataBase64: exported.dataBase64,
+      mimeType: exported.format === "pdf" ? "application/pdf" : "image/png",
+      width: exported.width,
+      height: exported.height,
+    } satisfies HtmlExportResult;
+  });
+
+  return HtmlRender.of({ prepare, publish, preview, exportDocument });
 });
 
 export const layer = Layer.effect(HtmlRender, make);

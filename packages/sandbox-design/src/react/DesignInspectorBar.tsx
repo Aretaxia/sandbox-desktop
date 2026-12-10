@@ -1,4 +1,4 @@
-import { type ReactNode, useState } from "react";
+import { type ReactNode, useRef, useState } from "react";
 import {
   Gesture,
   Nudge,
@@ -25,6 +25,10 @@ export interface DesignInspectorBarProps {
   selectedComponentName?: string | null;
   selectedText?: string | null;
   selectedStyles?: DesignElementComputedStyles | null;
+  selectedTagName?: string | null;
+  selectedLocked?: boolean;
+  selectedHidden?: boolean;
+  selectedImageSrc?: string | null;
   selectedBreadcrumb?: ReadonlyArray<string>;
   pickActive?: boolean;
   activeWorkspaceRoot?: string | null;
@@ -37,36 +41,52 @@ export interface DesignInspectorBarProps {
   onApplyStyle?: (prop: LiveProp, value: string) => void;
   onApplyText?: (nextText: string) => void;
   onReorderSibling?: (direction: "up" | "down") => void;
+  onLayerAction?: (action: "lock" | "hide" | "duplicate" | "delete") => void;
+  onReplaceImage?: (imageSrc: string) => void;
   onClose?: () => void;
 }
 
 type InspectorTab = "properties" | "changes";
 type LayoutDisplay = "block" | "flex" | "grid";
 type FlexDirection = "row" | "column";
-type PositionMode = "relative" | "absolute" | "sticky";
+type PositionMode = "relative" | "sticky" | "absolute";
+type ShadowPreset = "none" | "sm" | "md" | "lg";
+
+const FONT_FAMILY_OPTIONS = [
+  { value: "", label: "Default" },
+  { value: "system-ui, -apple-system, sans-serif", label: "System Sans" },
+  { value: "Inter, sans-serif", label: "Inter" },
+  { value: "Geist, sans-serif", label: "Geist" },
+  { value: "'Plus Jakarta Sans', sans-serif", label: "Plus Jakarta Sans" },
+  { value: "'Space Grotesk', sans-serif", label: "Space Grotesk" },
+  { value: "'Playfair Display', serif", label: "Playfair Display" },
+  { value: "Georgia, serif", label: "Serif" },
+  { value: "'JetBrains Mono', monospace", label: "JetBrains Mono" },
+] as const;
 
 const FONT_WEIGHT_OPTIONS = [
-  { value: "300", label: "Light (300)" },
-  { value: "400", label: "Normal (400)" },
-  { value: "500", label: "Medium (500)" },
-  { value: "600", label: "Semibold (600)" },
-  { value: "700", label: "Bold (700)" },
-  { value: "800", label: "Extrabold (800)" },
+  { value: "300", label: "Light" },
+  { value: "400", label: "Normal" },
+  { value: "500", label: "Medium" },
+  { value: "600", label: "Semibold" },
+  { value: "700", label: "Bold" },
+  { value: "800", label: "Extra" },
 ] as const;
 
-const ALIGN_OPTIONS = [
-  { value: "flex-start", label: "Start" },
-  { value: "center", label: "Center" },
-  { value: "flex-end", label: "End" },
-  { value: "stretch", label: "Stretch" },
+const LINE_HEIGHT_OPTIONS = ["1", "1.2", "1.4", "1.5", "1.75"] as const;
+const TRACKING_OPTIONS = [
+  { value: "-0.02em", label: "Tight" },
+  { value: "0em", label: "Normal" },
+  { value: "0.02em", label: "Wide" },
+  { value: "0.06em", label: "Wider" },
 ] as const;
 
-const JUSTIFY_OPTIONS = [
-  { value: "flex-start", label: "Start" },
-  { value: "center", label: "Center" },
-  { value: "space-between", label: "Between" },
-  { value: "flex-end", label: "End" },
-] as const;
+const SHADOW_VALUES: Record<ShadowPreset, string> = {
+  none: "none",
+  sm: "0 1px 2px rgba(0, 0, 0, 0.08)",
+  md: "0 4px 12px rgba(0, 0, 0, 0.14)",
+  lg: "0 12px 28px rgba(0, 0, 0, 0.22)",
+};
 
 const PX_NON_NEGATIVE: Range = { min: 0, max: 2000, step: 1 };
 const PX_SIGNED: Range = { min: -2000, max: 2000, step: 1 };
@@ -164,6 +184,11 @@ function isTextLikeElement(
   if (selectedText && selectedText.trim().length > 0) return true;
   if (!selectedLabel) return false;
   return /^(h[1-6]|p|span|a|button|label|strong|em|small|li)$/i.test(selectedLabel.trim());
+}
+
+function isMediaElement(selectedLabel: string | null | undefined): boolean {
+  if (!selectedLabel) return false;
+  return /^(img|video|picture|svg)$/i.test(selectedLabel.trim());
 }
 
 interface AxisScrubberInputProps {
@@ -304,7 +329,7 @@ function AxisScrubberInput({
   );
 }
 
-interface CollapsibleSectionProps {
+interface SectionProps {
   title: string;
   defaultOpen?: boolean;
   active?: boolean;
@@ -312,16 +337,10 @@ interface CollapsibleSectionProps {
   children: ReactNode;
 }
 
-function CollapsibleSection({
-  title,
-  defaultOpen = true,
-  active = false,
-  rightSlot,
-  children,
-}: CollapsibleSectionProps) {
+function Section({ title, defaultOpen = true, active = false, rightSlot, children }: SectionProps) {
   const [open, setOpen] = useState(defaultOpen);
   return (
-    <section className="flex flex-col border-t border-border/50 pt-2">
+    <section className="flex flex-col border-t border-border/50 pt-2.5">
       <div className="flex items-center justify-between gap-1 pb-1.5">
         <button
           type="button"
@@ -348,9 +367,11 @@ export function DesignInspectorBar({
   selectedComponentName,
   selectedText,
   selectedStyles,
-  selectedBreadcrumb,
+  selectedTagName,
+  selectedLocked = false,
+  selectedHidden = false,
+  selectedImageSrc,
   pickActive,
-  activeWorkspaceRoot,
   saveError,
   onDismissSaveError,
   gitDiffSummary,
@@ -360,32 +381,57 @@ export function DesignInspectorBar({
   onApplyStyle,
   onApplyText,
   onReorderSibling,
+  onLayerAction,
+  onReplaceImage,
 }: DesignInspectorBarProps) {
+  const imageInputRef = useRef<HTMLInputElement | null>(null);
+  const [flipH, setFlipH] = useState(false);
+  const [flipV, setFlipV] = useState(false);
   const dragMode = useDesignDragMode();
-  const [showCodeDiff, setShowCodeDiff] = useState(false);
   const [activeTab, setActiveTab] = useState<InspectorTab>("properties");
+  const [showCodeDiff, setShowCodeDiff] = useState(false);
+  const [splitSpacing, setSplitSpacing] = useState(false);
+
   const [textDraft, setTextDraft] = useState(selectedText ?? "");
   const [layoutDisplay, setLayoutDisplay] = useState<LayoutDisplay>("block");
   const [flexDirection, setFlexDirection] = useState<FlexDirection>("row");
+  const [flexWrap, setFlexWrap] = useState<"nowrap" | "wrap">("nowrap");
   const [alignItems, setAlignItems] = useState("center");
   const [justifyContent, setJustifyContent] = useState("flex-start");
-  const [positionMode, setPositionMode] = useState<PositionMode>("relative");
+  const [gridCols, setGridCols] = useState("3");
+
   const [widthVal, setWidthVal] = useState(normalizeSizeValue(selectedStyles?.width));
   const [heightVal, setHeightVal] = useState(normalizeSizeValue(selectedStyles?.height));
+  const [padding, setPadding] = useState(normalizePx(selectedStyles?.padding, "0px"));
+  const [paddingX, setPaddingX] = useState(normalizePx(selectedStyles?.padding, "0px"));
+  const [paddingY, setPaddingY] = useState(normalizePx(selectedStyles?.padding, "0px"));
+  const [margin, setMargin] = useState(normalizePx(selectedStyles?.margin, "0px"));
+  const [marginX, setMarginX] = useState(normalizePx(selectedStyles?.margin, "0px"));
+  const [marginY, setMarginY] = useState(normalizePx(selectedStyles?.margin, "0px"));
+  const [gap, setGap] = useState(normalizePx(selectedStyles?.gap, "0px"));
+
+  const [fontFamily, setFontFamily] = useState("");
   const [fontSize, setFontSize] = useState(normalizePx(selectedStyles?.fontSize, "16px"));
   const [fontWeight, setFontWeight] = useState(normalizeWeight(selectedStyles?.fontWeight));
+  const [lineHeight, setLineHeight] = useState("1.5");
+  const [letterSpacing, setLetterSpacing] = useState("0em");
   const [textAlign, setTextAlign] = useState<"left" | "center" | "right">("left");
-  const [padding, setPadding] = useState(normalizePx(selectedStyles?.padding, "0px"));
-  const [margin, setMargin] = useState(normalizePx(selectedStyles?.margin, "0px"));
-  const [gap, setGap] = useState(normalizePx(selectedStyles?.gap, "0px"));
   const [color, setColor] = useState(normalizeHex(selectedStyles?.color, "#ffffff"));
+
   const [fill, setFill] = useState(
     selectedStyles?.backgroundColor && selectedStyles.backgroundColor !== "transparent"
       ? normalizeHex(selectedStyles.backgroundColor, "#000000")
       : "transparent",
   );
+  const [borderWidth, setBorderWidth] = useState("0px");
+  const [borderColor, setBorderColor] = useState("#27272a");
   const [radius, setRadius] = useState(normalizeRadius(selectedStyles?.borderRadius));
+  const [shadowPreset, setShadowPreset] = useState<ShadowPreset>("none");
   const [opacityPct, setOpacityPct] = useState(normalizeOpacityPct(selectedStyles?.opacity));
+  const [objectFit, setObjectFit] = useState<"cover" | "contain" | "fill">("cover");
+
+  const [positionMode, setPositionMode] = useState<PositionMode>("relative");
+  const [overflowMode, setOverflowMode] = useState<"visible" | "hidden">("visible");
   const [offsetX, setOffsetX] = useState(String(selectedStyles?.translateX ?? 0));
   const [offsetY, setOffsetY] = useState(String(selectedStyles?.translateY ?? 0));
   const [scalePct, setScalePct] = useState("100");
@@ -400,8 +446,14 @@ export function DesignInspectorBar({
     setHeightVal(normalizeSizeValue(selectedStyles?.height));
     setFontSize(normalizePx(selectedStyles?.fontSize, "16px"));
     setFontWeight(normalizeWeight(selectedStyles?.fontWeight));
-    setPadding(normalizePx(selectedStyles?.padding, "0px"));
-    setMargin(normalizePx(selectedStyles?.margin, "0px"));
+    const pad = normalizePx(selectedStyles?.padding, "0px");
+    const mar = normalizePx(selectedStyles?.margin, "0px");
+    setPadding(pad);
+    setPaddingX(pad);
+    setPaddingY(pad);
+    setMargin(mar);
+    setMarginX(mar);
+    setMarginY(mar);
     setGap(normalizePx(selectedStyles?.gap, "0px"));
     setColor(normalizeHex(selectedStyles?.color, "#ffffff"));
     setFill(
@@ -416,7 +468,10 @@ export function DesignInspectorBar({
     setScalePct("100");
     setRotateDeg("0");
     setPositionMode("relative");
+    setOverflowMode("visible");
     setLayoutDisplay("block");
+    setShadowPreset("none");
+    setBorderWidth("0px");
   }
 
   const recent: ReadonlyArray<VisualEditEntry> = useRecentVisualEdits();
@@ -450,22 +505,25 @@ export function DesignInspectorBar({
     );
   };
 
-  const workspaceFolderName = activeWorkspaceRoot
-    ? activeWorkspaceRoot
-        .replace(/[\\/]+$/, "")
-        .split(/[\\/]/)
-        .pop() || activeWorkspaceRoot
-    : null;
-
   const hasElement = Boolean(selectedKey || selectedDisplayName || selectedLabel);
   const textRelevant = isTextLikeElement(selectedLabel, selectedText);
-  const hasAppearanceActive = fill !== "transparent" || radius !== "0px" || opacityPct !== "100";
-  const hasTransformActive =
+  const mediaRelevant =
+    selectedTagName?.toLowerCase() === "img" ||
+    Boolean(selectedImageSrc) ||
+    isMediaElement(selectedLabel);
+  const hasSurfaceActive =
+    fill !== "transparent" ||
+    borderWidth !== "0px" ||
+    radius !== "0px" ||
+    shadowPreset !== "none" ||
+    opacityPct !== "100";
+  const hasAdvancedActive =
     Number(offsetX) !== 0 ||
     Number(offsetY) !== 0 ||
     Number(scalePct) !== 100 ||
     Number(rotateDeg) !== 0 ||
-    positionMode !== "relative";
+    positionMode !== "relative" ||
+    overflowMode !== "visible";
 
   return (
     <aside
@@ -473,7 +531,7 @@ export function DesignInspectorBar({
       aria-label="Design inspector"
       className="flex w-72 shrink-0 flex-col overflow-hidden border-l border-border/70 bg-background/95 text-xs"
     >
-      <div className="flex items-center justify-between gap-2 border-b border-border/60 px-3 py-2">
+      <div className="flex h-10 shrink-0 items-center justify-between gap-2 border-b border-border/60 px-3">
         <div
           role="tablist"
           aria-label="Inspector tabs"
@@ -484,20 +542,20 @@ export function DesignInspectorBar({
             role="tab"
             aria-selected={activeTab === "properties"}
             onClick={() => setActiveTab("properties")}
-            className={`rounded px-2 py-0.5 transition-colors ${
+            className={`rounded px-2.5 py-0.5 transition-colors ${
               activeTab === "properties"
                 ? "bg-background text-foreground shadow-xs"
                 : "text-muted-foreground hover:text-foreground"
             }`}
           >
-            Inspector
+            Style
           </button>
           <button
             type="button"
             role="tab"
             aria-selected={activeTab === "changes"}
             onClick={() => setActiveTab("changes")}
-            className={`inline-flex items-center gap-1 rounded px-2 py-0.5 transition-colors ${
+            className={`inline-flex items-center gap-1 rounded px-2.5 py-0.5 transition-colors ${
               activeTab === "changes"
                 ? "bg-background text-foreground shadow-xs"
                 : "text-muted-foreground hover:text-foreground"
@@ -511,14 +569,20 @@ export function DesignInspectorBar({
             ) : null}
           </button>
         </div>
-        <span
-          aria-label={activeWorkspaceRoot ?? "No workspace folder linked"}
-          className={`truncate font-mono text-[10px] ${
-            workspaceFolderName ? "text-muted-foreground" : "text-warning-foreground"
+
+        <button
+          type="button"
+          onClick={onPickElement}
+          aria-pressed={pickActive}
+          aria-label={pickActive ? "Picking element on canvas" : "Select element on canvas"}
+          className={`inline-flex h-6 items-center gap-1 rounded-md border px-2 text-[10px] font-medium transition-colors ${
+            pickActive
+              ? "border-primary bg-primary text-primary-foreground"
+              : "border-border/70 bg-muted/40 text-muted-foreground hover:text-foreground"
           }`}
         >
-          {workspaceFolderName ?? "No workspace"}
-        </span>
+          <span>{pickActive ? "Picking…" : "Select"}</span>
+        </button>
       </div>
 
       {saveError ? (
@@ -543,196 +607,363 @@ export function DesignInspectorBar({
 
       <div className="flex flex-1 flex-col gap-2.5 overflow-y-auto p-3">
         {activeTab === "properties" ? (
-          <>
-            <button
-              type="button"
-              onClick={onPickElement}
-              className={`inline-flex h-7 w-full items-center justify-center rounded-lg border px-2 text-[11px] font-medium transition-colors ${
-                pickActive
-                  ? "border-primary bg-primary text-primary-foreground"
-                  : "border-border bg-muted/50 text-foreground hover:bg-muted"
-              }`}
-            >
-              {pickActive ? "Picking… (Esc)" : "Select Element on Canvas"}
-            </button>
-
-            <div className="flex flex-col gap-1 rounded-lg border border-border/70 bg-card/70 px-2.5 py-2">
-              {selectedBreadcrumb && selectedBreadcrumb.length > 0 ? (
-                <div className="truncate font-mono text-[10px] text-muted-foreground">
-                  {selectedBreadcrumb.join(" › ")}
-                </div>
-              ) : null}
-              <div className="flex items-center justify-between gap-1.5">
-                <span className="truncate text-[11px] font-semibold text-foreground">
-                  {selectedDisplayName || selectedLabel || "No element selected"}
-                </span>
-                {selectedComponentName ? (
-                  <span className="shrink-0 rounded bg-primary/12 px-1.5 py-0.5 font-mono text-[10px] text-primary">
-                    &lt;{selectedComponentName}&gt;
+          !hasElement ? (
+            <div className="rounded-lg border border-dashed border-border/70 bg-muted/20 px-3 py-6 text-center text-[11px] text-muted-foreground">
+              Click any block on the artboard or in Layers to customize layout, size, text, and
+              style.
+            </div>
+          ) : (
+            <>
+              <div className="flex flex-col gap-1.5 rounded-lg border border-border/70 bg-card/60 px-2.5 py-2">
+                <div className="flex items-center justify-between gap-1.5">
+                  <span className="truncate text-[11px] font-semibold text-foreground">
+                    {selectedDisplayName || selectedLabel}
                   </span>
-                ) : null}
-              </div>
-              <div className="flex items-center justify-between gap-2">
-                {selectedSource ? (
-                  <span className="truncate font-mono text-[10px] text-primary">
-                    {selectedSource.file.split("/").pop()}:{selectedSource.line}
-                  </span>
-                ) : (
-                  <span className="truncate font-mono text-[10px] text-muted-foreground">
-                    {selectedLabel ?? "Click any block on the canvas"}
-                  </span>
-                )}
-                {hasElement ? (
-                  <div className="inline-flex shrink-0 items-center gap-0.5">
+                  <div className="flex shrink-0 items-center gap-1">
+                    {selectedComponentName ? (
+                      <span className="rounded bg-primary/12 px-1.5 py-0.5 font-mono text-[9px] text-primary">
+                        &lt;{selectedComponentName}&gt;
+                      </span>
+                    ) : null}
                     <button
                       type="button"
                       onClick={() => onReorderSibling?.("up")}
-                      aria-label="Move sibling up"
-                      className="flex h-5 w-5 items-center justify-center rounded border border-border bg-background text-[10px] hover:bg-muted"
+                      aria-label="Move block up"
+                      className="flex size-5 items-center justify-center rounded border border-border bg-background text-[10px] hover:bg-muted"
                     >
                       ↑
                     </button>
                     <button
                       type="button"
                       onClick={() => onReorderSibling?.("down")}
-                      aria-label="Move sibling down"
-                      className="flex h-5 w-5 items-center justify-center rounded border border-border bg-background text-[10px] hover:bg-muted"
+                      aria-label="Move block down"
+                      className="flex size-5 items-center justify-center rounded border border-border bg-background text-[10px] hover:bg-muted"
                     >
                       ↓
                     </button>
                   </div>
+                </div>
+                {selectedSource ? (
+                  <div className="truncate font-mono text-[10px] text-muted-foreground">
+                    {selectedSource.file.split("/").pop()}:{selectedSource.line}
+                  </div>
+                ) : null}
+                {onLayerAction ? (
+                  <div className="flex items-center gap-1 pt-0.5">
+                    <button
+                      type="button"
+                      aria-pressed={selectedLocked}
+                      onClick={() => onLayerAction("lock")}
+                      className={`h-6 flex-1 rounded border px-1.5 text-[10px] font-medium transition-colors ${
+                        selectedLocked
+                          ? "border-primary/60 bg-primary/10 text-primary"
+                          : "border-border bg-background text-muted-foreground hover:text-foreground"
+                      }`}
+                    >
+                      {selectedLocked ? "Unlock" : "Lock"}
+                    </button>
+                    <button
+                      type="button"
+                      aria-pressed={selectedHidden}
+                      onClick={() => onLayerAction("hide")}
+                      className={`h-6 flex-1 rounded border px-1.5 text-[10px] font-medium transition-colors ${
+                        selectedHidden
+                          ? "border-primary/60 bg-primary/10 text-primary"
+                          : "border-border bg-background text-muted-foreground hover:text-foreground"
+                      }`}
+                    >
+                      {selectedHidden ? "Show" : "Hide"}
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => onLayerAction("duplicate")}
+                      className="h-6 flex-1 rounded border border-border bg-background px-1.5 text-[10px] font-medium text-muted-foreground transition-colors hover:text-foreground"
+                    >
+                      Duplicate
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => onLayerAction("delete")}
+                      className="h-6 rounded border border-border bg-background px-2 text-[10px] font-medium text-destructive transition-colors hover:bg-destructive/10"
+                    >
+                      Delete
+                    </button>
+                  </div>
+                ) : null}
+                {textRelevant ? (
+                  <input
+                    type="text"
+                    value={textDraft}
+                    onChange={(e) => setTextDraft(e.target.value)}
+                    onBlur={() => {
+                      const trimmed = textDraft.trim();
+                      if (trimmed && trimmed !== (selectedText ?? "").trim()) {
+                        onApplyText?.(textDraft);
+                      }
+                    }}
+                    onKeyDown={(e) => {
+                      if (e.key === "Enter" && textDraft.trim()) {
+                        onApplyText?.(textDraft);
+                        e.currentTarget.blur();
+                      }
+                    }}
+                    placeholder="Edit text…"
+                    aria-label="Inline text edit"
+                    className="mt-0.5 h-7 w-full rounded border border-border bg-background px-2 text-[11px] text-foreground outline-none focus:border-primary"
+                  />
                 ) : null}
               </div>
-            </div>
 
-            {!hasElement ? (
-              <div className="rounded-lg border border-dashed border-border/70 bg-muted/20 px-3 py-5 text-center text-[11px] text-muted-foreground">
-                Select a block on the canvas or in Layers to adjust layout, size, spacing, and
-                appearance.
-              </div>
-            ) : (
-              <>
-                <CollapsibleSection
-                  title="Layout"
-                  defaultOpen
-                  active={layoutDisplay !== "block"}
-                  rightSlot={
-                    <span className="text-[10px] text-muted-foreground">
-                      {dragMode === "blocks" ? "Block flow" : "Freeform"}
-                    </span>
-                  }
-                >
-                  <div
-                    role="group"
-                    aria-label="Display layout"
-                    className="grid grid-cols-3 rounded-md border border-border/70 bg-muted/40 p-0.5 text-[11px]"
-                  >
-                    {(["block", "flex", "grid"] as const).map((mode) => (
+              {mediaRelevant ? (
+                <Section title="Image" defaultOpen active={flipH || flipV}>
+                  <input
+                    ref={imageInputRef}
+                    type="file"
+                    accept="image/*"
+                    className="hidden"
+                    onChange={(event) => {
+                      const file = event.currentTarget.files?.[0];
+                      event.currentTarget.value = "";
+                      if (!file || !onReplaceImage) return;
+                      const reader = new FileReader();
+                      reader.onload = () => {
+                        if (typeof reader.result === "string") {
+                          onReplaceImage(reader.result);
+                        }
+                      };
+                      reader.readAsDataURL(file);
+                    }}
+                  />
+                  <div className="flex items-center gap-1.5">
+                    {onReplaceImage ? (
                       <button
-                        key={mode}
                         type="button"
-                        aria-pressed={layoutDisplay === mode}
-                        onClick={() => {
-                          setLayoutDisplay(mode);
+                        onClick={() => imageInputRef.current?.click()}
+                        className="h-7 flex-1 rounded border border-border bg-background px-2 text-[11px] font-medium text-foreground transition-colors hover:bg-muted"
+                      >
+                        Replace image
+                      </button>
+                    ) : null}
+                    <button
+                      type="button"
+                      aria-pressed={flipH}
+                      onClick={() => {
+                        const nextFlipH = !flipH;
+                        setFlipH(nextFlipH);
+                        const parts = [
+                          nextFlipH ? "scaleX(-1)" : "",
+                          flipV ? "scaleY(-1)" : "",
+                        ].filter(Boolean);
+                        applyCssOrStyle(
+                          { transform: parts.join(" ") },
+                          nextFlipH ? "flip horizontal" : "reset flip horizontal",
+                        );
+                      }}
+                      className={`h-7 rounded border px-2 text-[11px] font-medium transition-colors ${
+                        flipH
+                          ? "border-primary/60 bg-primary/10 text-primary"
+                          : "border-border bg-background text-muted-foreground hover:text-foreground"
+                      }`}
+                    >
+                      Flip H
+                    </button>
+                    <button
+                      type="button"
+                      aria-pressed={flipV}
+                      onClick={() => {
+                        const nextFlipV = !flipV;
+                        setFlipV(nextFlipV);
+                        const parts = [
+                          flipH ? "scaleX(-1)" : "",
+                          nextFlipV ? "scaleY(-1)" : "",
+                        ].filter(Boolean);
+                        applyCssOrStyle(
+                          { transform: parts.join(" ") },
+                          nextFlipV ? "flip vertical" : "reset flip vertical",
+                        );
+                      }}
+                      className={`h-7 rounded border px-2 text-[11px] font-medium transition-colors ${
+                        flipV
+                          ? "border-primary/60 bg-primary/10 text-primary"
+                          : "border-border bg-background text-muted-foreground hover:text-foreground"
+                      }`}
+                    >
+                      Flip V
+                    </button>
+                  </div>
+                </Section>
+              ) : null}
+
+              <Section
+                title="Layout"
+                defaultOpen
+                active={layoutDisplay !== "block"}
+                rightSlot={
+                  <span className="text-[10px] text-muted-foreground">
+                    {dragMode === "blocks" ? "Blocks" : "Free"}
+                  </span>
+                }
+              >
+                <div
+                  role="group"
+                  aria-label="Display layout"
+                  className="grid grid-cols-3 rounded-md border border-border/70 bg-muted/40 p-0.5 text-[11px]"
+                >
+                  {(["block", "flex", "grid"] as const).map((mode) => (
+                    <button
+                      key={mode}
+                      type="button"
+                      aria-pressed={layoutDisplay === mode}
+                      onClick={() => {
+                        setLayoutDisplay(mode);
+                        if (mode === "grid") {
+                          applyCssOrStyle(
+                            {
+                              display: "grid",
+                              "grid-template-columns": `repeat(${gridCols}, minmax(0, 1fr))`,
+                            },
+                            `grid-cols -> ${gridCols} cols`,
+                          );
+                        } else {
                           applyCssOrStyle({ display: mode }, `display -> ${mode}`);
+                        }
+                      }}
+                      className={`h-6 rounded capitalize transition-colors ${
+                        layoutDisplay === mode
+                          ? "bg-background font-medium text-foreground shadow-xs"
+                          : "text-muted-foreground hover:text-foreground"
+                      }`}
+                    >
+                      {mode}
+                    </button>
+                  ))}
+                </div>
+
+                {layoutDisplay === "flex" ? (
+                  <div className="flex flex-col gap-1.5">
+                    <div className="grid grid-cols-2 gap-1.5">
+                      <div className="inline-flex rounded border border-border/70 bg-muted/30 p-0.5 text-[10px]">
+                        {(
+                          [
+                            { value: "row", label: "Row →" },
+                            { value: "column", label: "Col ↓" },
+                          ] as const
+                        ).map((dir) => (
+                          <button
+                            key={dir.value}
+                            type="button"
+                            aria-pressed={flexDirection === dir.value}
+                            onClick={() => {
+                              setFlexDirection(dir.value);
+                              applyCssOrStyle(
+                                { display: "flex", "flex-direction": dir.value },
+                                `flex-direction -> ${dir.value}`,
+                              );
+                            }}
+                            className={`flex-1 rounded py-1 transition-colors ${
+                              flexDirection === dir.value
+                                ? "bg-background font-medium text-foreground shadow-xs"
+                                : "text-muted-foreground hover:text-foreground"
+                            }`}
+                          >
+                            {dir.label}
+                          </button>
+                        ))}
+                      </div>
+                      <AxisScrubberInput
+                        axis="Gap"
+                        ariaLabel="Gap"
+                        value={gap}
+                        range={PX_NON_NEGATIVE}
+                        onCommit={(next) => {
+                          setGap(next);
+                          applyCssOrStyle({ gap: next }, `gap -> ${next}`, () =>
+                            onApplyStyle?.(LiveProp.Gap, `[${next}]`),
+                          );
                         }}
-                        className={`h-6 rounded capitalize transition-colors ${
-                          layoutDisplay === mode
-                            ? "bg-background font-medium text-foreground shadow-xs"
-                            : "text-muted-foreground hover:text-foreground"
+                      />
+                    </div>
+                    <div className="grid grid-cols-3 gap-1">
+                      <select
+                        aria-label="Align items"
+                        value={alignItems}
+                        onChange={(e) => {
+                          const next = e.target.value;
+                          setAlignItems(next);
+                          applyCssOrStyle({ "align-items": next }, `align -> ${next}`);
+                        }}
+                        className="h-6 rounded border border-border bg-background px-1 text-[10px] text-foreground outline-none"
+                      >
+                        <option value="flex-start">Align: Start</option>
+                        <option value="center">Align: Center</option>
+                        <option value="flex-end">Align: End</option>
+                        <option value="stretch">Align: Stretch</option>
+                      </select>
+                      <select
+                        aria-label="Justify content"
+                        value={justifyContent}
+                        onChange={(e) => {
+                          const next = e.target.value;
+                          setJustifyContent(next);
+                          applyCssOrStyle({ "justify-content": next }, `justify -> ${next}`);
+                        }}
+                        className="h-6 rounded border border-border bg-background px-1 text-[10px] text-foreground outline-none"
+                      >
+                        <option value="flex-start">Pack: Start</option>
+                        <option value="center">Pack: Center</option>
+                        <option value="space-between">Pack: Spread</option>
+                        <option value="flex-end">Pack: End</option>
+                      </select>
+                      <button
+                        type="button"
+                        aria-pressed={flexWrap === "wrap"}
+                        onClick={() => {
+                          const next = flexWrap === "wrap" ? "nowrap" : "wrap";
+                          setFlexWrap(next);
+                          applyCssOrStyle({ "flex-wrap": next }, `flex-wrap -> ${next}`);
+                        }}
+                        className={`h-6 rounded border px-1.5 text-[10px] transition-colors ${
+                          flexWrap === "wrap"
+                            ? "border-primary/60 bg-primary/10 font-medium text-primary"
+                            : "border-border bg-background text-muted-foreground hover:text-foreground"
                         }`}
                       >
-                        {mode}
+                        {flexWrap === "wrap" ? "Wrap: On" : "Wrap: Off"}
                       </button>
-                    ))}
+                    </div>
                   </div>
-
-                  {layoutDisplay === "flex" ? (
-                    <div className="flex flex-col gap-1.5">
-                      <div className="grid grid-cols-2 gap-1.5">
-                        <div className="inline-flex rounded border border-border/70 bg-muted/30 p-0.5 text-[10px]">
-                          {(
-                            [
-                              { value: "row", label: "Row →" },
-                              { value: "column", label: "Col ↓" },
-                            ] as const
-                          ).map((dir) => (
-                            <button
-                              key={dir.value}
-                              type="button"
-                              aria-pressed={flexDirection === dir.value}
-                              onClick={() => {
-                                setFlexDirection(dir.value);
-                                applyCssOrStyle(
-                                  { display: "flex", "flex-direction": dir.value },
-                                  `flex-direction -> ${dir.value}`,
-                                );
-                              }}
-                              className={`flex-1 rounded py-1 transition-colors ${
-                                flexDirection === dir.value
-                                  ? "bg-background font-medium text-foreground shadow-xs"
-                                  : "text-muted-foreground hover:text-foreground"
-                              }`}
-                            >
-                              {dir.label}
-                            </button>
-                          ))}
-                        </div>
-                        <AxisScrubberInput
-                          axis="Gap"
-                          ariaLabel="Gap"
-                          value={gap}
-                          range={PX_NON_NEGATIVE}
-                          onCommit={(next) => {
-                            setGap(next);
-                            applyCssOrStyle({ gap: next }, `gap -> ${next}`, () =>
-                              onApplyStyle?.(LiveProp.Gap, `[${next}]`),
+                ) : layoutDisplay === "grid" ? (
+                  <div className="grid grid-cols-2 gap-1.5">
+                    <div
+                      role="group"
+                      aria-label="Grid columns"
+                      className="inline-flex h-7 items-center rounded border border-border/70 bg-muted/35 p-0.5 text-[10px]"
+                    >
+                      {(["1", "2", "3", "4"] as const).map((cols) => (
+                        <button
+                          key={cols}
+                          type="button"
+                          aria-pressed={gridCols === cols}
+                          onClick={() => {
+                            setGridCols(cols);
+                            applyCssOrStyle(
+                              {
+                                display: "grid",
+                                "grid-template-columns": `repeat(${cols}, minmax(0, 1fr))`,
+                              },
+                              `grid-cols -> ${cols} cols`,
                             );
                           }}
-                        />
-                      </div>
-                      <div className="grid grid-cols-2 gap-1.5">
-                        <label className="flex items-center gap-1 rounded border border-border bg-background px-1.5 text-[10px] text-muted-foreground">
-                          <span>Align</span>
-                          <select
-                            aria-label="Align items"
-                            value={alignItems}
-                            onChange={(e) => {
-                              const next = e.target.value;
-                              setAlignItems(next);
-                              applyCssOrStyle({ "align-items": next }, `align -> ${next}`);
-                            }}
-                            className="h-6 min-w-0 flex-1 bg-transparent text-[11px] text-foreground outline-none"
-                          >
-                            {ALIGN_OPTIONS.map((opt) => (
-                              <option key={opt.value} value={opt.value}>
-                                {opt.label}
-                              </option>
-                            ))}
-                          </select>
-                        </label>
-                        <label className="flex items-center gap-1 rounded border border-border bg-background px-1.5 text-[10px] text-muted-foreground">
-                          <span>Justify</span>
-                          <select
-                            aria-label="Justify content"
-                            value={justifyContent}
-                            onChange={(e) => {
-                              const next = e.target.value;
-                              setJustifyContent(next);
-                              applyCssOrStyle({ "justify-content": next }, `justify -> ${next}`);
-                            }}
-                            className="h-6 min-w-0 flex-1 bg-transparent text-[11px] text-foreground outline-none"
-                          >
-                            {JUSTIFY_OPTIONS.map((opt) => (
-                              <option key={opt.value} value={opt.value}>
-                                {opt.label}
-                              </option>
-                            ))}
-                          </select>
-                        </label>
-                      </div>
+                          className={`flex-1 rounded py-1 transition-colors ${
+                            gridCols === cols
+                              ? "bg-background font-medium text-foreground shadow-xs"
+                              : "text-muted-foreground hover:text-foreground"
+                          }`}
+                        >
+                          {cols}c
+                        </button>
+                      ))}
                     </div>
-                  ) : layoutDisplay === "grid" ? (
                     <AxisScrubberInput
                       axis="Gap"
                       ariaLabel="Gap"
@@ -745,150 +976,243 @@ export function DesignInspectorBar({
                         );
                       }}
                     />
-                  ) : null}
-                </CollapsibleSection>
-
-                <CollapsibleSection title="Size" defaultOpen>
-                  <div className="grid grid-cols-2 gap-1.5">
-                    <AxisScrubberInput
-                      axis="W"
-                      ariaLabel="Width"
-                      value={widthVal}
-                      range={PX_NON_NEGATIVE}
-                      keywords={["auto", "100%", "50%", "fit-content"]}
-                      onCommit={(next) => {
-                        setWidthVal(next);
-                        applyCssOrStyle({ width: next }, `width -> ${next}`, () =>
-                          onApplyStyle?.(LiveProp.Class, `w-[${next}]`),
-                        );
-                      }}
-                    />
-                    <AxisScrubberInput
-                      axis="H"
-                      ariaLabel="Height"
-                      value={heightVal}
-                      range={PX_NON_NEGATIVE}
-                      keywords={["auto", "100%", "fit-content"]}
-                      onCommit={(next) => {
-                        setHeightVal(next);
-                        applyCssOrStyle({ height: next }, `height -> ${next}`, () =>
-                          onApplyStyle?.(LiveProp.Class, `h-[${next}]`),
-                        );
-                      }}
-                    />
                   </div>
-                </CollapsibleSection>
+                ) : null}
+              </Section>
 
-                <CollapsibleSection
-                  title="Spacing"
-                  defaultOpen
-                  active={padding !== "0px" || margin !== "0px" || gap !== "0px"}
-                >
-                  <div className="rounded-lg border border-dashed border-border/80 bg-muted/20 p-2">
-                    <div className="mb-1 flex items-center justify-between text-[9px] font-medium uppercase tracking-wider text-muted-foreground">
-                      <span>Margin</span>
-                      <span>Outer</span>
-                    </div>
-                    <AxisScrubberInput
-                      axis="M"
-                      ariaLabel="Margin"
-                      value={margin}
-                      range={PX_SIGNED}
-                      onCommit={(next) => {
-                        setMargin(next);
-                        applyCssOrStyle({ margin: next }, `margin -> ${next}`, () =>
-                          onApplyStyle?.(LiveProp.Margin, `[${next}]`),
-                        );
-                      }}
-                    />
-                    <div className="mt-2 rounded-md border border-border/70 bg-background/80 p-2">
-                      <div className="mb-1 flex items-center justify-between text-[9px] font-medium uppercase tracking-wider text-muted-foreground">
-                        <span>Padding</span>
-                        <span>Inner</span>
-                      </div>
+              <Section
+                title="Size & Space"
+                defaultOpen
+                active={padding !== "0px" || margin !== "0px"}
+                rightSlot={
+                  <button
+                    type="button"
+                    onClick={() => setSplitSpacing((prev) => !prev)}
+                    className="text-[10px] text-muted-foreground hover:text-foreground"
+                  >
+                    {splitSpacing ? "All sides" : "Split X/Y"}
+                  </button>
+                }
+              >
+                <div className="grid grid-cols-2 gap-1.5">
+                  <AxisScrubberInput
+                    axis="W"
+                    ariaLabel="Width"
+                    value={widthVal}
+                    range={PX_NON_NEGATIVE}
+                    keywords={["auto", "100%", "50%", "fit-content"]}
+                    onCommit={(next) => {
+                      setWidthVal(next);
+                      applyCssOrStyle({ width: next }, `width -> ${next}`, () =>
+                        onApplyStyle?.(LiveProp.Class, `w-[${next}]`),
+                      );
+                    }}
+                  />
+                  <AxisScrubberInput
+                    axis="H"
+                    ariaLabel="Height"
+                    value={heightVal}
+                    range={PX_NON_NEGATIVE}
+                    keywords={["auto", "100%", "fit-content"]}
+                    onCommit={(next) => {
+                      setHeightVal(next);
+                      applyCssOrStyle({ height: next }, `height -> ${next}`, () =>
+                        onApplyStyle?.(LiveProp.Class, `h-[${next}]`),
+                      );
+                    }}
+                  />
+                  {splitSpacing ? (
+                    <>
                       <AxisScrubberInput
-                        axis="P"
+                        axis="PX"
+                        ariaLabel="Horizontal padding"
+                        value={paddingX}
+                        range={PX_NON_NEGATIVE}
+                        onCommit={(next) => {
+                          setPaddingX(next);
+                          applyCssOrStyle(
+                            { "padding-left": next, "padding-right": next },
+                            `padding-x -> ${next}`,
+                          );
+                        }}
+                      />
+                      <AxisScrubberInput
+                        axis="PY"
+                        ariaLabel="Vertical padding"
+                        value={paddingY}
+                        range={PX_NON_NEGATIVE}
+                        onCommit={(next) => {
+                          setPaddingY(next);
+                          applyCssOrStyle(
+                            { "padding-top": next, "padding-bottom": next },
+                            `padding-y -> ${next}`,
+                          );
+                        }}
+                      />
+                      <AxisScrubberInput
+                        axis="MX"
+                        ariaLabel="Horizontal margin"
+                        value={marginX}
+                        range={PX_SIGNED}
+                        onCommit={(next) => {
+                          setMarginX(next);
+                          applyCssOrStyle(
+                            { "margin-left": next, "margin-right": next },
+                            `margin-x -> ${next}`,
+                          );
+                        }}
+                      />
+                      <AxisScrubberInput
+                        axis="MY"
+                        ariaLabel="Vertical margin"
+                        value={marginY}
+                        range={PX_SIGNED}
+                        onCommit={(next) => {
+                          setMarginY(next);
+                          applyCssOrStyle(
+                            { "margin-top": next, "margin-bottom": next },
+                            `margin-y -> ${next}`,
+                          );
+                        }}
+                      />
+                    </>
+                  ) : (
+                    <>
+                      <AxisScrubberInput
+                        axis="Pad"
                         ariaLabel="Padding"
                         value={padding}
                         range={PX_NON_NEGATIVE}
                         onCommit={(next) => {
                           setPadding(next);
+                          setPaddingX(next);
+                          setPaddingY(next);
                           applyCssOrStyle({ padding: next }, `padding -> ${next}`, () =>
                             onApplyStyle?.(LiveProp.Padding, `[${next}]`),
                           );
                         }}
                       />
-                    </div>
-                  </div>
-                </CollapsibleSection>
+                      <AxisScrubberInput
+                        axis="Mar"
+                        ariaLabel="Margin"
+                        value={margin}
+                        range={PX_SIGNED}
+                        onCommit={(next) => {
+                          setMargin(next);
+                          setMarginX(next);
+                          setMarginY(next);
+                          applyCssOrStyle({ margin: next }, `margin -> ${next}`, () =>
+                            onApplyStyle?.(LiveProp.Margin, `[${next}]`),
+                          );
+                        }}
+                      />
+                    </>
+                  )}
+                </div>
+              </Section>
 
-                <CollapsibleSection
-                  title="Content"
-                  defaultOpen={Boolean(selectedText && selectedText.trim().length > 0)}
-                  active={Boolean(textDraft.trim())}
+              <Section title="Text" defaultOpen={textRelevant} active={Boolean(fontFamily)}>
+                <select
+                  aria-label="Font family"
+                  value={fontFamily}
+                  onChange={(e) => {
+                    const next = e.target.value;
+                    setFontFamily(next);
+                    const label =
+                      FONT_FAMILY_OPTIONS.find((f) => f.value === next)?.label ?? "Default";
+                    applyCssOrStyle({ "font-family": next }, `font-family -> ${label}`);
+                  }}
+                  className="h-7 w-full rounded border border-border bg-background px-2 text-[11px] text-foreground outline-none focus:border-primary"
                 >
-                  <form
-                    className="flex gap-1"
-                    onSubmit={(e) => {
-                      e.preventDefault();
-                      if (textDraft.trim()) onApplyText?.(textDraft);
+                  {FONT_FAMILY_OPTIONS.map((f) => (
+                    <option key={f.label} value={f.value}>
+                      Font: {f.label}
+                    </option>
+                  ))}
+                </select>
+                <div className="grid grid-cols-2 gap-1.5">
+                  <AxisScrubberInput
+                    axis="Size"
+                    ariaLabel="Font size"
+                    value={fontSize}
+                    range={FONT_SIZE_RANGE}
+                    onCommit={(next) => {
+                      setFontSize(next);
+                      applyCssOrStyle({ "font-size": next }, `font-size -> ${next}`, () =>
+                        onApplyStyle?.(LiveProp.FontSize, `[${next}]`),
+                      );
                     }}
+                  />
+                  <select
+                    aria-label="Font weight"
+                    value={fontWeight}
+                    onChange={(e) => {
+                      const next = e.target.value;
+                      setFontWeight(next);
+                      applyCssOrStyle({ "font-weight": next }, `font-weight -> ${next}`, () =>
+                        onApplyStyle?.(LiveProp.FontWeight, `[${next}]`),
+                      );
+                    }}
+                    className="h-7 rounded border border-border bg-background px-1.5 text-[11px] text-foreground outline-none focus:border-primary"
                   >
+                    {FONT_WEIGHT_OPTIONS.map((w) => (
+                      <option key={w.value} value={w.value}>
+                        {w.label}
+                      </option>
+                    ))}
+                  </select>
+                  <select
+                    aria-label="Line height"
+                    value={lineHeight}
+                    onChange={(e) => {
+                      const next = e.target.value;
+                      setLineHeight(next);
+                      applyCssOrStyle({ "line-height": next }, `line-height -> ${next}`);
+                    }}
+                    className="h-7 rounded border border-border bg-background px-1.5 text-[11px] text-foreground outline-none focus:border-primary"
+                  >
+                    {LINE_HEIGHT_OPTIONS.map((lh) => (
+                      <option key={lh} value={lh}>
+                        Line: {lh}
+                      </option>
+                    ))}
+                  </select>
+                  <select
+                    aria-label="Letter spacing"
+                    value={letterSpacing}
+                    onChange={(e) => {
+                      const next = e.target.value;
+                      setLetterSpacing(next);
+                      applyCssOrStyle({ "letter-spacing": next }, `letter-spacing -> ${next}`);
+                    }}
+                    className="h-7 rounded border border-border bg-background px-1.5 text-[11px] text-foreground outline-none focus:border-primary"
+                  >
+                    {TRACKING_OPTIONS.map((t) => (
+                      <option key={t.value} value={t.value}>
+                        Track: {t.label}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+                <div className="grid grid-cols-2 gap-1.5">
+                  <label className="flex h-7 cursor-pointer items-center gap-1.5 rounded border border-border bg-background px-1.5">
                     <input
-                      type="text"
-                      value={textDraft}
-                      onChange={(e) => setTextDraft(e.target.value)}
-                      placeholder="Edit text & press Enter…"
-                      aria-label="Inline text edit"
-                      className="h-7 min-w-0 flex-1 rounded border border-border bg-background px-2 text-[11px] text-foreground outline-none focus:border-primary"
-                    />
-                    <button
-                      type="submit"
-                      disabled={!textDraft.trim()}
-                      className="h-7 shrink-0 rounded border border-border bg-muted/50 px-2 text-[11px] font-medium text-foreground hover:bg-muted disabled:opacity-40"
-                    >
-                      Apply
-                    </button>
-                  </form>
-                </CollapsibleSection>
-
-                <CollapsibleSection title="Typography" defaultOpen={textRelevant}>
-                  <div className="grid grid-cols-2 gap-1.5">
-                    <AxisScrubberInput
-                      axis="Size"
-                      ariaLabel="Font size"
-                      value={fontSize}
-                      range={FONT_SIZE_RANGE}
-                      onCommit={(next) => {
-                        setFontSize(next);
-                        applyCssOrStyle({ "font-size": next }, `font-size -> ${next}`, () =>
-                          onApplyStyle?.(LiveProp.FontSize, `[${next}]`),
-                        );
-                      }}
-                    />
-                    <select
-                      aria-label="Font weight"
-                      value={fontWeight}
+                      type="color"
+                      aria-label="Text color"
+                      value={color}
                       onChange={(e) => {
                         const next = e.target.value;
-                        setFontWeight(next);
-                        applyCssOrStyle({ "font-weight": next }, `font-weight -> ${next}`, () =>
-                          onApplyStyle?.(LiveProp.FontWeight, `[${next}]`),
-                        );
+                        setColor(next);
+                        applyCssOrStyle({ color: next }, `color -> ${next}`);
                       }}
-                      className="h-7 rounded border border-border bg-background px-1.5 text-[11px] text-foreground outline-none focus:border-primary"
-                    >
-                      {FONT_WEIGHT_OPTIONS.map((w) => (
-                        <option key={w.value} value={w.value}>
-                          {w.label}
-                        </option>
-                      ))}
-                    </select>
-                  </div>
+                      className="size-4 cursor-pointer border-0 bg-transparent p-0"
+                    />
+                    <span className="truncate font-mono text-[10px] text-foreground">{color}</span>
+                  </label>
                   <div
                     role="group"
                     aria-label="Text alignment"
-                    className="grid grid-cols-3 rounded-md border border-border/70 bg-muted/35 p-0.5 text-[10px]"
+                    className="grid h-7 grid-cols-3 rounded border border-border/70 bg-muted/35 p-0.5 text-[10px]"
                   >
                     {(["left", "center", "right"] as const).map((align) => (
                       <button
@@ -899,229 +1223,327 @@ export function DesignInspectorBar({
                           setTextAlign(align);
                           applyCssOrStyle({ "text-align": align }, `text-align -> ${align}`);
                         }}
-                        className={`h-5 rounded capitalize transition-colors ${
+                        className={`rounded uppercase transition-colors ${
                           textAlign === align
                             ? "bg-background font-medium text-foreground shadow-xs"
                             : "text-muted-foreground hover:text-foreground"
                         }`}
                       >
-                        {align}
+                        {align[0]}
                       </button>
                     ))}
                   </div>
-                </CollapsibleSection>
+                </div>
+              </Section>
 
-                <CollapsibleSection
-                  title="Appearance"
-                  defaultOpen={false}
-                  active={hasAppearanceActive}
-                >
-                  <div className="grid grid-cols-2 gap-1.5">
-                    <label className="flex flex-col gap-1 text-[10px] text-muted-foreground">
-                      <span>Text Color</span>
-                      <div className="flex h-7 items-center gap-1.5 rounded border border-border bg-background px-1.5">
-                        <input
-                          type="color"
-                          aria-label="Text color"
-                          value={color}
-                          onChange={(e) => {
-                            const next = e.target.value;
-                            setColor(next);
-                            applyCssOrStyle({ color: next }, `color -> ${next}`);
-                          }}
-                          className="size-4 cursor-pointer border-0 bg-transparent p-0"
-                        />
-                        <span className="truncate font-mono text-[10px] text-foreground">
-                          {color}
-                        </span>
-                      </div>
-                    </label>
-
-                    <div className="flex flex-col gap-1 text-[10px] text-muted-foreground">
-                      <div className="flex items-center justify-between">
-                        <span>Fill</span>
-                        {fill !== "transparent" ? (
-                          <button
-                            type="button"
-                            onClick={() => {
-                              setFill("transparent");
-                              applyCssOrStyle({ "background-color": "transparent" }, "clear fill");
-                            }}
-                            className="text-[10px] text-primary hover:underline"
-                          >
-                            Clear
-                          </button>
-                        ) : null}
-                      </div>
-                      <label className="flex h-7 cursor-pointer items-center gap-1.5 rounded border border-border bg-background px-1.5">
-                        <input
-                          type="color"
-                          aria-label="Background fill"
-                          value={fill === "transparent" ? "#000000" : fill}
-                          onChange={(e) => {
-                            const next = e.target.value;
-                            setFill(next);
-                            applyCssOrStyle({ "background-color": next }, `fill -> ${next}`);
-                          }}
-                          className="size-4 cursor-pointer border-0 bg-transparent p-0"
-                        />
-                        <span className="truncate font-mono text-[10px] text-foreground">
-                          {fill === "transparent" ? "None" : fill}
-                        </span>
-                      </label>
-                    </div>
-
-                    <AxisScrubberInput
-                      axis="Rad"
-                      ariaLabel="Border radius"
-                      value={radius}
-                      range={RADIUS_RANGE}
-                      onCommit={(next) => {
-                        setRadius(next);
-                        applyCssOrStyle({ "border-radius": next }, `radius -> ${next}`, () =>
-                          onApplyStyle?.(LiveProp.Radius, `[${next}]`),
-                        );
-                      }}
-                    />
-
-                    <AxisScrubberInput
-                      axis="Op%"
-                      ariaLabel="Opacity"
-                      value={`${opacityPct}%`}
-                      unit="%"
-                      range={OPACITY_PCT_RANGE}
-                      onCommit={(next) => {
-                        const pct = Math.min(
-                          100,
-                          Math.max(0, Math.round(parseLeadingNumber(next) ?? 100)),
-                        );
-                        setOpacityPct(String(pct));
-                        applyCssOrStyle(
-                          { opacity: String(Number((pct / 100).toFixed(2))) },
-                          `opacity -> ${pct}%`,
-                        );
-                      }}
-                    />
-                  </div>
-                </CollapsibleSection>
-
-                <CollapsibleSection
-                  title="Position & Transform"
-                  defaultOpen={hasTransformActive}
-                  active={hasTransformActive}
-                  rightSlot={
-                    hasTransformActive ? (
-                      <button
-                        type="button"
-                        data-sandbox-reset-xy
-                        onClick={() => {
-                          setPositionMode("relative");
-                          commitTransform("0", "0", "100", "0");
-                          if (positionMode !== "relative") {
-                            applyCssOrStyle({ position: "relative" }, "position -> relative");
-                          }
-                        }}
-                        className="rounded px-1.5 py-0.5 text-[10px] font-medium text-primary hover:bg-primary/10 hover:underline"
-                      >
-                        Reset
-                      </button>
-                    ) : null
-                  }
-                >
+              {mediaRelevant ? (
+                <Section title="Image Fit" defaultOpen>
                   <div
                     role="group"
-                    aria-label="Position mode"
+                    aria-label="Image object fit"
                     className="grid grid-cols-3 rounded-md border border-border/70 bg-muted/35 p-0.5 text-[10px]"
                   >
-                    {(
-                      [
-                        { value: "relative", label: "Relative" },
-                        { value: "sticky", label: "Sticky" },
-                        { value: "absolute", label: "Absolute" },
-                      ] as const
-                    ).map((mode) => (
+                    {(["cover", "contain", "fill"] as const).map((fit) => (
                       <button
-                        key={mode.value}
+                        key={fit}
                         type="button"
-                        aria-pressed={positionMode === mode.value}
+                        aria-pressed={objectFit === fit}
                         onClick={() => {
-                          setPositionMode(mode.value);
-                          applyCssOrStyle({ position: mode.value }, `position -> ${mode.value}`);
+                          setObjectFit(fit);
+                          applyCssOrStyle({ "object-fit": fit }, `object-fit -> ${fit}`);
                         }}
-                        className={`h-5 rounded transition-colors ${
-                          positionMode === mode.value
+                        className={`h-6 rounded capitalize transition-colors ${
+                          objectFit === fit
                             ? "bg-background font-medium text-foreground shadow-xs"
                             : "text-muted-foreground hover:text-foreground"
                         }`}
                       >
-                        {mode.label}
+                        {fit}
                       </button>
                     ))}
                   </div>
-                  <div className="grid grid-cols-2 gap-1.5">
-                    <AxisScrubberInput
-                      axis="X"
-                      ariaLabel="Offset X (px)"
-                      value={`${offsetX}px`}
-                      range={PX_SIGNED}
-                      onCommit={(next) =>
-                        commitTransform(
-                          String(parseLeadingNumber(next) ?? 0),
-                          offsetY,
-                          scalePct,
-                          rotateDeg,
-                        )
-                      }
-                    />
-                    <AxisScrubberInput
-                      axis="Y"
-                      ariaLabel="Offset Y (px)"
-                      value={`${offsetY}px`}
-                      range={PX_SIGNED}
-                      onCommit={(next) =>
-                        commitTransform(
-                          offsetX,
-                          String(parseLeadingNumber(next) ?? 0),
-                          scalePct,
-                          rotateDeg,
-                        )
-                      }
-                    />
-                    <AxisScrubberInput
-                      axis="Sc%"
-                      ariaLabel="Scale (%)"
-                      value={`${scalePct}%`}
-                      unit="%"
-                      range={SCALE_PCT_RANGE}
-                      onCommit={(next) =>
-                        commitTransform(
-                          offsetX,
-                          offsetY,
-                          String(parseLeadingNumber(next) ?? 100),
-                          rotateDeg,
-                        )
-                      }
-                    />
-                    <AxisScrubberInput
-                      axis="Rot"
-                      ariaLabel="Rotate (deg)"
-                      value={`${rotateDeg}deg`}
-                      unit="deg"
-                      range={ROTATE_DEG_RANGE}
-                      onCommit={(next) =>
-                        commitTransform(
-                          offsetX,
-                          offsetY,
-                          scalePct,
-                          String(parseLeadingNumber(next) ?? 0),
-                        )
-                      }
-                    />
+                </Section>
+              ) : null}
+
+              <Section title="Surface & Border" defaultOpen active={hasSurfaceActive}>
+                <div className="grid grid-cols-2 gap-1.5">
+                  <div className="flex h-7 items-center justify-between gap-1 rounded border border-border bg-background px-1.5">
+                    <label className="flex min-w-0 flex-1 cursor-pointer items-center gap-1.5">
+                      <input
+                        type="color"
+                        aria-label="Background fill"
+                        value={fill === "transparent" ? "#000000" : fill}
+                        onChange={(e) => {
+                          const next = e.target.value;
+                          setFill(next);
+                          applyCssOrStyle({ "background-color": next }, `fill -> ${next}`);
+                        }}
+                        className="size-4 shrink-0 cursor-pointer border-0 bg-transparent p-0"
+                      />
+                      <span className="truncate font-mono text-[10px] text-foreground">
+                        {fill === "transparent" ? "No fill" : fill}
+                      </span>
+                    </label>
+                    {fill !== "transparent" ? (
+                      <button
+                        type="button"
+                        aria-label="Clear fill"
+                        onClick={() => {
+                          setFill("transparent");
+                          applyCssOrStyle({ "background-color": "transparent" }, "clear fill");
+                        }}
+                        className="text-[11px] text-muted-foreground hover:text-foreground"
+                      >
+                        ×
+                      </button>
+                    ) : null}
                   </div>
-                </CollapsibleSection>
-              </>
-            )}
-          </>
+
+                  <div className="flex h-7 items-center gap-1 rounded border border-border bg-background px-1.5">
+                    <input
+                      type="color"
+                      aria-label="Border color"
+                      value={borderColor}
+                      onChange={(e) => {
+                        const next = e.target.value;
+                        setBorderColor(next);
+                        const w = borderWidth === "0px" ? "1px" : borderWidth;
+                        if (borderWidth === "0px") setBorderWidth("1px");
+                        applyCssOrStyle(
+                          { "border-width": w, "border-style": "solid", "border-color": next },
+                          `border-color -> ${next}`,
+                        );
+                      }}
+                      className="size-4 shrink-0 cursor-pointer border-0 bg-transparent p-0"
+                    />
+                    <select
+                      aria-label="Border width"
+                      value={borderWidth}
+                      onChange={(e) => {
+                        const next = e.target.value;
+                        setBorderWidth(next);
+                        applyCssOrStyle(
+                          next === "0px"
+                            ? { "border-width": "0px" }
+                            : {
+                                "border-width": next,
+                                "border-style": "solid",
+                                "border-color": borderColor,
+                              },
+                          `border-width -> ${next}`,
+                        );
+                      }}
+                      className="min-w-0 flex-1 bg-transparent text-[10px] text-foreground outline-none"
+                    >
+                      <option value="0px">Border: 0</option>
+                      <option value="1px">Border: 1px</option>
+                      <option value="2px">Border: 2px</option>
+                    </select>
+                  </div>
+
+                  <AxisScrubberInput
+                    axis="Rad"
+                    ariaLabel="Border radius"
+                    value={radius}
+                    range={RADIUS_RANGE}
+                    onCommit={(next) => {
+                      setRadius(next);
+                      applyCssOrStyle({ "border-radius": next }, `radius -> ${next}`, () =>
+                        onApplyStyle?.(LiveProp.Radius, `[${next}]`),
+                      );
+                    }}
+                  />
+
+                  <AxisScrubberInput
+                    axis="Op%"
+                    ariaLabel="Opacity"
+                    value={`${opacityPct}%`}
+                    unit="%"
+                    range={OPACITY_PCT_RANGE}
+                    onCommit={(next) => {
+                      const pct = Math.min(
+                        100,
+                        Math.max(0, Math.round(parseLeadingNumber(next) ?? 100)),
+                      );
+                      setOpacityPct(String(pct));
+                      applyCssOrStyle(
+                        { opacity: String(Number((pct / 100).toFixed(2))) },
+                        `opacity -> ${pct}%`,
+                      );
+                    }}
+                  />
+                </div>
+
+                <div
+                  role="group"
+                  aria-label="Shadow preset"
+                  className="grid grid-cols-4 rounded-md border border-border/70 bg-muted/35 p-0.5 text-[10px]"
+                >
+                  {(
+                    [
+                      { id: "none", label: "Flat" },
+                      { id: "sm", label: "Soft" },
+                      { id: "md", label: "Med" },
+                      { id: "lg", label: "Deep" },
+                    ] as const
+                  ).map((s) => (
+                    <button
+                      key={s.id}
+                      type="button"
+                      aria-pressed={shadowPreset === s.id}
+                      onClick={() => {
+                        setShadowPreset(s.id);
+                        applyCssOrStyle({ "box-shadow": SHADOW_VALUES[s.id] }, `shadow -> ${s.id}`);
+                      }}
+                      className={`h-5 rounded transition-colors ${
+                        shadowPreset === s.id
+                          ? "bg-background font-medium text-foreground shadow-xs"
+                          : "text-muted-foreground hover:text-foreground"
+                      }`}
+                    >
+                      {s.label}
+                    </button>
+                  ))}
+                </div>
+              </Section>
+
+              <Section
+                title="Advanced"
+                defaultOpen={hasAdvancedActive}
+                active={hasAdvancedActive}
+                rightSlot={
+                  hasAdvancedActive ? (
+                    <button
+                      type="button"
+                      data-sandbox-reset-xy
+                      onClick={() => {
+                        setPositionMode("relative");
+                        setOverflowMode("visible");
+                        commitTransform("0", "0", "100", "0");
+                        applyCssOrStyle(
+                          { position: "relative", overflow: "visible" },
+                          "reset position",
+                        );
+                      }}
+                      className="rounded px-1.5 py-0.5 text-[10px] font-medium text-primary hover:bg-primary/10 hover:underline"
+                    >
+                      Reset
+                    </button>
+                  ) : null
+                }
+              >
+                <div
+                  role="group"
+                  aria-label="Position mode"
+                  className="grid grid-cols-3 rounded-md border border-border/70 bg-muted/35 p-0.5 text-[10px]"
+                >
+                  {(
+                    [
+                      { value: "relative", label: "Normal" },
+                      { value: "sticky", label: "Sticky" },
+                      { value: "absolute", label: "Free" },
+                    ] as const
+                  ).map((mode) => (
+                    <button
+                      key={mode.value}
+                      type="button"
+                      aria-pressed={positionMode === mode.value}
+                      onClick={() => {
+                        setPositionMode(mode.value);
+                        applyCssOrStyle({ position: mode.value }, `position -> ${mode.value}`);
+                      }}
+                      className={`h-5 rounded transition-colors ${
+                        positionMode === mode.value
+                          ? "bg-background font-medium text-foreground shadow-xs"
+                          : "text-muted-foreground hover:text-foreground"
+                      }`}
+                    >
+                      {mode.label}
+                    </button>
+                  ))}
+                </div>
+                <div className="grid grid-cols-2 gap-1.5">
+                  <AxisScrubberInput
+                    axis="X"
+                    ariaLabel="Offset X (px)"
+                    value={`${offsetX}px`}
+                    range={PX_SIGNED}
+                    onCommit={(next) =>
+                      commitTransform(
+                        String(parseLeadingNumber(next) ?? 0),
+                        offsetY,
+                        scalePct,
+                        rotateDeg,
+                      )
+                    }
+                  />
+                  <AxisScrubberInput
+                    axis="Y"
+                    ariaLabel="Offset Y (px)"
+                    value={`${offsetY}px`}
+                    range={PX_SIGNED}
+                    onCommit={(next) =>
+                      commitTransform(
+                        offsetX,
+                        String(parseLeadingNumber(next) ?? 0),
+                        scalePct,
+                        rotateDeg,
+                      )
+                    }
+                  />
+                  <AxisScrubberInput
+                    axis="Sc%"
+                    ariaLabel="Scale (%)"
+                    value={`${scalePct}%`}
+                    unit="%"
+                    range={SCALE_PCT_RANGE}
+                    onCommit={(next) =>
+                      commitTransform(
+                        offsetX,
+                        offsetY,
+                        String(parseLeadingNumber(next) ?? 100),
+                        rotateDeg,
+                      )
+                    }
+                  />
+                  <AxisScrubberInput
+                    axis="Rot"
+                    ariaLabel="Rotate (deg)"
+                    value={`${rotateDeg}deg`}
+                    unit="deg"
+                    range={ROTATE_DEG_RANGE}
+                    onCommit={(next) =>
+                      commitTransform(
+                        offsetX,
+                        offsetY,
+                        scalePct,
+                        String(parseLeadingNumber(next) ?? 0),
+                      )
+                    }
+                  />
+                </div>
+                <div className="flex items-center justify-between rounded border border-border/60 bg-background px-2 py-1 text-[10px]">
+                  <span className="text-muted-foreground">Clip overflow</span>
+                  <button
+                    type="button"
+                    aria-pressed={overflowMode === "hidden"}
+                    onClick={() => {
+                      const next = overflowMode === "hidden" ? "visible" : "hidden";
+                      setOverflowMode(next);
+                      applyCssOrStyle({ overflow: next }, `overflow -> ${next}`);
+                    }}
+                    className={`rounded px-2 py-0.5 font-medium transition-colors ${
+                      overflowMode === "hidden"
+                        ? "bg-primary/15 text-primary"
+                        : "bg-muted text-muted-foreground hover:text-foreground"
+                    }`}
+                  >
+                    {overflowMode === "hidden" ? "Hidden" : "Visible"}
+                  </button>
+                </div>
+              </Section>
+            </>
+          )
         ) : (
           <div className="flex flex-col gap-3">
             <div className="flex items-center justify-between gap-2">

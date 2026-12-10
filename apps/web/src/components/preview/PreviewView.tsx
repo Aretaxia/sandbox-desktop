@@ -32,6 +32,7 @@ import {
   previewPdfAssetUrl,
   resolveSearchUrlTemplate,
 } from "@t3tools/shared/preview";
+import { FileImageIcon, GlobeIcon, LayoutTemplateIcon, PlayIcon } from "lucide-react";
 import { msg, T, useGT, useMessages } from "gt-react";
 import { Suspense, lazy, useEffect, useEffectEvent, useRef, useState } from "react";
 import {
@@ -47,22 +48,31 @@ import {
 import {
   beginDesignAiReview,
   clearDesignAiReview,
+  consumePendingDesignCreateArtboard,
   getDesignWorkspaceState,
   popDesignRedo,
   popDesignUndo,
   pushDesignEditHistory,
   requestDesignLayersRefresh,
   requestDesignPrompt,
+  setDesignActiveArtboard,
   setDesignActiveUrl,
+  setDesignArtboards,
   setDesignDragMode,
   setDesignFullPreview,
+  setDesignHasProjectWorkspace,
   setDesignInteractionMode,
   setDesignLayers,
   setDesignPages,
   setDesignSelectedElement,
   setDesignWorkspaceMode,
+  subscribeDesignCreateArtboard,
+  subscribeDesignDeleteArtboard,
+  subscribeDesignExportArtboard,
+  subscribeDesignLayerAction,
   subscribeDesignLayersRefresh,
   subscribeDesignNavigate,
+  subscribeDesignOpenArtboard,
   subscribeDesignSelectLayer,
   useDesignDragMode,
   useDesignFullPreview,
@@ -70,12 +80,21 @@ import {
   useDesignSelectedElement,
   useDesignWorkspaceMode,
   useDesignWorkspaceState,
+  type DesignArtboardExportFormat,
+  type DesignArtboardPresetId,
+  type DesignArtboardScope,
+  type DesignArtboardSummary,
   type DesignEditHistoryFile,
   type DesignElementComputedStyles,
+  type DesignLayerActionKind,
   type DesignLayerNode,
   type DesignPageEntry,
 } from "@sandbox/design/react/designWorkspaceStore";
-import { DesignCanvasToolbar, type DesignViewportPreset } from "../design/DesignCanvasToolbar";
+import {
+  DesignCanvasToolbar,
+  type DesignViewportPreset,
+  type ManagedPreviewServerStatus,
+} from "../design/DesignCanvasToolbar";
 import { DesignFloatingComposer } from "../design/DesignFloatingComposer";
 
 const DesignInspectorBar = lazy(() => import("@sandbox/design/react/DesignInspectorBar"));
@@ -231,6 +250,47 @@ interface DesignApplyOutcome {
   readonly resolvedAt?: SourceLocation;
   readonly selector?: string;
   readonly fallbackReason?: string;
+}
+
+type DesignTargetPreference = "app" | "artboard";
+
+const DESIGN_TARGET_STORAGE_PREFIX = "sandbox.design.target.";
+
+function readDesignTargetPreference(scopeKey: string): DesignTargetPreference | null {
+  try {
+    const raw = window.localStorage.getItem(`${DESIGN_TARGET_STORAGE_PREFIX}${scopeKey}`);
+    return raw === "app" || raw === "artboard" ? raw : null;
+  } catch {
+    return null;
+  }
+}
+
+function writeDesignTargetPreference(scopeKey: string, target: DesignTargetPreference): void {
+  try {
+    window.localStorage.setItem(`${DESIGN_TARGET_STORAGE_PREFIX}${scopeKey}`, target);
+  } catch {
+    // ignore storage errors in restricted contexts
+  }
+}
+
+function resolveArtboardFromUrl(
+  url: string,
+  artboards: ReadonlyArray<DesignArtboardSummary>,
+): DesignArtboardSummary | null {
+  if (!url) return null;
+  try {
+    const parsed = new URL(url, window.location.origin);
+    const prefix = "/api/sandbox-design/artboard-file/";
+    if (!parsed.pathname.startsWith(prefix)) return null;
+    const rest = parsed.pathname.slice(prefix.length);
+    const slash = rest.indexOf("/");
+    if (slash <= 0) return null;
+    const scope = rest.slice(0, slash);
+    const fileName = decodeURIComponent(rest.slice(slash + 1));
+    return artboards.find((item) => item.scope === scope && item.fileName === fileName) ?? null;
+  } catch {
+    return null;
+  }
 }
 
 function postDesignApply(
@@ -393,12 +453,23 @@ export function PreviewView({
   const designFullPreview = useDesignFullPreview();
   const designEditingActive =
     designMode && !designFullPreview && designInteractionMode === "design";
-  const { undoStack, redoStack, aiReview, agentWorking } = useDesignWorkspaceState();
+  const { undoStack, redoStack, aiReview, agentWorking, artboards } = useDesignWorkspaceState();
   const selectedDesignElement = useDesignSelectedElement();
   const [selectedDesignSource, setSelectedDesignSource] = useState<SourceLocation | null>(null);
   const [designViewportPreset, setDesignViewportPreset] = useState<DesignViewportPreset>("fill");
   const [designGitDiff, setDesignGitDiff] = useState<string>("");
   const [showAiDiffPreview, setShowAiDiffPreview] = useState(false);
+  const [managedServer, setManagedServer] = useState<{
+    readonly status: ManagedPreviewServerStatus;
+    readonly workspaceRoot: string;
+    readonly url: string | null;
+    readonly port: number | null;
+    readonly command: string | null;
+    readonly error: string | null;
+  } | null>(null);
+  const [customCommandDraft, setCustomCommandDraft] = useState("");
+  const autoDisabledRootsRef = useRef<Set<string>>(new Set());
+  const autoNavigatedServerUrlRef = useRef<string | null>(null);
   const effectiveDesignSource = selectedDesignElement?.source ?? selectedDesignSource;
   const canSendAnnotation =
     useEnvironmentScope(threadRef.environmentId, AuthOrchestrationOperateScope) &&
@@ -432,6 +503,9 @@ export function PreviewView({
   );
   const activeWorkspaceRoot =
     threadShell?.worktreePath ?? draftThread?.worktreePath ?? threadProject?.workspaceRoot ?? null;
+  const designTargetScopeKey =
+    threadProject?.id ?? threadShell?.projectId ?? draftThread?.projectId ?? threadRef.threadId;
+  const [creatingArtboard, setCreatingArtboard] = useState(false);
   const open = useAtomCommand(previewEnvironment.open);
   const closePreview = useAtomCommand(previewEnvironment.close, "preview close");
   const environmentLabel = useEnvironment(threadRef.environmentId)?.label ?? null;
@@ -501,6 +575,14 @@ export function PreviewView({
           : viewport.width === 390
             ? "mobile"
             : designViewportPreset;
+  const activeArtboard = resolveArtboardFromUrl(url, artboards);
+
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- syncs project workspace presence and active artboard into shared Design store
+  useEffect(() => {
+    setDesignHasProjectWorkspace(Boolean(activeWorkspaceRoot));
+    setDesignActiveArtboard(activeArtboard);
+  }, [activeWorkspaceRoot, activeArtboard]);
+
   const browserDefaults = useBrowserDefaults();
   // IPC interprets undefined profile ids as all profiles.
   const activeProfileId = snapshot?.profileId ?? DEFAULT_BROWSER_PROFILE_ID;
@@ -1290,6 +1372,307 @@ export function PreviewView({
       .catch(() => undefined);
   });
 
+  const refreshDesignArtboards = useEffectEvent(async () => {
+    if (!environmentHttpBaseUrl) return;
+    try {
+      const qs = activeWorkspaceRoot
+        ? `?workspaceRoot=${encodeURIComponent(activeWorkspaceRoot)}`
+        : "";
+      const res = await fetch(
+        `${designEndpointUrl(environmentHttpBaseUrl, "/api/sandbox-design/artboards")}${qs}`,
+        {
+          method: "GET",
+          credentials: designCredentials(designAuthHeaders),
+          headers: designAuthHeaders,
+        },
+      );
+      if (!res.ok) return;
+      const data = (await res.json().catch(() => null)) as {
+        ok?: boolean;
+        artboards?: ReadonlyArray<DesignArtboardSummary>;
+      } | null;
+      if (data?.ok && Array.isArray(data.artboards)) {
+        setDesignArtboards(data.artboards);
+      }
+    } catch {
+      // ignore transient network errors
+    }
+  });
+
+  const openArtboard = useEffectEvent((artboard: DesignArtboardSummary) => {
+    if (!environmentHttpBaseUrl) return;
+    writeDesignTargetPreference(designTargetScopeKey, "artboard");
+    setDesignActiveArtboard(artboard);
+    const fullUrl = designEndpointUrl(environmentHttpBaseUrl, artboard.url);
+    void handleOpenServerUrl(fullUrl);
+  });
+
+  const createAndOpenArtboard = useEffectEvent(
+    async (input: {
+      readonly scope?: DesignArtboardScope;
+      readonly preset?: DesignArtboardPresetId;
+      readonly title?: string;
+      readonly width?: number;
+      readonly height?: number;
+      readonly initialImageSrc?: string;
+    }) => {
+      if (!environmentHttpBaseUrl) return;
+      const resolvedScope: DesignArtboardScope =
+        input.scope === "project" && activeWorkspaceRoot
+          ? "project"
+          : input.scope === "studio"
+            ? "studio"
+            : activeWorkspaceRoot && getDesignWorkspaceState().studioScope === "project"
+              ? "project"
+              : activeWorkspaceRoot
+                ? "project"
+                : "studio";
+      setCreatingArtboard(true);
+      try {
+        const res = await fetch(
+          designEndpointUrl(environmentHttpBaseUrl, "/api/sandbox-design/artboards"),
+          designFetchInit(
+            {
+              scope: resolvedScope,
+              ...(resolvedScope === "project" && activeWorkspaceRoot
+                ? { workspaceRoot: activeWorkspaceRoot }
+                : {}),
+              ...(input.preset ? { preset: input.preset } : {}),
+              ...(input.title ? { title: input.title } : {}),
+              ...(typeof input.width === "number" ? { width: input.width } : {}),
+              ...(typeof input.height === "number" ? { height: input.height } : {}),
+              ...(input.initialImageSrc ? { initialImageSrc: input.initialImageSrc } : {}),
+            },
+            designAuthHeaders,
+          ),
+        );
+        const data = (await res.json().catch(() => null)) as {
+          ok?: boolean;
+          artboard?: DesignArtboardSummary;
+          error?: string;
+        } | null;
+        if (!res.ok || !data?.ok || !data.artboard) {
+          toastManager.add({
+            type: "error",
+            title: gt`Could not create artboard`,
+            description: data?.error ?? gt`Please try again.`,
+          });
+          return;
+        }
+        await refreshDesignArtboards();
+        openArtboard(data.artboard);
+      } finally {
+        setCreatingArtboard(false);
+      }
+    },
+  );
+
+  const deleteArtboardItem = useEffectEvent(async (artboard: DesignArtboardSummary) => {
+    if (!environmentHttpBaseUrl) return;
+    const res = await fetch(
+      designEndpointUrl(environmentHttpBaseUrl, "/api/sandbox-design/artboards/delete"),
+      designFetchInit(
+        {
+          scope: artboard.scope,
+          fileName: artboard.fileName,
+          ...(artboard.scope === "project" && activeWorkspaceRoot
+            ? { workspaceRoot: activeWorkspaceRoot }
+            : {}),
+        },
+        designAuthHeaders,
+      ),
+    ).catch(() => null);
+    if (!res?.ok) return;
+    if (activeArtboard?.id === artboard.id) {
+      setDesignActiveArtboard(null);
+      if (tabId) {
+        void closePreviewSession({ closePreview, snapshot, tabId, threadRef }).catch(
+          () => undefined,
+        );
+      }
+    }
+    await refreshDesignArtboards();
+  });
+
+  const saveArtboardHtmlContent = useEffectEvent(
+    async (artboard: DesignArtboardSummary, html: string) => {
+      if (!environmentHttpBaseUrl) return;
+      await fetch(
+        designEndpointUrl(environmentHttpBaseUrl, "/api/sandbox-design/artboards/save"),
+        designFetchInit(
+          {
+            scope: artboard.scope,
+            fileName: artboard.fileName,
+            html,
+            ...(artboard.scope === "project" && activeWorkspaceRoot
+              ? { workspaceRoot: activeWorkspaceRoot }
+              : {}),
+          },
+          designAuthHeaders,
+        ),
+      ).catch(() => undefined);
+    },
+  );
+
+  const exportActiveArtboard = useEffectEvent(async (format: DesignArtboardExportFormat) => {
+    const target = activeArtboard ?? getDesignWorkspaceState().activeArtboard;
+    if (!environmentHttpBaseUrl || !target) return;
+    try {
+      const res = await fetch(
+        designEndpointUrl(environmentHttpBaseUrl, "/api/sandbox-design/artboards/export"),
+        designFetchInit(
+          {
+            scope: target.scope,
+            fileName: target.fileName,
+            format,
+            ...(target.scope === "project" && activeWorkspaceRoot
+              ? { workspaceRoot: activeWorkspaceRoot }
+              : {}),
+          },
+          designAuthHeaders,
+        ),
+      );
+      const data = (await res.json().catch(() => null)) as {
+        ok?: boolean;
+        mimeType?: string;
+        fileName?: string;
+        dataBase64?: string;
+        error?: string;
+      } | null;
+      if (!res.ok || !data?.ok || !data.dataBase64 || !data.fileName) {
+        toastManager.add({
+          type: "error",
+          title: gt`Export failed`,
+          description: data?.error ?? gt`Could not export this artboard.`,
+        });
+        return;
+      }
+      const binary = atob(data.dataBase64);
+      const bytes = new Uint8Array(binary.length);
+      for (let i = 0; i < binary.length; i += 1) {
+        bytes[i] = binary.charCodeAt(i);
+      }
+      const blob = new Blob([bytes], { type: data.mimeType ?? "application/octet-stream" });
+      const blobUrl = URL.createObjectURL(blob);
+      const link = document.createElement("a");
+      link.href = blobUrl;
+      link.download = data.fileName;
+      document.body.appendChild(link);
+      link.click();
+      link.remove();
+      setTimeout(() => URL.revokeObjectURL(blobUrl), 1000);
+      toastManager.add({
+        type: "success",
+        title: gt`Exported ${{ fileName: data.fileName }}`,
+      });
+    } catch {
+      toastManager.add({ type: "error", title: gt`Export failed` });
+    }
+  });
+
+  const openManagedServerUrl = useEffectEvent((targetUrl: string) => {
+    writeDesignTargetPreference(designTargetScopeKey, "app");
+    void handleOpenServerUrl(targetUrl);
+  });
+
+  const callDesignPreviewServer = useEffectEvent(
+    async (
+      action: "status" | "ensure" | "stop" | "restart",
+      command?: string,
+      navigateOnReady = false,
+    ) => {
+      if (!environmentHttpBaseUrl || !activeWorkspaceRoot) return;
+      try {
+        const res = await fetch(
+          designEndpointUrl(environmentHttpBaseUrl, "/api/sandbox-design/preview-server"),
+          designFetchInit(
+            {
+              action,
+              workspaceRoot: activeWorkspaceRoot,
+              ...(command ? { command } : {}),
+            },
+            designAuthHeaders,
+          ),
+        );
+        if (!res.ok) return;
+        const data = (await res.json().catch(() => null)) as {
+          ok?: boolean;
+          server?: {
+            readonly status: ManagedPreviewServerStatus;
+            readonly workspaceRoot: string;
+            readonly url: string | null;
+            readonly port: number | null;
+            readonly command: string | null;
+            readonly error: string | null;
+          };
+        } | null;
+        if (data?.ok && data.server) {
+          setManagedServer(data.server);
+          if (navigateOnReady && data.server.status === "running" && data.server.url) {
+            autoNavigatedServerUrlRef.current = data.server.url;
+            openManagedServerUrl(data.server.url);
+          }
+        }
+      } catch {
+        // Ignore transient network errors while polling or fetching status.
+      }
+    },
+  );
+
+  const handleUserServerAction = (
+    action: "ensure" | "stop" | "restart",
+    command?: string,
+    navigateOnReady = false,
+  ) => {
+    if (!activeWorkspaceRoot) return;
+    autoNavigatedServerUrlRef.current = null;
+    if (action === "stop") {
+      autoDisabledRootsRef.current.add(activeWorkspaceRoot);
+    } else {
+      autoDisabledRootsRef.current.delete(activeWorkspaceRoot);
+      writeDesignTargetPreference(designTargetScopeKey, "app");
+    }
+    void callDesignPreviewServer(action, command, navigateOnReady);
+  };
+
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- checks preview server status and loads artboards on Design mode entry without booting a dev server
+  useEffect(() => {
+    if (!designMode || !environmentHttpBaseUrl) return;
+    autoNavigatedServerUrlRef.current = null;
+    void Promise.resolve().then(() => {
+      void refreshDesignArtboards();
+      if (activeWorkspaceRoot) {
+        void callDesignPreviewServer("status");
+      }
+    });
+  }, [designMode, environmentHttpBaseUrl, activeWorkspaceRoot]);
+
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- polls backend until an auto-started project dev server is listening
+  useEffect(() => {
+    if (!designMode || managedServer?.status !== "starting" || !activeWorkspaceRoot) return;
+    const timer = setInterval(() => {
+      void callDesignPreviewServer("status");
+    }, 700);
+    return () => clearInterval(timer);
+  }, [designMode, managedServer?.status, activeWorkspaceRoot]);
+
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- connects immediately if a project dev server is already running and user did not prefer artboards
+  useEffect(() => {
+    if (!designMode || managedServer?.status !== "running" || !managedServer.url) return;
+    if (!showEmptyState && navStatus._tag !== "LoadFailed") return;
+    if (readDesignTargetPreference(designTargetScopeKey) === "artboard") return;
+    if (autoNavigatedServerUrlRef.current === managedServer.url) return;
+    autoNavigatedServerUrlRef.current = managedServer.url;
+    openManagedServerUrl(managedServer.url);
+  }, [
+    designMode,
+    managedServer?.status,
+    managedServer?.url,
+    showEmptyState,
+    navStatus._tag,
+    designTargetScopeKey,
+  ]);
+
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- fetches live git diff when Design mode opens or workspace changes
   useEffect(() => {
     if (!designMode || !activeWorkspaceRoot) return;
@@ -1305,6 +1688,34 @@ export function PreviewView({
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- subscribes to manual refresh trigger from DesignLeftSidebar
   useEffect(() => {
     return subscribeDesignLayersRefresh(refreshDesignLayers);
+  }, []);
+
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- subscribes to artboard & layer actions from sidebar, toolbar, and chat handoff
+  useEffect(() => {
+    const unsubCreate = subscribeDesignCreateArtboard((input) => {
+      void createAndOpenArtboard(input);
+    });
+    const pending = consumePendingDesignCreateArtboard();
+    if (pending) {
+      void Promise.resolve().then(() => {
+        void createAndOpenArtboard(pending);
+      });
+    }
+    const unsubOpen = subscribeDesignOpenArtboard((artboard) => {
+      openArtboard(artboard);
+    });
+    const unsubDelete = subscribeDesignDeleteArtboard((artboard) => {
+      void deleteArtboardItem(artboard);
+    });
+    const unsubExport = subscribeDesignExportArtboard((format) => {
+      void exportActiveArtboard(format);
+    });
+    return () => {
+      unsubCreate();
+      unsubOpen();
+      unsubDelete();
+      unsubExport();
+    };
   }, []);
 
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- clears the server browser element highlight overlay when leaving Design interaction mode
@@ -1383,6 +1794,9 @@ export function PreviewView({
       readonly height: number;
     } | null;
     readonly siblingLayout?: DesignSiblingLayout | null;
+    readonly locked?: boolean;
+    readonly hidden?: boolean;
+    readonly imageSrc?: string | null;
   };
 
   const applyPickedElement = (el: ServerPickedDesignElement) => {
@@ -1402,6 +1816,9 @@ export function PreviewView({
       className: el.className,
       alt: el.alt ?? null,
       selector: el.selector,
+      ...(el.locked ? { locked: true } : {}),
+      ...(el.hidden ? { hidden: true } : {}),
+      ...(el.imageSrc !== undefined ? { imageSrc: el.imageSrc } : {}),
       ...(el.breadcrumb.length > 0 ? { breadcrumb: el.breadcrumb } : {}),
     });
   };
@@ -1587,18 +2004,34 @@ export function PreviewView({
   const mutateDesignPreview = (
     selector: string | null | undefined,
     body: {
-      readonly kind: "css" | "text" | "reorder-sibling";
+      readonly kind:
+        | "css"
+        | "text"
+        | "reorder-sibling"
+        | "lock"
+        | "hide"
+        | "duplicate"
+        | "delete"
+        | "image";
       readonly css?: Record<string, string>;
       readonly text?: string;
       readonly direction?: "up" | "down";
       readonly toIndex?: number;
+      readonly locked?: boolean;
+      readonly hidden?: boolean;
+      readonly imageSrc?: string;
     },
   ) => {
     if (!selector) return;
+    const currentArtboard = activeArtboard ?? getDesignWorkspaceState().activeArtboard;
     const applyMutationResponse = (
       data: {
         readonly ok?: boolean;
+        readonly deleted?: boolean;
         readonly selector?: string | null;
+        readonly label?: string | null;
+        readonly displayName?: string | null;
+        readonly tagName?: string | null;
         readonly rect?: {
           readonly left: number;
           readonly top: number;
@@ -1608,14 +2041,29 @@ export function PreviewView({
         readonly siblingLayout?: DesignSiblingLayout | null;
         readonly computedStyles?: DesignElementComputedStyles | null;
         readonly textContent?: string | null;
+        readonly locked?: boolean;
+        readonly hidden?: boolean;
+        readonly imageSrc?: string | null;
+        readonly documentHtml?: string;
       } | null,
     ) => {
       if (!data?.ok) return;
+      if (data.documentHtml && currentArtboard) {
+        void saveArtboardHtmlContent(currentArtboard, data.documentHtml);
+      }
+      if (data.deleted) {
+        setDesignSelectedElement(null);
+        setDesignSelectedBox(null);
+        setDesignSelectedSiblingLayout(null);
+        setTimeout(() => refreshDesignLayers(), 120);
+        return;
+      }
       const cur = getDesignWorkspaceState().selectedElement;
       if (data.rect) {
         setDesignSelectedBox((prev) => ({
           ...data.rect!,
-          label: cur?.displayName ?? cur?.label ?? prev?.label ?? null,
+          label:
+            data.displayName ?? data.label ?? cur?.displayName ?? cur?.label ?? prev?.label ?? null,
         }));
       }
       if (data.siblingLayout !== undefined) {
@@ -1625,18 +2073,35 @@ export function PreviewView({
         setDesignSelectedElement({
           ...cur,
           ...(data.selector !== undefined ? { selector: data.selector } : {}),
+          ...(data.label !== undefined && data.label !== null ? { label: data.label } : {}),
+          ...(data.displayName !== undefined ? { displayName: data.displayName } : {}),
+          ...(data.tagName !== undefined ? { tagName: data.tagName } : {}),
           ...(data.computedStyles !== undefined ? { computedStyles: data.computedStyles } : {}),
           ...(data.textContent !== undefined ? { textContent: data.textContent } : {}),
+          ...(data.locked !== undefined ? { locked: data.locked } : {}),
+          ...(data.hidden !== undefined ? { hidden: data.hidden } : {}),
+          ...(data.imageSrc !== undefined ? { imageSrc: data.imageSrc } : {}),
         });
       }
-      if (body.kind === "reorder-sibling") {
+      if (
+        body.kind === "reorder-sibling" ||
+        body.kind === "duplicate" ||
+        body.kind === "lock" ||
+        body.kind === "hide"
+      ) {
         setTimeout(() => refreshDesignLayers(), 150);
       }
     };
 
-    if (isNativeDesktopDesign && previewBridge?.design && runtimeTabId) {
+    const nativeKind = body.kind;
+    if (
+      isNativeDesktopDesign &&
+      previewBridge?.design &&
+      runtimeTabId &&
+      (nativeKind === "css" || nativeKind === "text" || nativeKind === "reorder-sibling")
+    ) {
       void previewBridge.design
-        .mutateElement(runtimeTabId, { selector, ...body })
+        .mutateElement(runtimeTabId, { selector, ...body, kind: nativeKind })
         .then((data) =>
           applyMutationResponse({
             ok: data.ok,
@@ -1660,6 +2125,7 @@ export function PreviewView({
           tabId: snapshot.tabId,
           selector,
           ...body,
+          ...(currentArtboard ? { captureHtml: true } : {}),
         },
         designAuthHeaders,
       ),
@@ -1668,7 +2134,11 @@ export function PreviewView({
         if (!res.ok) return;
         const data = (await res.json().catch(() => null)) as {
           ok?: boolean;
+          deleted?: boolean;
           selector?: string | null;
+          label?: string | null;
+          displayName?: string | null;
+          tagName?: string | null;
           rect?: {
             readonly left: number;
             readonly top: number;
@@ -1678,6 +2148,10 @@ export function PreviewView({
           siblingLayout?: DesignSiblingLayout | null;
           computedStyles?: DesignElementComputedStyles | null;
           textContent?: string | null;
+          locked?: boolean;
+          hidden?: boolean;
+          imageSrc?: string | null;
+          documentHtml?: string;
         } | null;
         applyMutationResponse(data);
       })
@@ -1765,6 +2239,17 @@ export function PreviewView({
         mutateDesignPreview(el.selector, { kind: "reorder-sibling", toIndex });
       }
       const summary = `reorder block (${fromIndex + 1} -> ${toIndex + 1})`;
+      if (activeArtboard || getDesignWorkspaceState().activeArtboard) {
+        const elementLabel = el.displayName ?? el.label ?? undefined;
+        recordVisualEdit({
+          file: (activeArtboard ?? getDesignWorkspaceState().activeArtboard)!.fileName,
+          line: 1,
+          summary,
+          technicalSummary: summary,
+          ...(elementLabel ? { elementLabel } : {}),
+        });
+        return;
+      }
       if (!activeWorkspaceRoot) {
         notifyPreviewOnlyNoWorkspace();
         return;
@@ -1936,9 +2421,24 @@ export function PreviewView({
       toastManager.add({ type: "info", title: gt`Click an element on the canvas first.` });
       return;
     }
+    if (el.locked) {
+      toastManager.add({ type: "info", title: gt`Layer is locked. Unlock it to edit.` });
+      return;
+    }
     mutateDesignPreview(el.selector, { kind: "css", css });
-    const at = el.source ?? selectedDesignSource;
+    const currentArtboard = activeArtboard ?? getDesignWorkspaceState().activeArtboard;
     const elementLabel = el.displayName ?? el.label ?? el.tagName ?? null;
+    if (currentArtboard) {
+      recordVisualEdit({
+        file: currentArtboard.fileName,
+        line: 1,
+        summary: humanizeDesignChange(summary, elementLabel),
+        technicalSummary: summary,
+        ...(elementLabel ? { elementLabel } : {}),
+      });
+      return;
+    }
+    const at = el.source ?? selectedDesignSource;
     if (!activeWorkspaceRoot) {
       notifyPreviewOnlyNoWorkspace();
       return;
@@ -1965,11 +2465,26 @@ export function PreviewView({
       toastManager.add({ type: "info", title: gt`Click an element on the canvas first.` });
       return;
     }
+    if (el.locked) {
+      toastManager.add({ type: "info", title: gt`Layer is locked. Unlock it to edit.` });
+      return;
+    }
     const previousText = el.textContent ?? null;
     mutateDesignPreview(el.selector, { kind: "text", text: nextText });
     const summary = `edit text -> "${nextText.slice(0, 40)}"`;
-    const at = el.source ?? selectedDesignSource;
+    const currentArtboard = activeArtboard ?? getDesignWorkspaceState().activeArtboard;
     const elementLabel = el.displayName ?? el.label ?? el.tagName ?? null;
+    if (currentArtboard) {
+      recordVisualEdit({
+        file: currentArtboard.fileName,
+        line: 1,
+        summary: humanizeDesignChange(summary, elementLabel),
+        technicalSummary: summary,
+        ...(elementLabel ? { elementLabel } : {}),
+      });
+      return;
+    }
+    const at = el.source ?? selectedDesignSource;
     if (!activeWorkspaceRoot) {
       notifyPreviewOnlyNoWorkspace();
       return;
@@ -2002,6 +2517,17 @@ export function PreviewView({
     setSelectedDesignSource(null);
     mutateDesignPreview(el.selector, { kind: "reorder-sibling", direction });
     const summary = `reorder sibling ${direction}`;
+    const currentArtboard = activeArtboard ?? getDesignWorkspaceState().activeArtboard;
+    if (currentArtboard) {
+      recordVisualEdit({
+        file: currentArtboard.fileName,
+        line: 1,
+        summary: humanizeDesignChange(summary, elementLabel),
+        technicalSummary: summary,
+        ...(elementLabel ? { elementLabel } : {}),
+      });
+      return;
+    }
     if (!activeWorkspaceRoot) {
       notifyPreviewOnlyNoWorkspace();
       return;
@@ -2020,6 +2546,42 @@ export function PreviewView({
       designAuthHeaders,
       setDesignSaveError,
     );
+  };
+
+  const applyDesignLayerAction = useEffectEvent(
+    (selector: string, action: DesignLayerActionKind) => {
+      if (!selector) return;
+      if (action === "lock") {
+        const cur = getDesignWorkspaceState().selectedElement;
+        const nextLocked = cur?.selector === selector ? !cur.locked : undefined;
+        mutateDesignPreview(selector, {
+          kind: "lock",
+          ...(nextLocked !== undefined ? { locked: nextLocked } : {}),
+        });
+      } else if (action === "hide") {
+        const cur = getDesignWorkspaceState().selectedElement;
+        const nextHidden = cur?.selector === selector ? !cur.hidden : undefined;
+        mutateDesignPreview(selector, {
+          kind: "hide",
+          ...(nextHidden !== undefined ? { hidden: nextHidden } : {}),
+        });
+      } else if (action === "duplicate") {
+        mutateDesignPreview(selector, { kind: "duplicate" });
+      } else if (action === "delete") {
+        mutateDesignPreview(selector, { kind: "delete" });
+      }
+    },
+  );
+
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- subscribes to layer action triggers from DesignLeftSidebar and DesignInspectorBar
+  useEffect(() => {
+    return subscribeDesignLayerAction(applyDesignLayerAction);
+  }, []);
+
+  const applyDesignImageSrc = (imageSrc: string) => {
+    const el = getDesignWorkspaceState().selectedElement ?? selectedDesignElement;
+    if (!el?.selector) return;
+    mutateDesignPreview(el.selector, { kind: "image", imageSrc });
   };
 
   const handleRefineWithAi = () => {
@@ -2049,7 +2611,7 @@ export function PreviewView({
   const handleServerDesignDragEnd = useEffectEvent(
     (delta: { readonly dx: number; readonly dy: number }) => {
       const el = getDesignWorkspaceState().selectedElement ?? selectedDesignElement;
-      if (!el) return;
+      if (!el || el.locked) return;
       const cssZoom =
         typeof el.computedStyles?.cssZoom === "number" && el.computedStyles.cssZoom > 0
           ? el.computedStyles.cssZoom
@@ -2060,6 +2622,37 @@ export function PreviewView({
         { transform: `translate(${nextX}px, ${nextY}px)` },
         `move (${nextX}px, ${nextY}px)`,
       );
+    },
+  );
+
+  const handleServerDesignResizeEnd = useEffectEvent(
+    (next: { readonly width: number; readonly height: number }) => {
+      const el = getDesignWorkspaceState().selectedElement ?? selectedDesignElement;
+      if (!el || el.locked) return;
+      const w = Math.max(12, Math.round(next.width));
+      const h = Math.max(12, Math.round(next.height));
+      applyDesignCss({ width: `${w}px`, height: `${h}px` }, `resize (${w}×${h}px)`);
+    },
+  );
+
+  const applyArtboardViewportPreset = useEffectEvent(
+    (preset: "fit" | "1:1" | "4:5" | "16:9" | "a4") => {
+      if (!tabId || !runtimeTabId) return;
+      const target = { threadRef, tabId, runtimeTabId };
+      const nextViewport =
+        preset === "fit"
+          ? FILL_PREVIEW_VIEWPORT
+          : preset === "1:1"
+            ? { _tag: "freeform" as const, width: 1080, height: 1080 }
+            : preset === "4:5"
+              ? { _tag: "freeform" as const, width: 1080, height: 1350 }
+              : preset === "16:9"
+                ? { _tag: "freeform" as const, width: 1920, height: 1080 }
+                : { _tag: "freeform" as const, width: 794, height: 1123 };
+      if (isServerTab) {
+        serverSurfaceRef.current?.viewport(nextViewport);
+      }
+      void commitBrowserViewportChange(target, nextViewport).catch(() => undefined);
     },
   );
 
@@ -2257,11 +2850,47 @@ export function PreviewView({
           canUndo={undoStack.length > 0}
           canRedo={redoStack.length > 0}
           agentWorking={agentWorking}
+          managedServerStatus={managedServer?.status ?? "idle"}
+          onStartServer={
+            activeWorkspaceRoot
+              ? () => {
+                  handleUserServerAction("ensure", customCommandDraft.trim() || undefined, true);
+                }
+              : undefined
+          }
+          onRestartServer={
+            activeWorkspaceRoot
+              ? () => {
+                  handleUserServerAction("restart", customCommandDraft.trim() || undefined, true);
+                }
+              : undefined
+          }
+          onStopServer={
+            activeWorkspaceRoot
+              ? () => {
+                  handleUserServerAction("stop");
+                }
+              : undefined
+          }
           onNavigate={(next) => void handleSubmitUrl(next)}
           onReload={handleRefresh}
           onSelectViewport={(preset) => {
             applyDesignViewportPreset(preset);
           }}
+          onSelectArtboardViewport={
+            activeArtboard
+              ? (preset) => {
+                  applyArtboardViewportPreset(preset);
+                }
+              : undefined
+          }
+          onExportArtboard={
+            activeArtboard
+              ? (format) => {
+                  void exportActiveArtboard(format);
+                }
+              : undefined
+          }
           onRefineWithAi={handleRefineWithAi}
           onUndo={() => {
             const entry = popDesignUndo();
@@ -2419,126 +3048,439 @@ export function PreviewView({
         </div>
       ) : null}
       <div className="flex min-h-0 flex-1 overflow-hidden">
-        <div ref={serverBodyRef} className="relative min-h-0 flex-1 overflow-hidden">
-          {runtimeTabId && snapshot && isServerTab ? (
-            <>
-              {viewport._tag !== "fill" && !showEmptyState && !isUnreachable ? (
-                <div className="absolute inset-x-0 top-0 z-10">
-                  <BrowserDeviceToolbar
-                    setting={viewport}
-                    width={serverToolbarWidth}
-                    aspectRatio={serverAspectRatioLocked ? viewport.width / viewport.height : null}
-                    onAspectRatioChange={(ratio) => setServerAspectRatioLocked(ratio !== null)}
-                    onChange={(setting) =>
-                      commitBrowserViewportChange(
-                        { threadRef, tabId: snapshot.tabId, runtimeTabId },
-                        setting,
-                      )
+        <div
+          className={cn(
+            "flex min-h-0 min-w-0 flex-1 flex-col",
+            designMode && !designFullPreview && "bg-muted/35 p-2.5",
+          )}
+        >
+          <div
+            ref={serverBodyRef}
+            className={cn(
+              "relative min-h-0 flex-1 overflow-hidden",
+              designMode &&
+                !designFullPreview &&
+                "rounded-xl border border-border/80 bg-background shadow-md",
+            )}
+          >
+            {runtimeTabId && snapshot && isServerTab ? (
+              <>
+                {viewport._tag !== "fill" && !showEmptyState && !isUnreachable ? (
+                  <div className="absolute inset-x-0 top-0 z-10">
+                    <BrowserDeviceToolbar
+                      setting={viewport}
+                      width={serverToolbarWidth}
+                      aspectRatio={
+                        serverAspectRatioLocked ? viewport.width / viewport.height : null
+                      }
+                      onAspectRatioChange={(ratio) => setServerAspectRatioLocked(ratio !== null)}
+                      onChange={(setting) =>
+                        commitBrowserViewportChange(
+                          { threadRef, tabId: snapshot.tabId, runtimeTabId },
+                          setting,
+                        )
+                      }
+                    />
+                  </div>
+                ) : null}
+                <div
+                  ref={serverSurfaceBoxRef}
+                  className={cn(
+                    "absolute inset-x-0 bottom-0",
+                    (showEmptyState || isUnreachable) && "invisible",
+                  )}
+                  style={{ top: viewport._tag !== "fill" ? BROWSER_DEVICE_TOOLBAR_HEIGHT : 0 }}
+                >
+                  <ServerBrowserSurface
+                    key={runtimeTabId}
+                    ref={serverSurfaceRef}
+                    environmentId={threadRef.environmentId}
+                    threadId={threadRef.threadId}
+                    tabId={snapshot.tabId}
+                    pdfUrl={
+                      navStatus._tag === "Success"
+                        ? previewPdfAssetUrl(url, environmentHttpBaseUrl)
+                        : null
                     }
+                    visible={visible}
+                    onFirstFrame={() => setServerStreamSettledTabId(runtimeTabId)}
+                    onNoFrames={() => setServerStreamSettledTabId(runtimeTabId)}
+                    onControl={(control) =>
+                      setServerControlledTabId(control?.controller === "you" ? runtimeTabId : null)
+                    }
+                    onPopup={(popupTabId) => showPreviewPopup(threadRef, popupTabId, "panel")}
+                    {...(designEditingActive && environmentHttpBaseUrl
+                      ? {
+                          designDragMode,
+                          designSiblingLayout: loading ? null : designSelectedSiblingLayout,
+                          designElementLocked: Boolean(selectedDesignElement?.locked),
+                          onDesignClick: handleServerDesignClick,
+                          onDesignHover: handleServerDesignHover,
+                          onDesignDragEnd: handleServerDesignDragEnd,
+                          onDesignResizeEnd: handleServerDesignResizeEnd,
+                          onDesignBlockReorder: ({ fromIndex, toIndex }) =>
+                            applyDesignBlockReorder(fromIndex, toIndex),
+                          onDesignReorderBlocked: handleDesignReorderBlocked,
+                          onDesignViewportChange: handleServerDesignViewportChange,
+                          designHoverBox: loading ? null : designHoverBox,
+                          designSelectedBox: loading ? null : designSelectedBox,
+                        }
+                      : {})}
+                    // Stays connected under the empty state so a URL picked there reaches the page.
+                    className="absolute inset-0 h-full w-full"
                   />
                 </div>
-              ) : null}
-              <div
-                ref={serverSurfaceBoxRef}
-                className={cn(
-                  "absolute inset-x-0 bottom-0",
-                  (showEmptyState || isUnreachable) && "invisible",
-                )}
-                style={{ top: viewport._tag !== "fill" ? BROWSER_DEVICE_TOOLBAR_HEIGHT : 0 }}
-              >
-                <ServerBrowserSurface
+              </>
+            ) : runtimeTabId && snapshot && !showEmptyState ? (
+              previewBridge ? (
+                <BrowserSurfaceSlot
                   key={runtimeTabId}
-                  ref={serverSurfaceRef}
-                  environmentId={threadRef.environmentId}
-                  threadId={threadRef.threadId}
-                  tabId={snapshot.tabId}
-                  pdfUrl={
-                    navStatus._tag === "Success"
-                      ? previewPdfAssetUrl(url, environmentHttpBaseUrl)
-                      : null
-                  }
-                  visible={visible}
-                  onFirstFrame={() => setServerStreamSettledTabId(runtimeTabId)}
-                  onNoFrames={() => setServerStreamSettledTabId(runtimeTabId)}
-                  onControl={(control) =>
-                    setServerControlledTabId(control?.controller === "you" ? runtimeTabId : null)
-                  }
-                  onPopup={(popupTabId) => showPreviewPopup(threadRef, popupTabId, "panel")}
-                  {...(designEditingActive && environmentHttpBaseUrl
-                    ? {
-                        designDragMode,
-                        designSiblingLayout: loading ? null : designSelectedSiblingLayout,
-                        onDesignClick: handleServerDesignClick,
-                        onDesignHover: handleServerDesignHover,
-                        onDesignDragEnd: handleServerDesignDragEnd,
-                        onDesignBlockReorder: ({ fromIndex, toIndex }) =>
-                          applyDesignBlockReorder(fromIndex, toIndex),
-                        onDesignReorderBlocked: handleDesignReorderBlocked,
-                        onDesignViewportChange: handleServerDesignViewportChange,
-                        designHoverBox: loading ? null : designHoverBox,
-                        designSelectedBox: loading ? null : designSelectedBox,
-                      }
-                    : {})}
-                  // Stays connected under the empty state so a URL picked there reaches the page.
+                  tabId={runtimeTabId}
+                  visible={visible && !isUnreachable}
                   className="absolute inset-0 h-full w-full"
+                >
+                  {pageOverlays}
+                </BrowserSurfaceSlot>
+              ) : (
+                <div className="flex h-full items-center justify-center p-8 text-center">
+                  <p className="max-w-sm text-sm text-muted-foreground">
+                    <T>This tab is open in the T3 Code desktop app.</T>
+                  </p>
+                </div>
+              )
+            ) : null}
+            {showEmptyState ? (
+              designMode ? (
+                <div
+                  data-sandbox-design-empty
+                  className="flex h-full flex-col items-center justify-center gap-6 overflow-y-auto p-8 text-center scrollbar-gutter-both"
+                >
+                  {managedServer?.status === "starting" ? (
+                    <div className="flex max-w-sm flex-col items-center gap-2">
+                      <h2 className="text-sm font-semibold text-foreground">
+                        <T>Starting your app preview…</T>
+                      </h2>
+                      <p className="text-xs text-muted-foreground">
+                        <T>
+                          Launching this project’s dev server on its own local port so Design Mode
+                          stays isolated.
+                        </T>
+                      </p>
+                      {managedServer.command ? (
+                        <code className="rounded-md border border-border/70 bg-muted/60 px-2.5 py-1 font-mono text-3xs text-muted-foreground">
+                          {managedServer.command}
+                        </code>
+                      ) : null}
+                    </div>
+                  ) : (
+                    <>
+                      <div className="flex max-w-md flex-col gap-1">
+                        <h2 className="text-base font-semibold tracking-tight text-foreground">
+                          <T>What would you like to design?</T>
+                        </h2>
+                        <p className="text-xs text-muted-foreground">
+                          {activeWorkspaceRoot ? (
+                            <T>
+                              Open your live app to edit UI components, or create a standalone
+                              artboard for posters and graphics.
+                            </T>
+                          ) : (
+                            <T>
+                              Create a blank artboard for posters, slides, or graphics in your
+                              personal studio.
+                            </T>
+                          )}
+                        </p>
+                      </div>
+
+                      <div
+                        className={cn(
+                          "grid w-full gap-3 text-left",
+                          activeWorkspaceRoot
+                            ? "max-w-xl grid-cols-1 sm:grid-cols-2"
+                            : "max-w-sm grid-cols-1",
+                        )}
+                      >
+                        {activeWorkspaceRoot ? (
+                          <div className="flex flex-col justify-between gap-3 rounded-xl border border-border/80 bg-card/85 p-4 shadow-xs">
+                            <div className="flex flex-col gap-1.5">
+                              <div className="flex items-center gap-2">
+                                <span className="flex size-7 items-center justify-center rounded-lg bg-primary/10 text-primary">
+                                  <GlobeIcon className="size-3.5" />
+                                </span>
+                                <span className="text-xs font-semibold text-foreground">
+                                  <T>Live App</T>
+                                </span>
+                              </div>
+                              <p className="text-2xs text-muted-foreground">
+                                {managedServer?.error ? (
+                                  managedServer.error
+                                ) : (
+                                  <T>Inspect and edit your running app’s components and routes.</T>
+                                )}
+                              </p>
+                            </div>
+                            {managedServer?.status === "error" ||
+                            managedServer?.status === "no-script" ? (
+                              <form
+                                onSubmit={(event) => {
+                                  event.preventDefault();
+                                  handleUserServerAction(
+                                    "ensure",
+                                    customCommandDraft.trim() || undefined,
+                                    true,
+                                  );
+                                }}
+                                className="flex items-center gap-1.5"
+                              >
+                                <input
+                                  type="text"
+                                  value={customCommandDraft}
+                                  onChange={(event) => setCustomCommandDraft(event.target.value)}
+                                  placeholder={gt`npm run dev`}
+                                  aria-label={gt`Dev server command`}
+                                  className="h-8 min-w-0 flex-1 rounded-lg border border-border bg-background px-2.5 font-mono text-2xs text-foreground outline-none focus:border-primary"
+                                />
+                                <button
+                                  type="submit"
+                                  className="h-8 shrink-0 rounded-lg bg-primary px-3 text-xs font-medium text-primary-foreground hover:bg-primary/90"
+                                >
+                                  <T>Start</T>
+                                </button>
+                              </form>
+                            ) : (
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  handleUserServerAction(
+                                    "ensure",
+                                    customCommandDraft.trim() || undefined,
+                                    true,
+                                  );
+                                }}
+                                className="inline-flex h-8 w-full items-center justify-center gap-1.5 rounded-lg bg-primary px-3 text-xs font-medium text-primary-foreground transition-colors hover:bg-primary/90"
+                              >
+                                <PlayIcon className="size-3" />
+                                <span>
+                                  <T>Open live app</T>
+                                </span>
+                              </button>
+                            )}
+                          </div>
+                        ) : null}
+
+                        <div className="flex flex-col justify-between gap-3 rounded-xl border border-border/80 bg-card/85 p-4 shadow-xs">
+                          <div className="flex flex-col gap-1.5">
+                            <div className="flex items-center gap-2">
+                              <span className="flex size-7 items-center justify-center rounded-lg bg-primary/10 text-primary">
+                                <LayoutTemplateIcon className="size-3.5" />
+                              </span>
+                              <span className="text-xs font-semibold text-foreground">
+                                <T>Blank Artboard</T>
+                              </span>
+                            </div>
+                            <p className="text-2xs text-muted-foreground">
+                              <T>Self-contained HTML canvas with live reload and 1-click export.</T>
+                            </p>
+                          </div>
+                          <div className="flex flex-col gap-2">
+                            <button
+                              type="button"
+                              disabled={creatingArtboard}
+                              onClick={() =>
+                                void createAndOpenArtboard({
+                                  scope: activeWorkspaceRoot ? "project" : "studio",
+                                  preset: "4:5",
+                                })
+                              }
+                              className="inline-flex h-8 w-full items-center justify-center gap-1.5 rounded-lg border border-border bg-background px-3 text-xs font-medium text-foreground transition-colors hover:border-primary/60 hover:bg-muted disabled:opacity-50"
+                            >
+                              <FileImageIcon className="size-3.5" />
+                              <span>
+                                <T>New artboard</T>
+                              </span>
+                            </button>
+                            <div className="flex flex-wrap gap-1">
+                              {(
+                                [
+                                  { id: "1:1", label: gt`1:1 Square` },
+                                  { id: "4:5", label: gt`4:5 Poster` },
+                                  { id: "16:9", label: gt`16:9 Slide` },
+                                  { id: "og", label: gt`OG 1200×630` },
+                                ] as const
+                              ).map((preset) => (
+                                <button
+                                  key={preset.id}
+                                  type="button"
+                                  disabled={creatingArtboard}
+                                  onClick={() =>
+                                    void createAndOpenArtboard({
+                                      scope: activeWorkspaceRoot ? "project" : "studio",
+                                      preset: preset.id,
+                                    })
+                                  }
+                                  className="rounded-md border border-border/70 bg-muted/40 px-2 py-0.5 text-3xs font-medium text-muted-foreground transition-colors hover:border-primary/50 hover:bg-muted hover:text-foreground disabled:opacity-50"
+                                >
+                                  {preset.label}
+                                </button>
+                              ))}
+                            </div>
+                          </div>
+                        </div>
+                      </div>
+
+                      {artboards.length > 0 ||
+                      (activeWorkspaceRoot &&
+                        ((configuredUrls && configuredUrls.length > 0) ||
+                          recentHistoryEntries.length > 0)) ? (
+                        <div className="flex w-full max-w-xl flex-col items-center gap-2">
+                          <span className="text-3xs font-medium tracking-wider text-muted-foreground uppercase">
+                            <T>Recent</T>
+                          </span>
+                          <div className="flex flex-wrap justify-center gap-1.5">
+                            {artboards.slice(0, 4).map((artboard) => (
+                              <button
+                                key={artboard.id}
+                                type="button"
+                                onClick={() => openArtboard(artboard)}
+                                className="inline-flex items-center gap-1.5 rounded-lg border border-border/70 bg-card/70 px-2.5 py-1 text-2xs text-foreground transition-colors hover:border-primary/60 hover:bg-muted"
+                              >
+                                <FileImageIcon className="size-3 text-muted-foreground" />
+                                <span className="max-w-36 truncate">{artboard.title}</span>
+                                <span className="font-mono text-3xs text-muted-foreground">
+                                  {artboard.width}×{artboard.height}
+                                </span>
+                              </button>
+                            ))}
+                            {activeWorkspaceRoot
+                              ? [
+                                  ...(configuredUrls ?? []),
+                                  ...recentHistoryEntries.map((entry) => entry.url),
+                                ]
+                                  .filter(
+                                    (value, index, arr) =>
+                                      arr.indexOf(value) === index &&
+                                      !value.includes("/api/sandbox-design/artboard-file/"),
+                                  )
+                                  .slice(0, 3)
+                                  .map((candidateUrl) => (
+                                    <button
+                                      key={candidateUrl}
+                                      type="button"
+                                      onClick={() => openManagedServerUrl(candidateUrl)}
+                                      className="inline-flex items-center gap-1.5 rounded-lg border border-border/70 bg-card/70 px-2.5 py-1 font-mono text-2xs text-muted-foreground transition-colors hover:border-primary/60 hover:bg-muted hover:text-foreground"
+                                    >
+                                      <GlobeIcon className="size-3" />
+                                      <span className="max-w-48 truncate">{candidateUrl}</span>
+                                    </button>
+                                  ))
+                              : null}
+                          </div>
+                        </div>
+                      ) : null}
+                    </>
+                  )}
+                </div>
+              ) : (
+                <PreviewEmptyState
+                  threadRef={threadRef}
+                  environmentId={threadRef.environmentId}
+                  configuredUrls={configuredUrls}
+                  recentEntries={recentHistoryEntries}
+                  onRemoveRecent={(url) => removeUrlForThread(threadRef, url)}
+                  onOpenUrl={(next) => void handleOpenServerUrl(next)}
+                />
+              )
+            ) : null}
+            {snapshot && desktopOverlay ? (
+              <ZoomIndicator zoomFactor={desktopOverlay.zoomFactor} />
+            ) : null}
+            {desktopSlotShown ? null : pageOverlays}
+            {navStatus._tag === "LoadFailed" && navStatus.download ? (
+              <div className="absolute inset-0 z-10 bg-background">
+                <ServerTabFileNotShown
+                  threadRef={threadRef}
+                  tabId={snapshot?.tabId ?? ""}
+                  url={navStatus.url}
+                  download={navStatus.download}
                 />
               </div>
-            </>
-          ) : runtimeTabId && snapshot && !showEmptyState ? (
-            previewBridge ? (
-              <BrowserSurfaceSlot
-                key={runtimeTabId}
-                tabId={runtimeTabId}
-                visible={visible && !isUnreachable}
-                className="absolute inset-0 h-full w-full"
-              >
-                {pageOverlays}
-              </BrowserSurfaceSlot>
-            ) : (
-              <div className="flex h-full items-center justify-center p-8 text-center">
-                <p className="max-w-sm text-sm text-muted-foreground">
-                  <T>This tab is open in the T3 Code desktop app.</T>
-                </p>
+            ) : navStatus._tag === "LoadFailed" ? (
+              <div className="absolute inset-0 z-10 bg-background">
+                {designMode ? (
+                  <div className="flex h-full flex-col items-center justify-center gap-3 p-8 text-center">
+                    <h2 className="text-sm font-semibold text-foreground">
+                      <T>App preview isn’t reachable yet</T>
+                    </h2>
+                    <p className="max-w-sm text-xs text-muted-foreground">
+                      <T>
+                        Start your local dev server or pick another route in the top bar, then
+                        retry.
+                      </T>
+                    </p>
+                    <div className="flex items-center gap-2">
+                      <button
+                        type="button"
+                        onClick={handleRefresh}
+                        className="rounded-lg bg-primary px-3 py-1.5 text-xs font-medium text-primary-foreground hover:bg-primary/90"
+                      >
+                        <T>Retry connection</T>
+                      </button>
+                      {activeWorkspaceRoot && managedServer?.status !== "starting" ? (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            handleUserServerAction(
+                              managedServer?.status === "running" ? "restart" : "ensure",
+                              customCommandDraft.trim() || undefined,
+                              true,
+                            );
+                          }}
+                          className="rounded-lg border border-border bg-card px-3 py-1.5 text-xs font-medium text-foreground hover:bg-muted"
+                        >
+                          {managedServer?.status === "running" ? (
+                            <T>Restart app server</T>
+                          ) : (
+                            <T>Start app server</T>
+                          )}
+                        </button>
+                      ) : null}
+                    </div>
+                  </div>
+                ) : (
+                  <PreviewUnreachable
+                    url={navStatus.url}
+                    code={navStatus.code}
+                    description={navStatus.description}
+                    onReload={handleRefresh}
+                    {...(moveTarget === "server"
+                      ? { move: { label: moveLabel, onMove: () => void handleMoveTab() } }
+                      : {})}
+                  />
+                )}
               </div>
-            )
-          ) : null}
-          {showEmptyState ? (
-            <PreviewEmptyState
-              threadRef={threadRef}
-              environmentId={threadRef.environmentId}
-              configuredUrls={configuredUrls}
-              recentEntries={recentHistoryEntries}
-              onRemoveRecent={(url) => removeUrlForThread(threadRef, url)}
-              onOpenUrl={(next) => void handleOpenServerUrl(next)}
-            />
-          ) : null}
-          {snapshot && desktopOverlay ? (
-            <ZoomIndicator zoomFactor={desktopOverlay.zoomFactor} />
-          ) : null}
-          {desktopSlotShown ? null : pageOverlays}
-          {navStatus._tag === "LoadFailed" && navStatus.download ? (
-            <div className="absolute inset-0 z-10 bg-background">
-              <ServerTabFileNotShown
-                threadRef={threadRef}
-                tabId={snapshot?.tabId ?? ""}
-                url={navStatus.url}
-                download={navStatus.download}
-              />
-            </div>
-          ) : navStatus._tag === "LoadFailed" ? (
-            <div className="absolute inset-0 z-10 bg-background">
-              <PreviewUnreachable
-                url={navStatus.url}
-                code={navStatus.code}
-                description={navStatus.description}
-                onReload={handleRefresh}
-                {...(moveTarget === "server"
-                  ? { move: { label: moveLabel, onMove: () => void handleMoveTab() } }
-                  : {})}
-              />
+            ) : null}
+            {designMode && !designFullPreview ? <DesignFloatingComposer /> : null}
+          </div>
+          {designMode && !designFullPreview ? (
+            <div
+              data-sandbox-design-breadcrumb
+              className="mt-2 flex h-6 shrink-0 items-center justify-between gap-3 rounded-lg border border-border/60 bg-card/85 px-2.5 font-mono text-3xs text-muted-foreground"
+            >
+              <span className="truncate">
+                {selectedDesignElement?.breadcrumb && selectedDesignElement.breadcrumb.length > 0
+                  ? selectedDesignElement.breadcrumb.join(" › ")
+                  : (selectedDesignElement?.displayName ??
+                    selectedDesignElement?.label ??
+                    gt`Click any element on the canvas to inspect`)}
+              </span>
+              <span className="shrink-0">
+                {viewport._tag === "fill" ? gt`Fill` : `${viewport.width}px`}
+                {" · "}
+                {gt`Auto-saved`}
+              </span>
             </div>
           ) : null}
-          {designMode && !designFullPreview ? <DesignFloatingComposer /> : null}
         </div>
         {designMode && !designFullPreview ? (
           <Suspense fallback={null}>
@@ -2550,6 +3492,10 @@ export function PreviewView({
               selectedComponentName={selectedDesignElement?.componentName ?? null}
               selectedText={selectedDesignElement?.textContent ?? null}
               selectedStyles={selectedDesignElement?.computedStyles ?? null}
+              selectedTagName={selectedDesignElement?.tagName ?? null}
+              selectedLocked={Boolean(selectedDesignElement?.locked)}
+              selectedHidden={Boolean(selectedDesignElement?.hidden)}
+              selectedImageSrc={selectedDesignElement?.imageSrc ?? null}
               {...(selectedDesignElement?.breadcrumb
                 ? { selectedBreadcrumb: selectedDesignElement.breadcrumb }
                 : {})}
@@ -2574,6 +3520,11 @@ export function PreviewView({
               onApplyCss={applyDesignCss}
               onApplyText={applyDesignText}
               onReorderSibling={applyDesignReorder}
+              onLayerAction={(action) => {
+                const selector = selectedDesignElement?.selector;
+                if (selector) applyDesignLayerAction(selector, action);
+              }}
+              onReplaceImage={applyDesignImageSrc}
               onClose={() => {
                 setDesignWorkspaceMode("code");
                 useRightPanelStore.getState().setMaximized(threadRef, false);

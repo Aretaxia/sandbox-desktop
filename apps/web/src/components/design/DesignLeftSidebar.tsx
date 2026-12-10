@@ -3,7 +3,11 @@ import {
   ChevronDownIcon,
   ChevronRightIcon,
   ComponentIcon,
+  EyeIcon,
+  EyeOffIcon,
+  FileImageIcon,
   FileTextIcon,
+  FolderIcon,
   GlobeIcon,
   HeadingIcon,
   ImageIcon,
@@ -11,7 +15,9 @@ import {
   LayoutGridIcon,
   LayoutTemplateIcon,
   Link2Icon,
+  LockIcon,
   MousePointerClickIcon,
+  PaletteIcon,
   PanelBottomIcon,
   PanelTopIcon,
   PlusIcon,
@@ -21,22 +27,31 @@ import {
   ShapesIcon,
   SquareIcon,
   TextCursorInputIcon,
+  Trash2Icon,
   TypeIcon,
+  UnlockIcon,
   XIcon,
 } from "lucide-react";
 import { msg, T, useGT, useMessages } from "gt-react";
 import { useState } from "react";
 import {
+  type DesignArtboardPresetId,
   type DesignLayerKind,
   type DesignLayerNode,
+  requestDesignCreateArtboard,
+  requestDesignDeleteArtboard,
   requestDesignInsert,
+  requestDesignLayerAction,
   requestDesignLayersRefresh,
   requestDesignNavigate,
+  requestDesignOpenArtboard,
   requestDesignSelectLayer,
   setDesignSelectedElement,
+  setDesignStudioScope,
   useDesignWorkspaceState,
 } from "@sandbox/design/react/designWorkspaceStore";
 import { DesignModeToggle } from "@sandbox/design/react/DesignModeToggle";
+import { Menu, MenuItem, MenuItemLabel, MenuPopup, MenuTrigger } from "~/components/ui/menu";
 import { isElectron } from "~/env";
 import { cn } from "~/lib/utils";
 import { SidebarChromeHeader } from "../sidebar/SidebarChrome";
@@ -139,6 +154,18 @@ const DEFAULT_ROUTES = [
   { path: "/settings", label: msg("Settings") },
 ] as const;
 
+const ARTBOARD_QUICK_PRESETS: ReadonlyArray<{
+  readonly id: Exclude<DesignArtboardPresetId, "custom">;
+  readonly label: string;
+  readonly dims: string;
+}> = [
+  { id: "1:1", label: msg("1:1 Square"), dims: "1080×1080" },
+  { id: "4:5", label: msg("4:5 Poster"), dims: "1080×1350" },
+  { id: "16:9", label: msg("16:9 Slide"), dims: "1920×1080" },
+  { id: "og", label: msg("OG Social"), dims: "1200×630" },
+  { id: "a4", label: msg("A4 Print"), dims: "794×1123" },
+];
+
 function LayerKindGlyph(props: { readonly kind: DesignLayerKind | undefined }) {
   const cls = "size-3.5 shrink-0 opacity-75";
   switch (props.kind) {
@@ -189,68 +216,118 @@ function LayerTreeRow(props: {
   readonly selectedSelector: string | null;
   readonly selectedLabel: string | null;
 }) {
+  const gt = useGT();
   const [expanded, setExpanded] = useState(true);
   const hasChildren = (props.node.children?.length ?? 0) > 0;
   const isSelected = props.node.selector
     ? props.selectedSelector === props.node.selector
     : props.selectedLabel === props.node.label;
   const titleText = props.rawDom ? props.node.label : (props.node.displayName ?? props.node.label);
+  const selector = props.node.selector;
 
   return (
     <div>
-      <button
-        type="button"
-        onClick={() => {
-          setDesignSelectedElement({
-            source: props.node.source ?? null,
-            label: props.node.label,
-            displayName: props.node.displayName ?? null,
-            componentName: props.node.componentName ?? null,
-            textContent: props.node.textPreview ?? null,
-            tagName: props.node.tag,
-            className: props.node.className ?? null,
-            selector: props.node.selector ?? null,
-          });
-          if (props.node.selector) {
-            requestDesignSelectLayer(props.node.selector);
-          }
-        }}
-        style={{ paddingLeft: `${8 + props.depth * 12}px` }}
+      <div
         className={cn(
-          "flex h-7 w-full items-center gap-1.5 rounded-lg pr-2 text-left text-xs transition-colors",
+          "group flex h-7 w-full items-center gap-1 rounded-lg pr-1 text-left text-xs transition-colors",
+          props.node.hidden && "opacity-50",
           isSelected
             ? "bg-sidebar-row-selected font-medium text-sidebar-foreground"
             : "text-sidebar-muted-foreground hover:bg-sidebar-row-hover hover:text-sidebar-foreground",
         )}
       >
-        {hasChildren ? (
-          <span
-            role="presentation"
-            onClick={(event) => {
-              event.stopPropagation();
-              setExpanded((prev) => !prev);
-            }}
-            className="flex size-4 shrink-0 items-center justify-center rounded hover:bg-background/60"
-          >
-            {expanded ? (
-              <ChevronDownIcon className="size-3" />
-            ) : (
-              <ChevronRightIcon className="size-3" />
+        <button
+          type="button"
+          onClick={() => {
+            setDesignSelectedElement({
+              source: props.node.source ?? null,
+              label: props.node.label,
+              displayName: props.node.displayName ?? null,
+              componentName: props.node.componentName ?? null,
+              textContent: props.node.textPreview ?? null,
+              tagName: props.node.tag,
+              className: props.node.className ?? null,
+              selector: props.node.selector ?? null,
+              ...(props.node.locked ? { locked: true } : {}),
+              ...(props.node.hidden ? { hidden: true } : {}),
+            });
+            if (props.node.selector) {
+              requestDesignSelectLayer(props.node.selector);
+            }
+          }}
+          style={{ paddingLeft: `${8 + props.depth * 12}px` }}
+          className="flex min-w-0 flex-1 items-center gap-1.5 text-left"
+        >
+          {hasChildren ? (
+            <span
+              role="presentation"
+              onClick={(event) => {
+                event.stopPropagation();
+                setExpanded((prev) => !prev);
+              }}
+              className="flex size-4 shrink-0 items-center justify-center rounded hover:bg-background/60"
+            >
+              {expanded ? (
+                <ChevronDownIcon className="size-3" />
+              ) : (
+                <ChevronRightIcon className="size-3" />
+              )}
+            </span>
+          ) : (
+            <span className="size-4 shrink-0" />
+          )}
+          <LayerKindGlyph kind={props.node.kind} />
+          <span className={cn("shrink-0 truncate text-2xs", props.rawDom && "font-mono")}>
+            {titleText}
+          </span>
+          {!props.rawDom && props.node.textPreview ? (
+            <span className="min-w-0 truncate text-3xs text-muted-foreground/80">
+              {props.node.textPreview}
+            </span>
+          ) : null}
+        </button>
+        {selector ? (
+          <div
+            className={cn(
+              "flex shrink-0 items-center gap-0.5",
+              props.node.locked || props.node.hidden
+                ? "opacity-100"
+                : "opacity-0 group-hover:opacity-100",
             )}
-          </span>
-        ) : (
-          <span className="size-4 shrink-0" />
-        )}
-        <LayerKindGlyph kind={props.node.kind} />
-        <span className={cn("shrink-0 truncate text-2xs", props.rawDom && "font-mono")}>
-          {titleText}
-        </span>
-        {!props.rawDom && props.node.textPreview ? (
-          <span className="min-w-0 truncate text-3xs text-muted-foreground/80">
-            {props.node.textPreview}
-          </span>
+          >
+            <button
+              type="button"
+              onClick={() => requestDesignLayerAction(selector, "lock")}
+              aria-label={props.node.locked ? gt`Unlock layer` : gt`Lock layer`}
+              className={cn(
+                "flex size-5 items-center justify-center rounded hover:bg-background/70",
+                props.node.locked ? "text-primary" : "text-muted-foreground",
+              )}
+            >
+              {props.node.locked ? (
+                <LockIcon className="size-2.5" />
+              ) : (
+                <UnlockIcon className="size-2.5" />
+              )}
+            </button>
+            <button
+              type="button"
+              onClick={() => requestDesignLayerAction(selector, "hide")}
+              aria-label={props.node.hidden ? gt`Show layer` : gt`Hide layer`}
+              className={cn(
+                "flex size-5 items-center justify-center rounded hover:bg-background/70",
+                props.node.hidden ? "text-primary" : "text-muted-foreground",
+              )}
+            >
+              {props.node.hidden ? (
+                <EyeOffIcon className="size-2.5" />
+              ) : (
+                <EyeIcon className="size-2.5" />
+              )}
+            </button>
+          </div>
         ) : null}
-      </button>
+      </div>
       {hasChildren && expanded
         ? props.node.children?.map((child) => (
             <LayerTreeRow
@@ -340,11 +417,92 @@ export function DesignLeftSidebar() {
     requestDesignNavigate(normalized);
   };
 
+  const filteredArtboards = workspace.artboards.filter(
+    (artboard) =>
+      artboard.scope === workspace.studioScope &&
+      (!normalizedQuery ||
+        artboard.title.toLowerCase().includes(normalizedQuery) ||
+        artboard.fileName.toLowerCase().includes(normalizedQuery)),
+  );
+
   return (
     <div className="flex h-full min-h-0 flex-col" data-sandbox-design-left-sidebar>
       <SidebarChromeHeader isElectron={isElectron} />
       <div className="px-2.5 pb-1.5">
         <DesignModeToggle fullWidth />
+      </div>
+      <div className="flex items-center gap-1 px-2.5 pb-1.5">
+        <Menu>
+          <MenuTrigger
+            render={
+              <button
+                type="button"
+                aria-label={gt`Design workspace scope`}
+                className="inline-flex h-7 min-w-0 flex-1 items-center gap-1.5 rounded-lg border border-border/70 bg-background/70 px-2 text-2xs font-medium text-foreground transition-colors hover:bg-muted/60"
+              />
+            }
+          >
+            {workspace.studioScope === "project" ? (
+              <FolderIcon className="size-3 shrink-0 text-muted-foreground" />
+            ) : (
+              <PaletteIcon className="size-3 shrink-0 text-muted-foreground" />
+            )}
+            <span className="truncate">
+              {workspace.studioScope === "project" ? <T>Project</T> : <T>Studio</T>}
+            </span>
+            {workspace.hasProjectWorkspace ? (
+              <ChevronDownIcon className="ml-auto size-3 shrink-0 text-muted-foreground" />
+            ) : null}
+          </MenuTrigger>
+          {workspace.hasProjectWorkspace ? (
+            <MenuPopup align="start">
+              <MenuItem onClick={() => setDesignStudioScope("project")}>
+                <FolderIcon className="size-3.5" />
+                <MenuItemLabel>{gt`Project (.sandbox/design)`}</MenuItemLabel>
+              </MenuItem>
+              <MenuItem onClick={() => setDesignStudioScope("studio")}>
+                <PaletteIcon className="size-3.5" />
+                <MenuItemLabel>{gt`Personal Studio (~/.sandbox/studio)`}</MenuItemLabel>
+              </MenuItem>
+            </MenuPopup>
+          ) : null}
+        </Menu>
+
+        <Menu>
+          <MenuTrigger
+            render={
+              <button
+                type="button"
+                aria-label={gt`New artboard`}
+                className="inline-flex h-7 shrink-0 items-center gap-1 rounded-lg border border-border/70 bg-primary/10 px-2 text-2xs font-medium text-primary transition-colors hover:bg-primary/20"
+              />
+            }
+          >
+            <PlusIcon className="size-3" />
+            <span>
+              <T>New Artboard</T>
+            </span>
+          </MenuTrigger>
+          <MenuPopup align="end">
+            {ARTBOARD_QUICK_PRESETS.map((preset) => (
+              <MenuItem
+                key={preset.id}
+                onClick={() =>
+                  requestDesignCreateArtboard({
+                    scope: workspace.studioScope,
+                    preset: preset.id,
+                  })
+                }
+              >
+                <FileImageIcon className="size-3.5" />
+                <MenuItemLabel>{m(preset.label)}</MenuItemLabel>
+                <span className="ml-auto pl-3 font-mono text-3xs text-muted-foreground">
+                  {preset.dims}
+                </span>
+              </MenuItem>
+            ))}
+          </MenuPopup>
+        </Menu>
       </div>
       <div className="flex flex-col gap-1.5 px-2.5 pb-2">
         <div
@@ -471,55 +629,137 @@ export function DesignLeftSidebar() {
           ) : null}
 
           {activeTab === "pages" ? (
-            <div className="flex flex-col gap-2">
-              <form
-                className="flex gap-1"
-                onSubmit={(event) => {
-                  event.preventDefault();
-                  if (!customRoute.trim()) return;
-                  handleNavigateRoute(customRoute.trim());
-                  setCustomRoute("");
-                }}
-              >
-                <input
-                  type="text"
-                  value={customRoute}
-                  onChange={(event) => setCustomRoute(event.target.value)}
-                  placeholder={gt`/route or URL…`}
-                  aria-label={gt`Navigate to route`}
-                  className="h-7 min-w-0 flex-1 rounded-md border border-border bg-background px-2 font-mono text-2xs text-foreground outline-none focus:border-primary"
-                />
-                <button
-                  type="submit"
-                  className="h-7 rounded-md border border-border bg-muted/50 px-2 text-2xs font-medium text-foreground hover:bg-muted"
-                >
-                  <T>Go</T>
-                </button>
-              </form>
-              <div className="flex flex-col gap-0.5">
-                {pages.map((page) => {
-                  const isActive = activePathname === page.path;
-                  return (
-                    <button
-                      key={page.url ?? page.path}
-                      type="button"
-                      onClick={() => handleNavigateRoute(page.url ?? page.path)}
-                      className={cn(
-                        "flex h-7 w-full items-center gap-2 rounded-md px-2 text-left text-xs transition-colors",
-                        isActive
-                          ? "bg-accent text-accent-foreground font-medium"
-                          : "text-muted-foreground hover:bg-muted/60 hover:text-foreground",
-                      )}
-                    >
-                      <GlobeIcon className="size-3.5 shrink-0 opacity-70" />
-                      <span className="truncate">{page.label}</span>
-                      <span className="ml-auto truncate font-mono text-3xs opacity-60">
-                        {page.path}
-                      </span>
-                    </button>
-                  );
-                })}
+            <div className="flex flex-col gap-3">
+              <div className="flex flex-col gap-1">
+                <div className="flex items-center justify-between px-1 text-3xs font-semibold tracking-wider text-muted-foreground uppercase">
+                  <span>
+                    <T>Artboards</T>
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() =>
+                      requestDesignCreateArtboard({
+                        scope: workspace.studioScope,
+                        preset: "4:5",
+                      })
+                    }
+                    aria-label={gt`Create blank artboard`}
+                    className="flex size-5 items-center justify-center rounded text-muted-foreground hover:bg-muted hover:text-foreground"
+                  >
+                    <PlusIcon className="size-3" />
+                  </button>
+                </div>
+                {filteredArtboards.length > 0 ? (
+                  <div className="flex flex-col gap-0.5">
+                    {filteredArtboards.map((artboard) => {
+                      const isActive = workspace.activeArtboard?.id === artboard.id;
+                      return (
+                        <div
+                          key={artboard.id}
+                          className={cn(
+                            "group flex h-7 w-full items-center gap-1 rounded-md pr-1 text-left text-xs transition-colors",
+                            isActive
+                              ? "bg-accent text-accent-foreground font-medium"
+                              : "text-muted-foreground hover:bg-muted/60 hover:text-foreground",
+                          )}
+                        >
+                          <button
+                            type="button"
+                            onClick={() => requestDesignOpenArtboard(artboard)}
+                            className="flex min-w-0 flex-1 items-center gap-2 px-2 text-left"
+                          >
+                            <FileImageIcon className="size-3.5 shrink-0 opacity-70" />
+                            <span className="truncate">{artboard.title}</span>
+                            <span className="ml-auto shrink-0 font-mono text-3xs opacity-60">
+                              {artboard.width}×{artboard.height}
+                            </span>
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => requestDesignDeleteArtboard(artboard)}
+                            aria-label={gt`Delete artboard`}
+                            className="flex size-5 shrink-0 items-center justify-center rounded text-muted-foreground opacity-0 transition-opacity group-hover:opacity-100 hover:bg-destructive/15 hover:text-destructive"
+                          >
+                            <Trash2Icon className="size-3" />
+                          </button>
+                        </div>
+                      );
+                    })}
+                  </div>
+                ) : (
+                  <button
+                    type="button"
+                    onClick={() =>
+                      requestDesignCreateArtboard({
+                        scope: workspace.studioScope,
+                        preset: "4:5",
+                      })
+                    }
+                    className="flex items-center justify-center gap-1.5 rounded-lg border border-dashed border-border/70 bg-muted/20 px-3 py-3 text-2xs text-muted-foreground transition-colors hover:border-primary/50 hover:text-foreground"
+                  >
+                    <PlusIcon className="size-3" />
+                    <span>
+                      <T>New blank artboard</T>
+                    </span>
+                  </button>
+                )}
               </div>
+
+              {workspace.hasProjectWorkspace ? (
+                <div className="flex flex-col gap-1.5">
+                  <div className="px-1 text-3xs font-semibold tracking-wider text-muted-foreground uppercase">
+                    <T>App Routes</T>
+                  </div>
+                  <form
+                    className="flex gap-1"
+                    onSubmit={(event) => {
+                      event.preventDefault();
+                      if (!customRoute.trim()) return;
+                      handleNavigateRoute(customRoute.trim());
+                      setCustomRoute("");
+                    }}
+                  >
+                    <input
+                      type="text"
+                      value={customRoute}
+                      onChange={(event) => setCustomRoute(event.target.value)}
+                      placeholder={gt`/route or URL…`}
+                      aria-label={gt`Navigate to route`}
+                      className="h-7 min-w-0 flex-1 rounded-md border border-border bg-background px-2 font-mono text-2xs text-foreground outline-none focus:border-primary"
+                    />
+                    <button
+                      type="submit"
+                      className="h-7 rounded-md border border-border bg-muted/50 px-2 text-2xs font-medium text-foreground hover:bg-muted"
+                    >
+                      <T>Go</T>
+                    </button>
+                  </form>
+                  <div className="flex flex-col gap-0.5">
+                    {pages.map((page) => {
+                      const isActive = !workspace.activeArtboard && activePathname === page.path;
+                      return (
+                        <button
+                          key={page.url ?? page.path}
+                          type="button"
+                          onClick={() => handleNavigateRoute(page.url ?? page.path)}
+                          className={cn(
+                            "flex h-7 w-full items-center gap-2 rounded-md px-2 text-left text-xs transition-colors",
+                            isActive
+                              ? "bg-accent text-accent-foreground font-medium"
+                              : "text-muted-foreground hover:bg-muted/60 hover:text-foreground",
+                          )}
+                        >
+                          <GlobeIcon className="size-3.5 shrink-0 opacity-70" />
+                          <span className="truncate">{page.label}</span>
+                          <span className="ml-auto truncate font-mono text-3xs opacity-60">
+                            {page.path}
+                          </span>
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
+              ) : null}
             </div>
           ) : null}
 
