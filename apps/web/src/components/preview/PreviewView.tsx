@@ -1,7 +1,12 @@
 import { thrownErrorMessage } from "@t3tools/client-runtime/errors";
 import { m } from "~/i18n/messages";
 import { useAtomValue } from "@effect/atom-react";
-import { scopedThreadKey } from "@t3tools/client-runtime/environment";
+import {
+  scopedProjectKey,
+  scopedThreadKey,
+  scopeProjectRef,
+} from "@t3tools/client-runtime/environment";
+import { isScratchProject } from "@t3tools/client-runtime/state/projects";
 import { settlePromise } from "@t3tools/client-runtime/state/runtime";
 import type {
   DesktopPreviewAnnotationVoiceConfig,
@@ -24,6 +29,7 @@ import {
   DEFAULT_PREVIEW_ZOOM_FACTOR,
   PREVIEW_ZOOM_LEVELS,
   type PreviewAdjustInput,
+  type ProjectId,
 } from "@t3tools/contracts";
 import {
   normalizePreviewUrl,
@@ -32,9 +38,10 @@ import {
   previewPdfAssetUrl,
   resolveSearchUrlTemplate,
 } from "@t3tools/shared/preview";
-import { FileImageIcon, GlobeIcon, LayoutTemplateIcon, PlayIcon } from "lucide-react";
+import { PaletteIcon } from "lucide-react";
 import { msg, T, useGT, useMessages } from "gt-react";
 import { Suspense, lazy, useEffect, useEffectEvent, useRef, useState } from "react";
+import { buildInsertSnippet } from "@sandbox/design/live-edit/insert-presets";
 import {
   resolveElementSource,
   type SourceLocation,
@@ -48,7 +55,9 @@ import {
 import {
   beginDesignAiReview,
   clearDesignAiReview,
+  clearDesignCanvasDocumentState,
   consumePendingDesignCreateArtboard,
+  consumePendingDesignOpenArtboard,
   getDesignWorkspaceState,
   popDesignRedo,
   popDesignUndo,
@@ -60,6 +69,7 @@ import {
   setDesignArtboards,
   setDesignDragMode,
   setDesignFullPreview,
+  setDesignHasActiveCanvas,
   setDesignHasProjectWorkspace,
   setDesignInteractionMode,
   setDesignLayers,
@@ -67,19 +77,26 @@ import {
   setDesignSelectedElement,
   setDesignWorkspaceMode,
   subscribeDesignCreateArtboard,
+  subscribeDesignDecomposeLayers,
   subscribeDesignDeleteArtboard,
   subscribeDesignExportArtboard,
+  subscribeDesignInsert,
   subscribeDesignLayerAction,
   subscribeDesignLayersRefresh,
   subscribeDesignNavigate,
   subscribeDesignOpenArtboard,
   subscribeDesignSelectLayer,
+  type DesignInsertOptions,
+  useDesignAgentWorking,
+  useDesignAiReview,
+  useDesignArtboards,
+  useDesignCanRedo,
+  useDesignCanUndo,
   useDesignDragMode,
   useDesignFullPreview,
   useDesignInteractionMode,
   useDesignSelectedElement,
   useDesignWorkspaceMode,
-  useDesignWorkspaceState,
   type DesignArtboardExportFormat,
   type DesignArtboardPresetId,
   type DesignArtboardScope,
@@ -90,21 +107,40 @@ import {
   type DesignLayerNode,
   type DesignPageEntry,
 } from "@sandbox/design/react/designWorkspaceStore";
-import {
-  DesignCanvasToolbar,
-  type DesignViewportPreset,
-  type ManagedPreviewServerStatus,
+import type {
+  DesignViewportPreset,
+  ManagedPreviewServerStatus,
 } from "../design/DesignCanvasToolbar";
-import { DesignFloatingComposer } from "../design/DesignFloatingComposer";
+import type { DesignCanvasToolId } from "../design/DesignToolRail";
+import type { DesignHomeTarget } from "../design/DesignHome";
+import { readDesignTargetState, writeDesignTargetState } from "./designTargetState";
+import { subscribeDesignEvents } from "./designEventsClient";
 
+const DesignHome = lazy(() =>
+  import("../design/DesignHome").then((mod) => ({ default: mod.DesignHome })),
+);
+const DesignToolRail = lazy(() =>
+  import("../design/DesignToolRail").then((mod) => ({ default: mod.DesignToolRail })),
+);
+
+const DesignCanvasToolbar = lazy(() =>
+  import("../design/DesignCanvasToolbar").then((mod) => ({ default: mod.DesignCanvasToolbar })),
+);
+const DesignFloatingComposer = lazy(() =>
+  import("../design/DesignFloatingComposer").then((mod) => ({
+    default: mod.DesignFloatingComposer,
+  })),
+);
 const DesignInspectorBar = lazy(() => import("@sandbox/design/react/DesignInspectorBar"));
 
 import {
   BROWSER_HISTORY_MAX_ENTRIES_PER_PROJECT,
   recordVisitForThread,
   removeUrlForThread,
+  useProjectRecentHistory,
   useThreadRecentHistory,
 } from "~/browserHistoryStore";
+import { useScratchProject } from "~/hooks/useScratchProject";
 import { type ComposerImageAttachment, useComposerDraftStore } from "~/composerDraftStore";
 import { capturePreviewAnnotationScreenshot } from "~/lib/previewAnnotation";
 import { readComposerImageBytes } from "../chat/composerAttachmentFiles";
@@ -157,6 +193,7 @@ import { PreviewFileNotShown, PreviewUnreachable } from "./PreviewUnreachable";
 import type { MessageResolver } from "~/i18n/messages";
 import { revealInFileExplorerLabel } from "./fileExplorerLabel";
 import { Badge } from "~/components/ui/badge";
+import { Button } from "~/components/ui/button";
 import { BrowserSurfaceSlot } from "~/browser/BrowserSurfaceSlot";
 import {
   alternatePreviewRuntime,
@@ -250,27 +287,6 @@ interface DesignApplyOutcome {
   readonly resolvedAt?: SourceLocation;
   readonly selector?: string;
   readonly fallbackReason?: string;
-}
-
-type DesignTargetPreference = "app" | "artboard";
-
-const DESIGN_TARGET_STORAGE_PREFIX = "sandbox.design.target.";
-
-function readDesignTargetPreference(scopeKey: string): DesignTargetPreference | null {
-  try {
-    const raw = window.localStorage.getItem(`${DESIGN_TARGET_STORAGE_PREFIX}${scopeKey}`);
-    return raw === "app" || raw === "artboard" ? raw : null;
-  } catch {
-    return null;
-  }
-}
-
-function writeDesignTargetPreference(scopeKey: string, target: DesignTargetPreference): void {
-  try {
-    window.localStorage.setItem(`${DESIGN_TARGET_STORAGE_PREFIX}${scopeKey}`, target);
-  } catch {
-    // ignore storage errors in restricted contexts
-  }
 }
 
 function resolveArtboardFromUrl(
@@ -451,9 +467,12 @@ export function PreviewView({
   const designInteractionMode = useDesignInteractionMode();
   const designDragMode = useDesignDragMode();
   const designFullPreview = useDesignFullPreview();
-  const designEditingActive =
-    designMode && !designFullPreview && designInteractionMode === "design";
-  const { undoStack, redoStack, aiReview, agentWorking, artboards } = useDesignWorkspaceState();
+  const [activeCanvasTool, setActiveCanvasTool] = useState<DesignCanvasToolId>("select");
+  const canUndo = useDesignCanUndo();
+  const canRedo = useDesignCanRedo();
+  const aiReview = useDesignAiReview();
+  const agentWorking = useDesignAgentWorking();
+  const artboards = useDesignArtboards();
   const selectedDesignElement = useDesignSelectedElement();
   const [selectedDesignSource, setSelectedDesignSource] = useState<SourceLocation | null>(null);
   const [designViewportPreset, setDesignViewportPreset] = useState<DesignViewportPreset>("fill");
@@ -467,9 +486,11 @@ export function PreviewView({
     readonly command: string | null;
     readonly error: string | null;
   } | null>(null);
-  const [customCommandDraft, setCustomCommandDraft] = useState("");
   const autoDisabledRootsRef = useRef<Set<string>>(new Set());
   const autoNavigatedServerUrlRef = useRef<string | null>(null);
+  const [userRequestedServerStartRoot, setUserRequestedServerStartRoot] = useState<string | null>(
+    null,
+  );
   const effectiveDesignSource = selectedDesignElement?.source ?? selectedDesignSource;
   const canSendAnnotation =
     useEnvironmentScope(threadRef.environmentId, AuthOrchestrationOperateScope) &&
@@ -501,10 +522,80 @@ export function PreviewView({
         ? { environmentId: threadRef.environmentId, projectId: draftThread.projectId }
         : null,
   );
-  const activeWorkspaceRoot =
+  const { scratchWorkspaceRootFor } = useScratchProject();
+  const threadWorkspaceRoot =
     threadShell?.worktreePath ?? draftThread?.worktreePath ?? threadProject?.workspaceRoot ?? null;
+  const currentThreadHomeScope = `${scopedThreadKey(threadRef)}:${threadWorkspaceRoot ?? ""}`;
+  const [trackedThreadHomeScope, setTrackedThreadHomeScope] =
+    useState<string>(currentThreadHomeScope);
+  const [designHomeTargetOverride, setDesignHomeTargetOverride] = useState<DesignHomeTarget | null>(
+    null,
+  );
+  if (trackedThreadHomeScope !== currentThreadHomeScope) {
+    setTrackedThreadHomeScope(currentThreadHomeScope);
+    setDesignHomeTargetOverride(null);
+  }
+  const threadIsScratch =
+    threadProject !== null &&
+    threadProject !== undefined &&
+    isScratchProject(threadProject, scratchWorkspaceRootFor(threadProject.environmentId));
+  const fallbackProjectTitle =
+    threadProject?.title ?? threadWorkspaceRoot?.split("/").filter(Boolean).pop() ?? gt`Project`;
+  const defaultDesignHomeTarget: DesignHomeTarget =
+    threadWorkspaceRoot && threadProject && !threadIsScratch
+      ? {
+          kind: "project",
+          projectKey: scopedProjectKey(
+            scopeProjectRef(threadProject.environmentId, threadProject.id),
+          ),
+          environmentId: threadProject.environmentId,
+          projectId: threadProject.id,
+          workspaceRoot: threadWorkspaceRoot,
+          title: threadProject.title,
+        }
+      : threadWorkspaceRoot && !threadIsScratch
+        ? {
+            kind: "project",
+            projectKey: threadWorkspaceRoot,
+            environmentId: threadRef.environmentId,
+            projectId: threadShell?.projectId ?? draftThread?.projectId ?? ("default" as ProjectId),
+            workspaceRoot: threadWorkspaceRoot,
+            title: fallbackProjectTitle,
+          }
+        : {
+            kind: "studio",
+            projectKey: "__studio__",
+            workspaceRoot: null,
+            title: gt`Studio`,
+          };
+  const activeDesignHomeTarget = designHomeTargetOverride ?? defaultDesignHomeTarget;
+  const effectiveDesignProject =
+    useProject(
+      activeDesignHomeTarget.kind === "project"
+        ? {
+            environmentId: activeDesignHomeTarget.environmentId,
+            projectId: activeDesignHomeTarget.projectId,
+          }
+        : null,
+    ) ?? threadProject;
+  const projectRecentHistory = useProjectRecentHistory(effectiveDesignProject ?? null, 8);
+  const activeWorkspaceRoot =
+    designMode && designHomeTargetOverride !== null
+      ? designHomeTargetOverride.workspaceRoot
+      : threadWorkspaceRoot;
+  const [trackedWorkspaceRoot, setTrackedWorkspaceRoot] = useState<string | null>(
+    activeWorkspaceRoot,
+  );
+  if (trackedWorkspaceRoot !== activeWorkspaceRoot) {
+    setTrackedWorkspaceRoot(activeWorkspaceRoot);
+    setManagedServer(null);
+    setUserRequestedServerStartRoot(null);
+  }
   const designTargetScopeKey =
-    threadProject?.id ?? threadShell?.projectId ?? draftThread?.projectId ?? threadRef.threadId;
+    activeDesignHomeTarget.kind === "studio"
+      ? "__studio__"
+      : (effectiveDesignProject?.id ?? activeDesignHomeTarget.projectId);
+  const designTargetState = readDesignTargetState(designTargetScopeKey);
   const [creatingArtboard, setCreatingArtboard] = useState(false);
   const open = useAtomCommand(previewEnvironment.open);
   const closePreview = useAtomCommand(previewEnvironment.close, "preview close");
@@ -576,12 +667,20 @@ export function PreviewView({
             ? "mobile"
             : designViewportPreset;
   const activeArtboard = resolveArtboardFromUrl(url, artboards);
+  const effectiveDesignInteractionMode = activeArtboard ? "design" : designInteractionMode;
+  const effectiveDesignDragMode = activeArtboard ? "freeform" : designDragMode;
+  const designEditingActive =
+    designMode && !designFullPreview && effectiveDesignInteractionMode === "design";
 
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- syncs project workspace presence and active artboard into shared Design store
   useEffect(() => {
     setDesignHasProjectWorkspace(Boolean(activeWorkspaceRoot));
     setDesignActiveArtboard(activeArtboard);
-  }, [activeWorkspaceRoot, activeArtboard]);
+    setDesignHasActiveCanvas(designMode && !showEmptyState);
+    if (showEmptyState) {
+      clearDesignCanvasDocumentState();
+    }
+  }, [activeWorkspaceRoot, activeArtboard, designMode, showEmptyState]);
 
   const browserDefaults = useBrowserDefaults();
   // IPC interprets undefined profile ids as all profiles.
@@ -615,6 +714,9 @@ export function PreviewView({
           description: error.message,
         });
       }
+    }
+    if (result._tag === "Success") {
+      useRightPanelStore.getState().openBrowser(threadRef, result.value.tabId);
     }
     return result._tag === "Success"
       ? (result.value.profileId ?? DEFAULT_BROWSER_PROFILE_ID)
@@ -1401,7 +1503,10 @@ export function PreviewView({
 
   const openArtboard = useEffectEvent((artboard: DesignArtboardSummary) => {
     if (!environmentHttpBaseUrl) return;
-    writeDesignTargetPreference(designTargetScopeKey, "artboard");
+    writeDesignTargetState(designTargetScopeKey, {
+      lastTarget: "artboard",
+      lastArtboardId: artboard.id,
+    });
     setDesignActiveArtboard(artboard);
     const fullUrl = designEndpointUrl(environmentHttpBaseUrl, artboard.url);
     void handleOpenServerUrl(fullUrl);
@@ -1428,44 +1533,78 @@ export function PreviewView({
                 ? "project"
                 : "studio";
       setCreatingArtboard(true);
-      try {
-        const res = await fetch(
-          designEndpointUrl(environmentHttpBaseUrl, "/api/sandbox-design/artboards"),
-          designFetchInit(
-            {
-              scope: resolvedScope,
-              ...(resolvedScope === "project" && activeWorkspaceRoot
-                ? { workspaceRoot: activeWorkspaceRoot }
-                : {}),
-              ...(input.preset ? { preset: input.preset } : {}),
-              ...(input.title ? { title: input.title } : {}),
-              ...(typeof input.width === "number" ? { width: input.width } : {}),
-              ...(typeof input.height === "number" ? { height: input.height } : {}),
-              ...(input.initialImageSrc ? { initialImageSrc: input.initialImageSrc } : {}),
-            },
-            designAuthHeaders,
-          ),
-        );
-        const data = (await res.json().catch(() => null)) as {
-          ok?: boolean;
-          artboard?: DesignArtboardSummary;
-          error?: string;
-        } | null;
-        if (!res.ok || !data?.ok || !data.artboard) {
-          toastManager.add({
-            type: "error",
-            title: gt`Could not create artboard`,
-            description: data?.error ?? gt`Please try again.`,
-          });
-          return;
-        }
-        await refreshDesignArtboards();
-        openArtboard(data.artboard);
-      } finally {
+      const res = await fetch(
+        designEndpointUrl(environmentHttpBaseUrl, "/api/sandbox-design/artboards"),
+        designFetchInit(
+          {
+            scope: resolvedScope,
+            ...(resolvedScope === "project" && activeWorkspaceRoot
+              ? { workspaceRoot: activeWorkspaceRoot }
+              : {}),
+            ...(input.preset ? { preset: input.preset } : {}),
+            ...(input.title ? { title: input.title } : {}),
+            ...(typeof input.width === "number" ? { width: input.width } : {}),
+            ...(typeof input.height === "number" ? { height: input.height } : {}),
+            ...(input.initialImageSrc ? { initialImageSrc: input.initialImageSrc } : {}),
+          },
+          designAuthHeaders,
+        ),
+      ).catch(() => null);
+      if (!res) {
         setCreatingArtboard(false);
+        toastManager.add({
+          type: "error",
+          title: gt`Could not create artboard`,
+          description: gt`Please try again.`,
+        });
+        return;
       }
+      const data = (await res.json().catch(() => null)) as {
+        ok?: boolean;
+        artboard?: DesignArtboardSummary;
+        error?: string;
+      } | null;
+      if (!res.ok || !data?.ok || !data.artboard) {
+        setCreatingArtboard(false);
+        toastManager.add({
+          type: "error",
+          title: gt`Could not create artboard`,
+          description: data?.error ?? gt`Please try again.`,
+        });
+        return;
+      }
+      await refreshDesignArtboards().catch(() => undefined);
+      setCreatingArtboard(false);
+      openArtboard(data.artboard);
     },
   );
+
+  const handleConvertImageToEditableLayers = useEffectEvent((cleanPlate: boolean) => {
+    const current = getDesignWorkspaceState();
+    const artboard = current.activeArtboard;
+    if (!artboard) return;
+    const selected = current.selectedElement ?? selectedDesignElement;
+    const imageTargetLine = selected?.imageSrc
+      ? `Target image src: ${selected.imageSrc}`
+      : "Target: the source raster image currently displayed inside this artboard.";
+    const scopeNote =
+      artboard.scope === "project" && activeWorkspaceRoot
+        ? `scope: "project", workspaceRoot: ${JSON.stringify(activeWorkspaceRoot)}`
+        : `scope: "studio"`;
+    const prompt = [
+      `[Convert raster image into editable layers in artboard ${artboard.fileName} (${scopeNote}, canvas ${artboard.width}x${artboard.height})]`,
+      imageTargetLine,
+      `cleanPlate: ${cleanPlate ? "true" : "false"}`,
+      "Inspect this image/artboard carefully, then call the MCP tool `sandbox_design_decompose_image` with:",
+      `- fileName: ${JSON.stringify(artboard.fileName)}, ${scopeNote}, cleanPlate: ${cleanPlate ? "true" : "false"}`,
+      `- layers: structured background/card shapes (type: "shape") and editable typography (type: "text" with exact text, fontSize, fontWeight, fontFamily, color, align, lineHeight) in canvas pixel coordinates`,
+      "- regions: bounding boxes (x, y, width, height, optional id/alt/fit) for any photo, portrait, illustration, product shot, or logo regions to crop into independent movable <img> layers",
+      "Preserve exact typography hierarchy and crisp cropped visual regions so the user can move, resize, and edit every layer directly on the canvas.",
+    ].join("\n");
+    beginDesignAiReview("Convert to Editable Layers", "");
+    setShowAiDiffPreview(false);
+    requestDesignPrompt(prompt);
+  });
 
   const deleteArtboardItem = useEffectEvent(async (artboard: DesignArtboardSummary) => {
     if (!environmentHttpBaseUrl) return;
@@ -1571,7 +1710,11 @@ export function PreviewView({
   });
 
   const openManagedServerUrl = useEffectEvent((targetUrl: string) => {
-    writeDesignTargetPreference(designTargetScopeKey, "app");
+    setUserRequestedServerStartRoot(null);
+    writeDesignTargetState(designTargetScopeKey, {
+      lastTarget: "app",
+      lastAppUrl: targetUrl,
+    });
     void handleOpenServerUrl(targetUrl);
   });
 
@@ -1628,9 +1771,11 @@ export function PreviewView({
     autoNavigatedServerUrlRef.current = null;
     if (action === "stop") {
       autoDisabledRootsRef.current.add(activeWorkspaceRoot);
+      setUserRequestedServerStartRoot(null);
     } else {
       autoDisabledRootsRef.current.delete(activeWorkspaceRoot);
-      writeDesignTargetPreference(designTargetScopeKey, "app");
+      setUserRequestedServerStartRoot(navigateOnReady ? activeWorkspaceRoot : null);
+      writeDesignTargetState(designTargetScopeKey, { lastTarget: "app" });
     }
     void callDesignPreviewServer(action, command, navigateOnReady);
   };
@@ -1656,21 +1801,34 @@ export function PreviewView({
     return () => clearInterval(timer);
   }, [designMode, managedServer?.status, activeWorkspaceRoot]);
 
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- resolves artboard metadata in Build mode if an artboard URL is already open
+  useEffect(() => {
+    if (designMode || !environmentHttpBaseUrl || activeArtboard !== null) return;
+    if (!url.includes("/api/sandbox-design/artboard-file/")) return;
+    void refreshDesignArtboards();
+  }, [designMode, environmentHttpBaseUrl, activeArtboard, url]);
+
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- connects immediately if a project dev server is already running and user did not prefer artboards
   useEffect(() => {
     if (!designMode || managedServer?.status !== "running" || !managedServer.url) return;
     if (!showEmptyState && navStatus._tag !== "LoadFailed") return;
-    if (readDesignTargetPreference(designTargetScopeKey) === "artboard") return;
+    if (readDesignTargetState(designTargetScopeKey).lastTarget === "artboard") return;
+    if (designHomeTargetOverride !== null && userRequestedServerStartRoot !== activeWorkspaceRoot) {
+      return;
+    }
     if (autoNavigatedServerUrlRef.current === managedServer.url) return;
     autoNavigatedServerUrlRef.current = managedServer.url;
     openManagedServerUrl(managedServer.url);
   }, [
+    activeWorkspaceRoot,
     designMode,
+    designHomeTargetOverride,
     managedServer?.status,
     managedServer?.url,
     showEmptyState,
     navStatus._tag,
     designTargetScopeKey,
+    userRequestedServerStartRoot,
   ]);
 
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- fetches live git diff when Design mode opens or workspace changes
@@ -1704,17 +1862,27 @@ export function PreviewView({
     const unsubOpen = subscribeDesignOpenArtboard((artboard) => {
       openArtboard(artboard);
     });
+    const pendingOpen = consumePendingDesignOpenArtboard();
+    if (pendingOpen) {
+      void Promise.resolve().then(() => {
+        openArtboard(pendingOpen);
+      });
+    }
     const unsubDelete = subscribeDesignDeleteArtboard((artboard) => {
       void deleteArtboardItem(artboard);
     });
     const unsubExport = subscribeDesignExportArtboard((format) => {
       void exportActiveArtboard(format);
     });
+    const unsubDecompose = subscribeDesignDecomposeLayers(({ cleanPlate }) => {
+      handleConvertImageToEditableLayers(cleanPlate);
+    });
     return () => {
       unsubCreate();
       unsubOpen();
       unsubDelete();
       unsubExport();
+      unsubDecompose();
     };
   }, []);
 
@@ -1892,42 +2060,78 @@ export function PreviewView({
       .catch(() => undefined);
   });
 
+  const refreshDesignSelectionBox = useEffectEvent(
+    (options?: { readonly waitForSettled?: boolean }) => {
+      const selector = getDesignWorkspaceState().selectedElement?.selector;
+      if (!selector) return;
+      if (isNativeDesktopDesign) {
+        if (!previewBridge?.design || !runtimeTabId) return;
+        void previewBridge.design
+          .selectElement(runtimeTabId, selector, { skipScroll: true })
+          .then((element) => {
+            if (getDesignWorkspaceState().selectedElement?.selector !== selector) return;
+            if (!element) {
+              setDesignSelectedElement(null);
+              return;
+            }
+            const current = getDesignWorkspaceState().selectedElement;
+            if (current) {
+              setDesignSelectedElement({
+                ...current,
+                computedStyles: normalizeComputedStyles(element.computedStyles),
+                ...(element.textContent !== undefined ? { textContent: element.textContent } : {}),
+              });
+            }
+          })
+          .catch(() => undefined);
+        return;
+      }
+      if (!environmentHttpBaseUrl || !snapshot) return;
+      void fetch(
+        designEndpointUrl(environmentHttpBaseUrl, "/api/sandbox-design/select"),
+        designFetchInit(
+          {
+            threadId: threadRef.threadId,
+            tabId: snapshot.tabId,
+            selector,
+            skipScroll: true,
+            ...(options?.waitForSettled ? { waitForSettled: true } : {}),
+          },
+          designAuthHeaders,
+        ),
+      )
+        .then(async (res) => {
+          if (!res.ok) return;
+          const data = (await res.json().catch(() => null)) as {
+            ok?: boolean;
+            element?: ServerPickedDesignElement | null;
+          } | null;
+          if (getDesignWorkspaceState().selectedElement?.selector !== selector) return;
+          if (!data?.ok || !data.element?.rect) {
+            setDesignSelectedBox(null);
+            setDesignSelectedSiblingLayout(null);
+            return;
+          }
+          setDesignSelectedBox({
+            ...data.element.rect,
+            label: data.element.displayName ?? data.element.label,
+          });
+          setDesignSelectedSiblingLayout(data.element.siblingLayout ?? null);
+          const current = getDesignWorkspaceState().selectedElement;
+          if (current && data.element.computedStyles) {
+            setDesignSelectedElement({
+              ...current,
+              computedStyles: normalizeComputedStyles(data.element.computedStyles),
+            });
+          }
+        })
+        .catch(() => undefined);
+    },
+  );
+
   const handleServerDesignViewportChange = useEffectEvent(() => {
-    if (isNativeDesktopDesign || !environmentHttpBaseUrl || !snapshot) return;
-    const selector = getDesignWorkspaceState().selectedElement?.selector;
-    if (!selector) return;
-    void fetch(
-      designEndpointUrl(environmentHttpBaseUrl, "/api/sandbox-design/select"),
-      designFetchInit(
-        {
-          threadId: threadRef.threadId,
-          tabId: snapshot.tabId,
-          selector,
-          skipScroll: true,
-        },
-        designAuthHeaders,
-      ),
-    )
-      .then(async (res) => {
-        if (!res.ok) return;
-        const data = (await res.json().catch(() => null)) as {
-          ok?: boolean;
-          element?: ServerPickedDesignElement | null;
-        } | null;
-        const currentSelector = getDesignWorkspaceState().selectedElement?.selector;
-        if (currentSelector !== selector) return;
-        if (!data?.ok || !data.element?.rect) {
-          setDesignSelectedBox(null);
-          setDesignSelectedSiblingLayout(null);
-          return;
-        }
-        setDesignSelectedBox({
-          ...data.element.rect,
-          label: data.element.displayName ?? data.element.label,
-        });
-        setDesignSelectedSiblingLayout(data.element.siblingLayout ?? null);
-      })
-      .catch(() => undefined);
+    if (isNativeDesktopDesign) return;
+    refreshDesignSelectionBox();
   });
 
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- subscribes to layer-click selection requests from DesignLeftSidebar
@@ -2012,7 +2216,8 @@ export function PreviewView({
         | "hide"
         | "duplicate"
         | "delete"
-        | "image";
+        | "image"
+        | "insert";
       readonly css?: Record<string, string>;
       readonly text?: string;
       readonly direction?: "up" | "down";
@@ -2020,9 +2225,23 @@ export function PreviewView({
       readonly locked?: boolean;
       readonly hidden?: boolean;
       readonly imageSrc?: string;
+      readonly insertKind?: string;
+      readonly dropX?: number;
+      readonly dropY?: number;
+      readonly place?: "before" | "after" | "inside";
+    },
+    callbacks?: {
+      readonly onInserted?: (anchor: {
+        readonly selector: string | null;
+        readonly tagName: string | null;
+        readonly className: string | null;
+        readonly text: string | null;
+        readonly source: SourceLocation | null;
+      }) => void;
     },
   ) => {
-    if (!selector) return;
+    if (!selector && body.kind !== "insert") return;
+    const targetSelector = selector ?? "";
     const currentArtboard = activeArtboard ?? getDesignWorkspaceState().activeArtboard;
     const applyMutationResponse = (
       data: {
@@ -2044,12 +2263,33 @@ export function PreviewView({
         readonly locked?: boolean;
         readonly hidden?: boolean;
         readonly imageSrc?: string | null;
+        readonly anchorSelector?: string | null;
+        readonly anchorTagName?: string | null;
+        readonly anchorClassName?: string | null;
+        readonly anchorText?: string | null;
+        readonly anchorSource?: SourceLocation | null;
+        readonly previousHtml?: string;
         readonly documentHtml?: string;
       } | null,
     ) => {
       if (!data?.ok) return;
       if (data.documentHtml && currentArtboard) {
         void saveArtboardHtmlContent(currentArtboard, data.documentHtml);
+        if (data.previousHtml && data.previousHtml !== data.documentHtml) {
+          pushDesignEditHistory({
+            summary: humanizeDesignChange(
+              body.kind === "insert" ? `insert ${body.insertKind ?? "layer"}` : body.kind,
+              data.displayName ?? data.label ?? null,
+            ),
+            files: [
+              {
+                path: `__artboard__:${currentArtboard.scope}:${currentArtboard.fileName}`,
+                before: data.previousHtml,
+                after: data.documentHtml,
+              },
+            ],
+          });
+        }
       }
       if (data.deleted) {
         setDesignSelectedElement(null);
@@ -2068,6 +2308,29 @@ export function PreviewView({
       }
       if (data.siblingLayout !== undefined) {
         setDesignSelectedSiblingLayout(data.siblingLayout ?? null);
+      }
+      if (body.kind === "insert") {
+        setDesignSelectedElement({
+          selector: data.selector ?? null,
+          source: null,
+          label: data.label ?? body.insertKind ?? gt`Inserted layer`,
+          displayName: data.displayName ?? data.label ?? null,
+          tagName: data.tagName ?? null,
+          computedStyles: data.computedStyles ?? null,
+          textContent: data.textContent ?? null,
+          locked: false,
+          hidden: false,
+          imageSrc: data.imageSrc ?? null,
+        });
+        setTimeout(() => refreshDesignLayers(), 150);
+        callbacks?.onInserted?.({
+          selector: data.anchorSelector ?? null,
+          tagName: data.anchorTagName ?? null,
+          className: data.anchorClassName ?? null,
+          text: data.anchorText ?? null,
+          source: data.anchorSource ?? null,
+        });
+        return;
       }
       if (cur) {
         setDesignSelectedElement({
@@ -2098,14 +2361,32 @@ export function PreviewView({
       isNativeDesktopDesign &&
       previewBridge?.design &&
       runtimeTabId &&
-      (nativeKind === "css" || nativeKind === "text" || nativeKind === "reorder-sibling")
+      (nativeKind === "css" ||
+        nativeKind === "text" ||
+        nativeKind === "reorder-sibling" ||
+        nativeKind === "insert")
     ) {
+      const insertHtml =
+        nativeKind === "insert"
+          ? buildInsertSnippet(body.insertKind ?? "card", "html", {
+              text: body.text,
+              imageSrc: body.imageSrc,
+            })
+          : undefined;
       void previewBridge.design
-        .mutateElement(runtimeTabId, { selector, ...body, kind: nativeKind })
+        .mutateElement(runtimeTabId, {
+          selector: targetSelector,
+          ...body,
+          kind: nativeKind,
+          ...(insertHtml !== undefined ? { insertHtml } : {}),
+        })
         .then((data) =>
           applyMutationResponse({
             ok: data.ok,
             ...(data.selector !== undefined ? { selector: data.selector } : {}),
+            ...(data.label !== undefined ? { label: data.label } : {}),
+            ...(data.displayName !== undefined ? { displayName: data.displayName } : {}),
+            ...(data.tagName !== undefined ? { tagName: data.tagName } : {}),
             ...(data.computedStyles !== undefined
               ? { computedStyles: normalizeComputedStyles(data.computedStyles) }
               : {}),
@@ -2123,7 +2404,7 @@ export function PreviewView({
         {
           threadId: threadRef.threadId,
           tabId: snapshot.tabId,
-          selector,
+          selector: targetSelector,
           ...body,
           ...(currentArtboard ? { captureHtml: true } : {}),
         },
@@ -2151,6 +2432,12 @@ export function PreviewView({
           locked?: boolean;
           hidden?: boolean;
           imageSrc?: string | null;
+          anchorSelector?: string | null;
+          anchorTagName?: string | null;
+          anchorClassName?: string | null;
+          anchorText?: string | null;
+          anchorSource?: SourceLocation | null;
+          previousHtml?: string;
           documentHtml?: string;
         } | null;
         applyMutationResponse(data);
@@ -2205,7 +2492,12 @@ export function PreviewView({
     });
     refreshDesignDiff();
     if (refreshLayers) {
-      setTimeout(() => refreshDesignLayers(), 250);
+      setTimeout(() => {
+        refreshDesignLayers();
+        refreshDesignSelectionBox({ waitForSettled: true });
+      }, 250);
+    } else {
+      setTimeout(() => refreshDesignSelectionBox({ waitForSettled: true }), 250);
     }
   };
 
@@ -2378,15 +2670,18 @@ export function PreviewView({
   useEffect(() => {
     const designApi = previewBridge?.design;
     if (!isNativeDesktopDesign || !designApi || !runtimeTabId || !designEditingActive) return;
-    void designApi.setMode(runtimeTabId, true, designDragMode).catch(() => undefined);
-  }, [designDragMode, designEditingActive, isNativeDesktopDesign, runtimeTabId]);
+    void designApi.setMode(runtimeTabId, true, effectiveDesignDragMode).catch(() => undefined);
+  }, [designEditingActive, effectiveDesignDragMode, isNativeDesktopDesign, runtimeTabId]);
 
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- syncs native Electron webview Design overlay lifecycle and IPC events
   useEffect(() => {
     const designApi = previewBridge?.design;
     if (!isNativeDesktopDesign || !designApi || !runtimeTabId) return;
+    const initialDragMode = getDesignWorkspaceState().activeArtboard
+      ? "freeform"
+      : getDesignWorkspaceState().dragMode;
     void designApi
-      .setMode(runtimeTabId, designEditingActive, getDesignWorkspaceState().dragMode)
+      .setMode(runtimeTabId, designEditingActive, initialDragMode)
       .catch(() => undefined);
     if (!designEditingActive) return;
     const unsubSelected = designApi.onElementSelected((eventTabId, element) => {
@@ -2578,6 +2873,95 @@ export function PreviewView({
     return subscribeDesignLayerAction(applyDesignLayerAction);
   }, []);
 
+  const insertDesignElement = useEffectEvent(
+    (elementKind: string, _promptHint?: string, options?: DesignInsertOptions) => {
+      if (!designMode || showEmptyState) return;
+      const currentEl = getDesignWorkspaceState().selectedElement ?? selectedDesignElement;
+      const currentArtboard = activeArtboard ?? getDesignWorkspaceState().activeArtboard;
+      const anchorSelector =
+        currentEl?.selector ?? (currentArtboard ? '[data-sandbox-artboard="true"]' : "body");
+      mutateDesignPreview(
+        anchorSelector,
+        {
+          kind: "insert",
+          insertKind: elementKind,
+          ...(typeof options?.dropX === "number" ? { dropX: options.dropX } : {}),
+          ...(typeof options?.dropY === "number" ? { dropY: options.dropY } : {}),
+          ...(options?.place ? { place: options.place } : {}),
+          ...(options?.text ? { text: options.text } : {}),
+          ...(options?.imageSrc ? { imageSrc: options.imageSrc } : {}),
+        },
+        {
+          onInserted: (anchor) => {
+            setActiveCanvasTool("select");
+            if (currentArtboard) {
+              recordVisualEdit({
+                file: currentArtboard.fileName,
+                line: 1,
+                summary: gt`Inserted ${{ kind: elementKind }}`,
+                technicalSummary: `insert ${elementKind}`,
+              });
+              return;
+            }
+            if (!activeWorkspaceRoot) return;
+            const at = anchor.source ?? currentEl?.source ?? selectedDesignSource;
+            const target = anchor.tagName
+              ? {
+                  componentName: currentEl?.componentName ?? null,
+                  tagName: anchor.tagName,
+                  className: anchor.className ?? null,
+                  alt: null,
+                  textPreview: anchor.text ?? null,
+                  selector: anchor.selector ?? anchorSelector,
+                }
+              : currentEl
+                ? buildDesignTarget(currentEl)
+                : {
+                    componentName: null,
+                    tagName: "div",
+                    className: null,
+                    alt: null,
+                    textPreview: null,
+                    selector: anchorSelector,
+                  };
+            postDesignApply(
+              environmentHttpBaseUrl,
+              {
+                kind: "insert",
+                workspaceRoot: activeWorkspaceRoot,
+                ...(url ? { previewUrl: url } : {}),
+                ...(at ? { at: { file: at.file, line: at.line, col: at.col } } : {}),
+                target,
+                elementKind,
+                place: options?.place ?? "after",
+                ...(options?.text ? { text: options.text } : {}),
+                ...(options?.imageSrc ? { imageSrc: options.imageSrc } : {}),
+              },
+              (outcome) =>
+                recordDesignPersistOutcome(
+                  `insert ${elementKind}`,
+                  at ?? null,
+                  outcome,
+                  true,
+                  true,
+                  elementKind,
+                ),
+              designAuthHeaders,
+              setDesignSaveError,
+            );
+          },
+        },
+      );
+    },
+  );
+
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- subscribes to direct DOM + Insert requests from DesignLeftSidebar without invoking AI chat
+  useEffect(() => {
+    return subscribeDesignInsert((elementKind, promptHint, options) => {
+      insertDesignElement(elementKind, promptHint, options);
+    });
+  }, []);
+
   const applyDesignImageSrc = (imageSrc: string) => {
     const el = getDesignWorkspaceState().selectedElement ?? selectedDesignElement;
     if (!el?.selector) return;
@@ -2629,30 +3013,65 @@ export function PreviewView({
     (next: { readonly width: number; readonly height: number }) => {
       const el = getDesignWorkspaceState().selectedElement ?? selectedDesignElement;
       if (!el || el.locked) return;
-      const w = Math.max(12, Math.round(next.width));
-      const h = Math.max(12, Math.round(next.height));
+      const cssZoom =
+        typeof el.computedStyles?.cssZoom === "number" && el.computedStyles.cssZoom > 0
+          ? el.computedStyles.cssZoom
+          : 1;
+      const w = Math.max(12, Math.round(next.width / cssZoom));
+      const h = Math.max(12, Math.round(next.height / cssZoom));
       applyDesignCss({ width: `${w}px`, height: `${h}px` }, `resize (${w}×${h}px)`);
     },
   );
 
   const applyArtboardViewportPreset = useEffectEvent(
-    (preset: "fit" | "1:1" | "4:5" | "16:9" | "a4") => {
-      if (!tabId || !runtimeTabId) return;
-      const target = { threadRef, tabId, runtimeTabId };
-      const nextViewport =
-        preset === "fit"
-          ? FILL_PREVIEW_VIEWPORT
-          : preset === "1:1"
-            ? { _tag: "freeform" as const, width: 1080, height: 1080 }
-            : preset === "4:5"
-              ? { _tag: "freeform" as const, width: 1080, height: 1350 }
-              : preset === "16:9"
-                ? { _tag: "freeform" as const, width: 1920, height: 1080 }
-                : { _tag: "freeform" as const, width: 794, height: 1123 };
-      if (isServerTab) {
-        serverSurfaceRef.current?.viewport(nextViewport);
+    (preset: "fit" | "1:1" | "4:5" | "16:9" | "og" | "a4") => {
+      if (tabId && runtimeTabId && viewport._tag !== "fill") {
+        const target = { threadRef, tabId, runtimeTabId };
+        if (isServerTab) {
+          serverSurfaceRef.current?.viewport(FILL_PREVIEW_VIEWPORT);
+        }
+        void commitBrowserViewportChange(target, FILL_PREVIEW_VIEWPORT).catch(() => undefined);
       }
-      void commitBrowserViewportChange(target, nextViewport).catch(() => undefined);
+      if (preset === "fit") return;
+      const targetArtboard = activeArtboard ?? getDesignWorkspaceState().activeArtboard;
+      if (!targetArtboard || !environmentHttpBaseUrl) return;
+      const presetDimensions =
+        preset === "1:1"
+          ? { width: 1080, height: 1080 }
+          : preset === "4:5"
+            ? { width: 1080, height: 1350 }
+            : preset === "16:9"
+              ? { width: 1920, height: 1080 }
+              : preset === "og"
+                ? { width: 1200, height: 630 }
+                : { width: 794, height: 1123 };
+      void fetch(
+        designEndpointUrl(environmentHttpBaseUrl, "/api/sandbox-design/artboards/resize"),
+        designFetchInit(
+          {
+            scope: targetArtboard.scope,
+            fileName: targetArtboard.fileName,
+            preset,
+            width: presetDimensions.width,
+            height: presetDimensions.height,
+            workspaceRoot: activeWorkspaceRoot ?? null,
+          },
+          designAuthHeaders,
+        ),
+      )
+        .then(async (res) => {
+          if (!res.ok) return;
+          const data = (await res.json().catch(() => null)) as {
+            readonly ok?: boolean;
+            readonly artboard?: DesignArtboardSummary;
+            readonly artboards?: ReadonlyArray<DesignArtboardSummary>;
+          } | null;
+          if (!data?.ok) return;
+          if (data.artboards) setDesignArtboards(data.artboards);
+          if (data.artboard) setDesignActiveArtboard(data.artboard);
+          handleRefresh();
+        })
+        .catch(() => undefined);
     },
   );
 
@@ -2682,97 +3101,58 @@ export function PreviewView({
     if (incoming.version <= lastAppliedServerDesignVersionRef.current) return;
     lastAppliedServerDesignVersionRef.current = incoming.version;
     suppressOutboundDesignSyncRef.current = true;
-    try {
-      if (getDesignWorkspaceState().mode !== incoming.mode) {
-        setDesignWorkspaceMode(incoming.mode);
+    queueMicrotask(() => {
+      suppressOutboundDesignSyncRef.current = false;
+    });
+    if (getDesignWorkspaceState().mode !== incoming.mode) {
+      setDesignWorkspaceMode(incoming.mode);
+    }
+    if (getDesignWorkspaceState().dragMode !== incoming.dragMode) {
+      setDesignDragMode(incoming.dragMode);
+    }
+    if (incoming.viewport !== activeDesignViewportPreset) {
+      applyDesignViewportPreset(incoming.viewport);
+    }
+    const currentSelector = getDesignWorkspaceState().selectedElement?.selector ?? null;
+    const nextSelector = incoming.selectedElement?.selector ?? null;
+    if (nextSelector !== currentSelector) {
+      if (incoming.selectedElement) {
+        setDesignSelectedElement({
+          label:
+            incoming.selectedElement.componentName ??
+            incoming.selectedElement.tagName ??
+            incoming.selectedElement.selector,
+          tagName: incoming.selectedElement.tagName,
+          componentName: incoming.selectedElement.componentName ?? null,
+          className: incoming.selectedElement.className ?? null,
+          textContent: incoming.selectedElement.textPreview ?? null,
+          selector: incoming.selectedElement.selector,
+          source: incoming.selectedElement.source ?? null,
+        });
+      } else {
+        setDesignSelectedElement(null);
       }
-      if (getDesignWorkspaceState().dragMode !== incoming.dragMode) {
-        setDesignDragMode(incoming.dragMode);
-      }
-      if (incoming.viewport !== activeDesignViewportPreset) {
-        applyDesignViewportPreset(incoming.viewport);
-      }
-      const currentSelector = getDesignWorkspaceState().selectedElement?.selector ?? null;
-      const nextSelector = incoming.selectedElement?.selector ?? null;
-      if (nextSelector !== currentSelector) {
-        if (incoming.selectedElement) {
-          setDesignSelectedElement({
-            label:
-              incoming.selectedElement.componentName ??
-              incoming.selectedElement.tagName ??
-              incoming.selectedElement.selector,
-            tagName: incoming.selectedElement.tagName,
-            componentName: incoming.selectedElement.componentName ?? null,
-            className: incoming.selectedElement.className ?? null,
-            textContent: incoming.selectedElement.textPreview ?? null,
-            selector: incoming.selectedElement.selector,
-            source: incoming.selectedElement.source ?? null,
-          });
-        } else {
-          setDesignSelectedElement(null);
-        }
-      }
-      const nextOutcomeAt = incoming.lastOutcome?.updatedAt ?? null;
-      if (nextOutcomeAt && nextOutcomeAt !== lastServerOutcomeAtRef.current) {
-        lastServerOutcomeAtRef.current = nextOutcomeAt;
-        refreshDesignDiff();
-        setTimeout(() => refreshDesignLayers(), 200);
-      }
-    } finally {
-      queueMicrotask(() => {
-        suppressOutboundDesignSyncRef.current = false;
-      });
+    }
+    const nextOutcomeAt = incoming.lastOutcome?.updatedAt ?? null;
+    if (nextOutcomeAt && nextOutcomeAt !== lastServerOutcomeAtRef.current) {
+      lastServerOutcomeAtRef.current = nextOutcomeAt;
+      refreshDesignDiff();
+      setTimeout(() => refreshDesignLayers(), 200);
     }
   });
 
-  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- subscribes to server-sent Design Mode control events from MCP tools
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- subscribes to shared server-sent Design Mode control events from MCP tools
   useEffect(() => {
     if (!environmentHttpBaseUrl) return;
-    const controller = new AbortController();
-    const eventsUrl = `${designEndpointUrl(environmentHttpBaseUrl, "/api/sandbox-design/events")}?threadId=${encodeURIComponent(threadRef.threadId)}`;
-    void (async () => {
-      try {
-        const res = await fetch(eventsUrl, {
-          method: "GET",
-          credentials: designCredentials(designAuthHeaders),
-          headers: designAuthHeaders,
-          signal: controller.signal,
-        });
-        if (!res.ok || !res.body) return;
-        const reader = res.body.getReader();
-        const decoder = new TextDecoder();
-        let buffer = "";
-        while (!controller.signal.aborted) {
-          const { done, value } = await reader.read();
-          if (done) break;
-          buffer += decoder.decode(value, { stream: true });
-          const frames = buffer.split("\n\n");
-          buffer = frames.pop() ?? "";
-          for (const frame of frames) {
-            const dataLine = frame
-              .split("\n")
-              .find((line) => line.startsWith("data:"))
-              ?.slice(5)
-              .trim();
-            if (!dataLine) continue;
-            try {
-              const parsed = JSON.parse(dataLine) as SandboxDesignSessionState;
-              if (parsed && typeof parsed.version === "number") {
-                applyInboundDesignState(parsed);
-              }
-            } catch {
-              // Ignore malformed SSE frame.
-            }
-          }
-        }
-      } catch {
-        // Ignore abort / disconnect errors.
-      }
-    })();
-    return () => {
-      controller.abort();
-    };
-  }, [designAuthHeaders, environmentHttpBaseUrl, threadRef.threadId]);
+    return subscribeDesignEvents(
+      {
+        httpBaseUrl: environmentHttpBaseUrl,
+        bearerToken: environmentBearerToken,
+        threadId: threadRef.threadId,
+      },
+      applyInboundDesignState,
+    );
+  }, [environmentBearerToken, environmentHttpBaseUrl, threadRef.threadId]);
 
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- syncs local Design Mode UI state to server for sandbox_design_status
   useEffect(() => {
@@ -2843,97 +3223,131 @@ export function PreviewView({
         />
       ) : null}
       {designMode ? (
-        <DesignCanvasToolbar
-          url={url}
-          activeViewport={activeDesignViewportPreset}
-          activeViewportWidth={viewport._tag === "fill" ? null : viewport.width}
-          canUndo={undoStack.length > 0}
-          canRedo={redoStack.length > 0}
-          agentWorking={agentWorking}
-          managedServerStatus={managedServer?.status ?? "idle"}
-          onStartServer={
-            activeWorkspaceRoot
-              ? () => {
-                  handleUserServerAction("ensure", customCommandDraft.trim() || undefined, true);
+        !showEmptyState ? (
+          <Suspense fallback={null}>
+            <DesignCanvasToolbar
+              url={url}
+              activeViewport={activeDesignViewportPreset}
+              activeViewportWidth={viewport._tag === "fill" ? null : viewport.width}
+              canUndo={canUndo}
+              canRedo={canRedo}
+              agentWorking={agentWorking}
+              managedServerStatus={managedServer?.status ?? "idle"}
+              onStartServer={
+                activeWorkspaceRoot
+                  ? () => {
+                      handleUserServerAction("ensure", undefined, true);
+                    }
+                  : undefined
+              }
+              onRestartServer={
+                activeWorkspaceRoot
+                  ? () => {
+                      handleUserServerAction("restart", undefined, true);
+                    }
+                  : undefined
+              }
+              onStopServer={
+                activeWorkspaceRoot
+                  ? () => {
+                      handleUserServerAction("stop");
+                    }
+                  : undefined
+              }
+              onNavigate={(next) => void handleSubmitUrl(next)}
+              onReload={handleRefresh}
+              onSelectViewport={(preset) => {
+                applyDesignViewportPreset(preset);
+              }}
+              onSelectArtboardViewport={
+                activeArtboard
+                  ? (preset) => {
+                      applyArtboardViewportPreset(preset);
+                    }
+                  : undefined
+              }
+              onExportArtboard={
+                activeArtboard
+                  ? (format) => {
+                      void exportActiveArtboard(format);
+                    }
+                  : undefined
+              }
+              onRefineWithAi={handleRefineWithAi}
+              onUndo={() => {
+                const entry = popDesignUndo();
+                if (!entry) return;
+                const currentArtboard = activeArtboard ?? getDesignWorkspaceState().activeArtboard;
+                const artboardSnap = entry.files.find((f) => f.path.startsWith("__artboard__:"));
+                if (artboardSnap && currentArtboard) {
+                  void saveArtboardHtmlContent(currentArtboard, artboardSnap.before).then(() => {
+                    handleRefresh();
+                  });
+                  return;
                 }
-              : undefined
-          }
-          onRestartServer={
-            activeWorkspaceRoot
-              ? () => {
-                  handleUserServerAction("restart", customCommandDraft.trim() || undefined, true);
+                if (!activeWorkspaceRoot) return;
+                postDesignApply(
+                  environmentHttpBaseUrl,
+                  {
+                    kind: "restore",
+                    workspaceRoot: activeWorkspaceRoot,
+                    files: entry.files.map((f) => ({ path: f.path, content: f.before })),
+                  },
+                  () => {
+                    refreshDesignDiff();
+                    setTimeout(() => {
+                      refreshDesignLayers();
+                      refreshDesignSelectionBox({ waitForSettled: true });
+                    }, 250);
+                  },
+                  designAuthHeaders,
+                );
+              }}
+              onRedo={() => {
+                const entry = popDesignRedo();
+                if (!entry) return;
+                const currentArtboard = activeArtboard ?? getDesignWorkspaceState().activeArtboard;
+                const artboardSnap = entry.files.find((f) => f.path.startsWith("__artboard__:"));
+                if (artboardSnap && currentArtboard) {
+                  void saveArtboardHtmlContent(currentArtboard, artboardSnap.after).then(() => {
+                    handleRefresh();
+                  });
+                  return;
                 }
-              : undefined
-          }
-          onStopServer={
-            activeWorkspaceRoot
-              ? () => {
-                  handleUserServerAction("stop");
-                }
-              : undefined
-          }
-          onNavigate={(next) => void handleSubmitUrl(next)}
-          onReload={handleRefresh}
-          onSelectViewport={(preset) => {
-            applyDesignViewportPreset(preset);
-          }}
-          onSelectArtboardViewport={
-            activeArtboard
-              ? (preset) => {
-                  applyArtboardViewportPreset(preset);
-                }
-              : undefined
-          }
-          onExportArtboard={
-            activeArtboard
-              ? (format) => {
-                  void exportActiveArtboard(format);
-                }
-              : undefined
-          }
-          onRefineWithAi={handleRefineWithAi}
-          onUndo={() => {
-            const entry = popDesignUndo();
-            if (!entry || !activeWorkspaceRoot) return;
-            postDesignApply(
-              environmentHttpBaseUrl,
-              {
-                kind: "restore",
-                workspaceRoot: activeWorkspaceRoot,
-                files: entry.files.map((f) => ({ path: f.path, content: f.before })),
-              },
-              () => {
-                refreshDesignDiff();
-                setTimeout(() => refreshDesignLayers(), 250);
-                const sel = getDesignWorkspaceState().selectedElement?.selector;
-                if (sel) setTimeout(() => handleServerDesignSelectLayer(sel), 350);
-              },
-              designAuthHeaders,
-            );
-          }}
-          onRedo={() => {
-            const entry = popDesignRedo();
-            if (!entry || !activeWorkspaceRoot) return;
-            postDesignApply(
-              environmentHttpBaseUrl,
-              {
-                kind: "restore",
-                workspaceRoot: activeWorkspaceRoot,
-                files: entry.files.map((f) => ({ path: f.path, content: f.after })),
-              },
-              () => {
-                refreshDesignDiff();
-                setTimeout(() => refreshDesignLayers(), 250);
-                const sel = getDesignWorkspaceState().selectedElement?.selector;
-                if (sel) setTimeout(() => handleServerDesignSelectLayer(sel), 350);
-              },
-              designAuthHeaders,
-            );
-          }}
-        />
+                if (!activeWorkspaceRoot) return;
+                postDesignApply(
+                  environmentHttpBaseUrl,
+                  {
+                    kind: "restore",
+                    workspaceRoot: activeWorkspaceRoot,
+                    files: entry.files.map((f) => ({ path: f.path, content: f.after })),
+                  },
+                  () => {
+                    refreshDesignDiff();
+                    setTimeout(() => {
+                      refreshDesignLayers();
+                      refreshDesignSelectionBox({ waitForSettled: true });
+                    }, 250);
+                  },
+                  designAuthHeaders,
+                );
+              }}
+            />
+          </Suspense>
+        ) : null
       ) : (
         <PreviewChromeRow
           url={url}
+          artboardHeader={
+            activeArtboard
+              ? {
+                  title: activeArtboard.title,
+                  width: activeArtboard.width,
+                  height: activeArtboard.height,
+                  onFit: () => applyArtboardViewportPreset("fit"),
+                }
+              : undefined
+          }
           loading={loading || serverStreamPending}
           canGoBack={canGoBack && !serverInputDisabled}
           canGoForward={canGoForward && !serverInputDisabled}
@@ -2974,37 +3388,60 @@ export function PreviewView({
             ) : null
           }
           trailingActions={
-            moreMenuActions ? (
-              <PreviewMoreMenu
-                enabled={
-                  runtimeTabId !== null &&
-                  (serverOwnsRendering || (desktopOverlay?.hasWebContents ?? false))
-                }
-                actions={moreMenuActions}
-                {...(moveTarget
-                  ? { move: { label: moveLabel, onMove: () => void handleMoveTab() } }
-                  : {})}
-                profileName={activeProfileName}
-                findShortcutLabel={shortcutLabelForCommand(keybindings, "preview.find", {
-                  context: { previewFocus: true },
-                })}
-                zoomFactor={
-                  serverOwnsRendering ? serverZoomFactor : (desktopOverlay?.zoomFactor ?? 1)
-                }
-                colorScheme={
-                  serverOwnsRendering
-                    ? (snapshot?.colorScheme ?? "system")
-                    : (desktopOverlay?.colorScheme ?? "system")
-                }
-                deviceToolbarVisible={viewport._tag !== "fill"}
-                onToggleDeviceToolbar={handleToggleDeviceToolbar}
-                nativePictureInPicture={desktopOverlay?.pictureInPicture ?? false}
-              />
+            moreMenuActions || (!showEmptyState && runtimeTabId !== null) ? (
+              <div className="flex items-center gap-0.5">
+                {!showEmptyState && runtimeTabId !== null ? (
+                  <SharedTooltipTrigger
+                    render={
+                      <Button
+                        variant="ghost-muted"
+                        size="xs"
+                        type="button"
+                        onClick={() => setDesignWorkspaceMode("design")}
+                        aria-label={gt`Edit in Design`}
+                      />
+                    }
+                    label={gt`Edit in Design`}
+                  >
+                    <PaletteIcon className="text-primary" />
+                    <span className={activeArtboard ? "inline" : "hidden sm:inline"}>
+                      {activeArtboard ? <T>Edit in Design</T> : <T>Design</T>}
+                    </span>
+                  </SharedTooltipTrigger>
+                ) : null}
+                {moreMenuActions ? (
+                  <PreviewMoreMenu
+                    enabled={
+                      runtimeTabId !== null &&
+                      (serverOwnsRendering || (desktopOverlay?.hasWebContents ?? false))
+                    }
+                    actions={moreMenuActions}
+                    {...(moveTarget
+                      ? { move: { label: moveLabel, onMove: () => void handleMoveTab() } }
+                      : {})}
+                    profileName={activeProfileName}
+                    findShortcutLabel={shortcutLabelForCommand(keybindings, "preview.find", {
+                      context: { previewFocus: true },
+                    })}
+                    zoomFactor={
+                      serverOwnsRendering ? serverZoomFactor : (desktopOverlay?.zoomFactor ?? 1)
+                    }
+                    colorScheme={
+                      serverOwnsRendering
+                        ? (snapshot?.colorScheme ?? "system")
+                        : (desktopOverlay?.colorScheme ?? "system")
+                    }
+                    deviceToolbarVisible={viewport._tag !== "fill"}
+                    onToggleDeviceToolbar={handleToggleDeviceToolbar}
+                    nativePictureInPicture={desktopOverlay?.pictureInPicture ?? false}
+                  />
+                ) : null}
+              </div>
             ) : null
           }
         />
       )}
-      {designMode && !designFullPreview && aiReview.status !== "idle" ? (
+      {designMode && !designFullPreview && !showEmptyState && aiReview.status !== "idle" ? (
         <div
           data-sandbox-ai-review-banner
           className="flex flex-col border-b border-primary/30 bg-primary/8 px-3 py-1.5 text-xs"
@@ -3048,10 +3485,28 @@ export function PreviewView({
         </div>
       ) : null}
       <div className="flex min-h-0 flex-1 overflow-hidden">
+        {designMode && !designFullPreview && !showEmptyState && activeArtboard ? (
+          <div className="flex shrink-0 items-center bg-muted/35 pl-2.5">
+            <Suspense fallback={null}>
+              <DesignToolRail
+                activeTool={activeCanvasTool}
+                onSelectTool={setActiveCanvasTool}
+                onInsertText={() => insertDesignElement("heading")}
+                onInsertShape={() => insertDesignElement("shape")}
+                onInsertImage={(imageSrc) => insertDesignElement("image", undefined, { imageSrc })}
+                onSelectBackground={() => {
+                  handleServerDesignSelectLayer('[data-sandbox-artboard="true"]');
+                }}
+                onExportPng={() => void exportActiveArtboard("png")}
+                onFitCanvas={() => applyArtboardViewportPreset("fit")}
+              />
+            </Suspense>
+          </div>
+        ) : null}
         <div
           className={cn(
             "flex min-h-0 min-w-0 flex-1 flex-col",
-            designMode && !designFullPreview && "bg-muted/35 p-2.5",
+            designMode && !designFullPreview && !showEmptyState && "bg-muted/35 p-2.5",
           )}
         >
           <div
@@ -3060,6 +3515,7 @@ export function PreviewView({
               "relative min-h-0 flex-1 overflow-hidden",
               designMode &&
                 !designFullPreview &&
+                !showEmptyState &&
                 "rounded-xl border border-border/80 bg-background shadow-md",
             )}
           >
@@ -3103,6 +3559,7 @@ export function PreviewView({
                         : null
                     }
                     visible={visible}
+                    hideControlBar={showEmptyState || Boolean(activeArtboard)}
                     onFirstFrame={() => setServerStreamSettledTabId(runtimeTabId)}
                     onNoFrames={() => setServerStreamSettledTabId(runtimeTabId)}
                     onControl={(control) =>
@@ -3111,7 +3568,7 @@ export function PreviewView({
                     onPopup={(popupTabId) => showPreviewPopup(threadRef, popupTabId, "panel")}
                     {...(designEditingActive && environmentHttpBaseUrl
                       ? {
-                          designDragMode,
+                          designDragMode: effectiveDesignDragMode,
                           designSiblingLayout: loading ? null : designSelectedSiblingLayout,
                           designElementLocked: Boolean(selectedDesignElement?.locked),
                           onDesignClick: handleServerDesignClick,
@@ -3121,6 +3578,11 @@ export function PreviewView({
                           onDesignBlockReorder: ({ fromIndex, toIndex }) =>
                             applyDesignBlockReorder(fromIndex, toIndex),
                           onDesignReorderBlocked: handleDesignReorderBlocked,
+                          onDesignDrop: (drop) =>
+                            insertDesignElement(drop.kind, drop.promptHint, {
+                              dropX: drop.dropX,
+                              dropY: drop.dropY,
+                            }),
                           onDesignViewportChange: handleServerDesignViewportChange,
                           designHoverBox: loading ? null : designHoverBox,
                           designSelectedBox: loading ? null : designSelectedBox,
@@ -3151,236 +3613,27 @@ export function PreviewView({
             ) : null}
             {showEmptyState ? (
               designMode ? (
-                <div
-                  data-sandbox-design-empty
-                  className="flex h-full flex-col items-center justify-center gap-6 overflow-y-auto p-8 text-center scrollbar-gutter-both"
-                >
-                  {managedServer?.status === "starting" ? (
-                    <div className="flex max-w-sm flex-col items-center gap-2">
-                      <h2 className="text-sm font-semibold text-foreground">
-                        <T>Starting your app preview…</T>
-                      </h2>
-                      <p className="text-xs text-muted-foreground">
-                        <T>
-                          Launching this project’s dev server on its own local port so Design Mode
-                          stays isolated.
-                        </T>
-                      </p>
-                      {managedServer.command ? (
-                        <code className="rounded-md border border-border/70 bg-muted/60 px-2.5 py-1 font-mono text-3xs text-muted-foreground">
-                          {managedServer.command}
-                        </code>
-                      ) : null}
-                    </div>
-                  ) : (
-                    <>
-                      <div className="flex max-w-md flex-col gap-1">
-                        <h2 className="text-base font-semibold tracking-tight text-foreground">
-                          <T>What would you like to design?</T>
-                        </h2>
-                        <p className="text-xs text-muted-foreground">
-                          {activeWorkspaceRoot ? (
-                            <T>
-                              Open your live app to edit UI components, or create a standalone
-                              artboard for posters and graphics.
-                            </T>
-                          ) : (
-                            <T>
-                              Create a blank artboard for posters, slides, or graphics in your
-                              personal studio.
-                            </T>
-                          )}
-                        </p>
-                      </div>
-
-                      <div
-                        className={cn(
-                          "grid w-full gap-3 text-left",
-                          activeWorkspaceRoot
-                            ? "max-w-xl grid-cols-1 sm:grid-cols-2"
-                            : "max-w-sm grid-cols-1",
-                        )}
-                      >
-                        {activeWorkspaceRoot ? (
-                          <div className="flex flex-col justify-between gap-3 rounded-xl border border-border/80 bg-card/85 p-4 shadow-xs">
-                            <div className="flex flex-col gap-1.5">
-                              <div className="flex items-center gap-2">
-                                <span className="flex size-7 items-center justify-center rounded-lg bg-primary/10 text-primary">
-                                  <GlobeIcon className="size-3.5" />
-                                </span>
-                                <span className="text-xs font-semibold text-foreground">
-                                  <T>Live App</T>
-                                </span>
-                              </div>
-                              <p className="text-2xs text-muted-foreground">
-                                {managedServer?.error ? (
-                                  managedServer.error
-                                ) : (
-                                  <T>Inspect and edit your running app’s components and routes.</T>
-                                )}
-                              </p>
-                            </div>
-                            {managedServer?.status === "error" ||
-                            managedServer?.status === "no-script" ? (
-                              <form
-                                onSubmit={(event) => {
-                                  event.preventDefault();
-                                  handleUserServerAction(
-                                    "ensure",
-                                    customCommandDraft.trim() || undefined,
-                                    true,
-                                  );
-                                }}
-                                className="flex items-center gap-1.5"
-                              >
-                                <input
-                                  type="text"
-                                  value={customCommandDraft}
-                                  onChange={(event) => setCustomCommandDraft(event.target.value)}
-                                  placeholder={gt`npm run dev`}
-                                  aria-label={gt`Dev server command`}
-                                  className="h-8 min-w-0 flex-1 rounded-lg border border-border bg-background px-2.5 font-mono text-2xs text-foreground outline-none focus:border-primary"
-                                />
-                                <button
-                                  type="submit"
-                                  className="h-8 shrink-0 rounded-lg bg-primary px-3 text-xs font-medium text-primary-foreground hover:bg-primary/90"
-                                >
-                                  <T>Start</T>
-                                </button>
-                              </form>
-                            ) : (
-                              <button
-                                type="button"
-                                onClick={() => {
-                                  handleUserServerAction(
-                                    "ensure",
-                                    customCommandDraft.trim() || undefined,
-                                    true,
-                                  );
-                                }}
-                                className="inline-flex h-8 w-full items-center justify-center gap-1.5 rounded-lg bg-primary px-3 text-xs font-medium text-primary-foreground transition-colors hover:bg-primary/90"
-                              >
-                                <PlayIcon className="size-3" />
-                                <span>
-                                  <T>Open live app</T>
-                                </span>
-                              </button>
-                            )}
-                          </div>
-                        ) : null}
-
-                        <div className="flex flex-col justify-between gap-3 rounded-xl border border-border/80 bg-card/85 p-4 shadow-xs">
-                          <div className="flex flex-col gap-1.5">
-                            <div className="flex items-center gap-2">
-                              <span className="flex size-7 items-center justify-center rounded-lg bg-primary/10 text-primary">
-                                <LayoutTemplateIcon className="size-3.5" />
-                              </span>
-                              <span className="text-xs font-semibold text-foreground">
-                                <T>Blank Artboard</T>
-                              </span>
-                            </div>
-                            <p className="text-2xs text-muted-foreground">
-                              <T>Self-contained HTML canvas with live reload and 1-click export.</T>
-                            </p>
-                          </div>
-                          <div className="flex flex-col gap-2">
-                            <button
-                              type="button"
-                              disabled={creatingArtboard}
-                              onClick={() =>
-                                void createAndOpenArtboard({
-                                  scope: activeWorkspaceRoot ? "project" : "studio",
-                                  preset: "4:5",
-                                })
-                              }
-                              className="inline-flex h-8 w-full items-center justify-center gap-1.5 rounded-lg border border-border bg-background px-3 text-xs font-medium text-foreground transition-colors hover:border-primary/60 hover:bg-muted disabled:opacity-50"
-                            >
-                              <FileImageIcon className="size-3.5" />
-                              <span>
-                                <T>New artboard</T>
-                              </span>
-                            </button>
-                            <div className="flex flex-wrap gap-1">
-                              {(
-                                [
-                                  { id: "1:1", label: gt`1:1 Square` },
-                                  { id: "4:5", label: gt`4:5 Poster` },
-                                  { id: "16:9", label: gt`16:9 Slide` },
-                                  { id: "og", label: gt`OG 1200×630` },
-                                ] as const
-                              ).map((preset) => (
-                                <button
-                                  key={preset.id}
-                                  type="button"
-                                  disabled={creatingArtboard}
-                                  onClick={() =>
-                                    void createAndOpenArtboard({
-                                      scope: activeWorkspaceRoot ? "project" : "studio",
-                                      preset: preset.id,
-                                    })
-                                  }
-                                  className="rounded-md border border-border/70 bg-muted/40 px-2 py-0.5 text-3xs font-medium text-muted-foreground transition-colors hover:border-primary/50 hover:bg-muted hover:text-foreground disabled:opacity-50"
-                                >
-                                  {preset.label}
-                                </button>
-                              ))}
-                            </div>
-                          </div>
-                        </div>
-                      </div>
-
-                      {artboards.length > 0 ||
-                      (activeWorkspaceRoot &&
-                        ((configuredUrls && configuredUrls.length > 0) ||
-                          recentHistoryEntries.length > 0)) ? (
-                        <div className="flex w-full max-w-xl flex-col items-center gap-2">
-                          <span className="text-3xs font-medium tracking-wider text-muted-foreground uppercase">
-                            <T>Recent</T>
-                          </span>
-                          <div className="flex flex-wrap justify-center gap-1.5">
-                            {artboards.slice(0, 4).map((artboard) => (
-                              <button
-                                key={artboard.id}
-                                type="button"
-                                onClick={() => openArtboard(artboard)}
-                                className="inline-flex items-center gap-1.5 rounded-lg border border-border/70 bg-card/70 px-2.5 py-1 text-2xs text-foreground transition-colors hover:border-primary/60 hover:bg-muted"
-                              >
-                                <FileImageIcon className="size-3 text-muted-foreground" />
-                                <span className="max-w-36 truncate">{artboard.title}</span>
-                                <span className="font-mono text-3xs text-muted-foreground">
-                                  {artboard.width}×{artboard.height}
-                                </span>
-                              </button>
-                            ))}
-                            {activeWorkspaceRoot
-                              ? [
-                                  ...(configuredUrls ?? []),
-                                  ...recentHistoryEntries.map((entry) => entry.url),
-                                ]
-                                  .filter(
-                                    (value, index, arr) =>
-                                      arr.indexOf(value) === index &&
-                                      !value.includes("/api/sandbox-design/artboard-file/"),
-                                  )
-                                  .slice(0, 3)
-                                  .map((candidateUrl) => (
-                                    <button
-                                      key={candidateUrl}
-                                      type="button"
-                                      onClick={() => openManagedServerUrl(candidateUrl)}
-                                      className="inline-flex items-center gap-1.5 rounded-lg border border-border/70 bg-card/70 px-2.5 py-1 font-mono text-2xs text-muted-foreground transition-colors hover:border-primary/60 hover:bg-muted hover:text-foreground"
-                                    >
-                                      <GlobeIcon className="size-3" />
-                                      <span className="max-w-48 truncate">{candidateUrl}</span>
-                                    </button>
-                                  ))
-                              : null}
-                          </div>
-                        </div>
-                      ) : null}
-                    </>
-                  )}
-                </div>
+                <Suspense fallback={null}>
+                  <DesignHome
+                    target={activeDesignHomeTarget}
+                    onSelectTarget={(nextTarget) => {
+                      setDesignHomeTargetOverride(nextTarget);
+                    }}
+                    onBackToBuild={() => setDesignWorkspaceMode("code")}
+                    managedServer={managedServer}
+                    artboards={artboards}
+                    lastAppUrl={designTargetState.lastAppUrl}
+                    configuredUrls={configuredUrls}
+                    projectRecentUrls={projectRecentHistory.map((entry) => entry.url)}
+                    onOpenAppUrl={(targetUrl) => openManagedServerUrl(targetUrl)}
+                    onServerAction={(action, command) =>
+                      handleUserServerAction(action, command, true)
+                    }
+                    onCreateArtboard={(input) => void createAndOpenArtboard(input)}
+                    creatingArtboard={creatingArtboard}
+                    onOpenArtboard={(artboard) => openArtboard(artboard)}
+                  />
+                </Suspense>
               ) : (
                 <PreviewEmptyState
                   threadRef={threadRef}
@@ -3432,7 +3685,7 @@ export function PreviewView({
                           onClick={() => {
                             handleUserServerAction(
                               managedServer?.status === "running" ? "restart" : "ensure",
-                              customCommandDraft.trim() || undefined,
+                              undefined,
                               true,
                             );
                           }}
@@ -3460,9 +3713,13 @@ export function PreviewView({
                 )}
               </div>
             ) : null}
-            {designMode && !designFullPreview ? <DesignFloatingComposer /> : null}
+            {designMode && !designFullPreview && !showEmptyState ? (
+              <Suspense fallback={null}>
+                <DesignFloatingComposer />
+              </Suspense>
+            ) : null}
           </div>
-          {designMode && !designFullPreview ? (
+          {designMode && !designFullPreview && !showEmptyState ? (
             <div
               data-sandbox-design-breadcrumb
               className="mt-2 flex h-6 shrink-0 items-center justify-between gap-3 rounded-lg border border-border/60 bg-card/85 px-2.5 font-mono text-3xs text-muted-foreground"
@@ -3475,14 +3732,18 @@ export function PreviewView({
                     gt`Click any element on the canvas to inspect`)}
               </span>
               <span className="shrink-0">
-                {viewport._tag === "fill" ? gt`Fill` : `${viewport.width}px`}
+                {activeArtboard
+                  ? `${activeArtboard.width}×${activeArtboard.height}`
+                  : viewport._tag === "fill"
+                    ? gt`Fill`
+                    : `${viewport.width}px`}
                 {" · "}
                 {gt`Auto-saved`}
               </span>
             </div>
           ) : null}
         </div>
-        {designMode && !designFullPreview ? (
+        {designMode && !designFullPreview && !showEmptyState ? (
           <Suspense fallback={null}>
             <DesignInspectorBar
               selectedKey={selectedDesignElement?.selector ?? selectedDesignElement?.label ?? null}
@@ -3496,13 +3757,19 @@ export function PreviewView({
               selectedLocked={Boolean(selectedDesignElement?.locked)}
               selectedHidden={Boolean(selectedDesignElement?.hidden)}
               selectedImageSrc={selectedDesignElement?.imageSrc ?? null}
+              isArtboard={Boolean(activeArtboard)}
+              artboardDimensions={
+                activeArtboard
+                  ? { width: activeArtboard.width, height: activeArtboard.height }
+                  : null
+              }
               {...(selectedDesignElement?.breadcrumb
                 ? { selectedBreadcrumb: selectedDesignElement.breadcrumb }
                 : {})}
               pickActive={
                 pickActive ||
                 (designMode &&
-                  designInteractionMode === "design" &&
+                  effectiveDesignInteractionMode === "design" &&
                   (isServerTab || isNativeDesktopDesign))
               }
               activeWorkspaceRoot={activeWorkspaceRoot}
@@ -3525,6 +3792,9 @@ export function PreviewView({
                 if (selector) applyDesignLayerAction(selector, action);
               }}
               onReplaceImage={applyDesignImageSrc}
+              onConvertToEditableLayers={({ cleanPlate }) => {
+                handleConvertImageToEditableLayers(cleanPlate);
+              }}
               onClose={() => {
                 setDesignWorkspaceMode("code");
                 useRightPanelStore.getState().setMaximized(threadRef, false);

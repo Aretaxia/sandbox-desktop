@@ -753,6 +753,24 @@ export function useThreadRecentHistory(
   );
 }
 
+export function useProjectRecentHistory(
+  project: Project | null,
+  limit: number,
+): ReadonlyArray<BrowserHistoryEntry> {
+  const projects = useProjects();
+  const settings = useClientSettings(selectProjectGroupingSettings);
+  const primaryEnvironmentId = usePrimaryEnvironmentId();
+  const projectKey = project
+    ? deriveHistoryProjectKey(project, projects, settings, primaryEnvironmentId)
+    : null;
+  return useBrowserHistoryStore(
+    useShallow((state) => {
+      const entries = projectKey ? state.byProjectKey[projectKey] : undefined;
+      return entries && entries.length > 0 ? entries.slice(0, limit) : EMPTY_HISTORY;
+    }),
+  );
+}
+
 export function resetBrowserHistoryForTests(): void {
   useBrowserHistoryStore.setState({
     byProjectKey: {},

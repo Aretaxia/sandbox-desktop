@@ -1,6 +1,6 @@
 import { memo, useRef, useState, type ReactNode, type KeyboardEvent } from "react";
 import { flushSync } from "react-dom";
-import { useGT } from "gt-react";
+import { T, useGT } from "gt-react";
 import {
   ChevronLeftIcon,
   ChevronRightIcon,
@@ -91,7 +91,7 @@ function EditInDesignModeButton(props: {
   const { editInDesignMode, canReadMedia } = useMediaActions(props.source);
   const [opening, setOpening] = useState(false);
   const disabled = props.disabled || !canReadMedia || opening;
-  const label = gt`Edit in Design Mode`;
+  const label = gt`Edit in Design`;
   return (
     <SharedTooltipTrigger
       render={
@@ -106,13 +106,16 @@ function EditInDesignModeButton(props: {
               .then(() => props.onDone())
               .finally(() => setOpening(false));
           }}
-          size="icon-micro"
+          size="xs"
           variant="overlay"
         />
       }
       label={label}
     >
       <PaletteIcon className="size-3" aria-hidden="true" />
+      <span>
+        <T>Edit in Design</T>
+      </span>
     </SharedTooltipTrigger>
   );
 }

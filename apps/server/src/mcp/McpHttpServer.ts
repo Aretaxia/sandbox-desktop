@@ -1594,7 +1594,7 @@ const layerPreviewControlsRegistration = toolkitRegistration(
 const layerSandboxDesignRegistration = toolkitRegistration(
   SandboxDesignToolkit,
   SandboxDesignHandlers.layer,
-);
+).pipe(Layer.provide(HtmlRender.layer));
 
 const layerEnvironmentToolkit = toolkitRegistration(
   EnvironmentToolkit,

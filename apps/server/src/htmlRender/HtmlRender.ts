@@ -261,6 +261,20 @@ export class HtmlRender extends Context.Service<
       | PreviewBrowserHost.PreviewBrowserHostError
       | HeadlessChrome.HtmlRenderBrowserError
     >;
+    readonly cropImageRegions: (input: {
+      readonly imageDataUrl: string;
+      readonly width: number;
+      readonly height: number;
+      readonly boxes: ReadonlyArray<HeadlessChrome.ImageCropBoxInput>;
+      readonly cleanPlate?: boolean | undefined;
+    }) => Effect.Effect<
+      HeadlessChrome.CropImageRegionsResult,
+      | PreviewBrowser.PreviewBrowserInstallError
+      | PreviewBrowser.PreviewBrowserInstallingError
+      | PreviewBrowser.PreviewBrowserUnsupportedError
+      | PreviewBrowserHost.PreviewBrowserHostError
+      | HeadlessChrome.HtmlRenderBrowserError
+    >;
   }
 >()("t3/htmlRender/HtmlRender") {}
 
@@ -787,7 +801,28 @@ const make = Effect.gen(function* () {
     } satisfies HtmlExportResult;
   });
 
-  return HtmlRender.of({ prepare, publish, preview, exportDocument });
+  const cropImageRegions = Effect.fn("HtmlRender.cropImageRegions")(function* (input: {
+    readonly imageDataUrl: string;
+    readonly width: number;
+    readonly height: number;
+    readonly boxes: ReadonlyArray<HeadlessChrome.ImageCropBoxInput>;
+    readonly cleanPlate?: boolean | undefined;
+  }) {
+    const executable = yield* previewBrowser.executable;
+    return yield* launching(executable, (noSandbox) =>
+      HeadlessChrome.cropImageRegionsViaChrome({
+        executable,
+        noSandbox,
+        imageDataUrl: input.imageDataUrl,
+        width: input.width,
+        height: input.height,
+        boxes: input.boxes,
+        cleanPlate: input.cleanPlate,
+      }).pipe(Effect.provideContext(services)),
+    );
+  });
+
+  return HtmlRender.of({ prepare, publish, preview, exportDocument, cropImageRegions });
 });
 
 export const layer = Layer.effect(HtmlRender, make);

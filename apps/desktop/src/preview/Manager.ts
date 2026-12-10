@@ -1238,6 +1238,7 @@ const makeNativeOperations = Effect.fn("PreviewManager.makeOperations")(function
   });
 
   const designModeTabs = new Map<string, DesktopPreviewDesignDragMode>();
+  const explicitlyHiddenTabs = new Set<string>();
   let designRpcSeq = 0;
 
   const invokeDesignGuestRpc = Effect.fn("PreviewManager.invokeDesignGuestRpc")(function* <T>(
@@ -1245,6 +1246,7 @@ const makeNativeOperations = Effect.fn("PreviewManager.makeOperations")(function
     payload: {
       readonly op: "get-layers" | "select" | "mutate";
       readonly selector?: string;
+      readonly skipScroll?: boolean;
       readonly mutation?: DesktopPreviewDesignMutation;
     },
     fallback: T,
@@ -1305,7 +1307,10 @@ const makeNativeOperations = Effect.fn("PreviewManager.makeOperations")(function
     const wc = webContents.fromId(tab.webContentsId);
     if (!wc || wc.isDestroyed()) return;
     yield* attempt({ operation: "designSetMode", tabId, webContentsId: wc.id }, () => {
-      wc.send(DESIGN_MODE_CHANNEL, { active, dragMode });
+      wc.send(DESIGN_MODE_CHANNEL, {
+        active: active && !explicitlyHiddenTabs.has(tabId),
+        dragMode,
+      });
     }).pipe(Effect.ignore);
   });
 
@@ -1319,10 +1324,15 @@ const makeNativeOperations = Effect.fn("PreviewManager.makeOperations")(function
   const designSelectElement = Effect.fn("PreviewManager.designSelectElement")(function* (
     tabId: string,
     selector: string,
+    skipScroll?: boolean,
   ) {
     return yield* invokeDesignGuestRpc<DesktopPreviewDesignElementPayload | null>(
       tabId,
-      { op: "select", selector },
+      {
+        op: "select",
+        selector,
+        ...(skipScroll !== undefined ? { skipScroll } : {}),
+      },
       null,
     );
   });
@@ -1447,7 +1457,7 @@ const makeNativeOperations = Effect.fn("PreviewManager.makeOperations")(function
       );
     const restoreDesignMode = () => {
       const dragMode = designModeTabs.get(tabId);
-      if (!dragMode || wc.isDestroyed()) return;
+      if (!dragMode || explicitlyHiddenTabs.has(tabId) || wc.isDestroyed()) return;
       try {
         wc.send(DESIGN_MODE_CHANNEL, { active: true, dragMode });
       } catch {}
@@ -2034,6 +2044,8 @@ const makeNativeOperations = Effect.fn("PreviewManager.makeOperations")(function
     if (!(yield* SynchronizedRef.get(tabsRef)).has(tabId)) return;
     clearPendingRecording(tabId);
     annotationSendEnabled.delete(tabId);
+    explicitlyHiddenTabs.delete(tabId);
+    designModeTabs.delete(tabId);
     yield* Effect.all(
       [
         cancelPickElement(tabId),
@@ -2890,10 +2902,33 @@ const makeNativeOperations = Effect.fn("PreviewManager.makeOperations")(function
   });
 
   const setShown = Effect.fn("PreviewManager.setShown")(function* (tabId: string, shown: boolean) {
-    const serverTab = (yield* SynchronizedRef.get(tabsRef)).get(tabId)?.serverTab;
-    if (!serverTab) return;
-    browserHost.setShown(serverTab, shown);
+    if (shown) {
+      explicitlyHiddenTabs.delete(tabId);
+    } else {
+      explicitlyHiddenTabs.add(tabId);
+    }
+    const tab = (yield* SynchronizedRef.get(tabsRef)).get(tabId);
+    if (!tab) return;
+    if (tab.serverTab) {
+      browserHost.setShown(tab.serverTab, shown);
+    }
     yield* assertTabAudioMuted(tabId).pipe(Effect.ignore);
+    const wc = tab.webContentsId != null ? webContents.fromId(tab.webContentsId) : undefined;
+    if (wc && !wc.isDestroyed()) {
+      const hasFrameCapture = (yield* SynchronizedRef.get(frameCaptureSessionsRef)).has(tabId);
+      if (!shown && !hasFrameCapture) {
+        yield* setFrameCaptureWebContentsBackgroundThrottling(wc, true).pipe(Effect.ignore);
+      }
+      const dragMode = designModeTabs.get(tabId);
+      if (dragMode) {
+        yield* attempt(
+          { operation: "designSetMode.visibility", tabId, webContentsId: wc.id },
+          () => {
+            wc.send(DESIGN_MODE_CHANNEL, { active: shown, dragMode });
+          },
+        ).pipe(Effect.ignore);
+      }
+    }
   });
 
   const setCaptureDrawn = Effect.fn("PreviewManager.setCaptureDrawn")(function* (
@@ -4353,6 +4388,7 @@ export class PreviewManager extends Context.Service<
     readonly designSelectElement: (
       tabId: string,
       selector: string,
+      skipScroll?: boolean,
     ) => Effect.Effect<DesktopPreviewDesignElementPayload | null>;
     readonly designMutateElement: (
       tabId: string,

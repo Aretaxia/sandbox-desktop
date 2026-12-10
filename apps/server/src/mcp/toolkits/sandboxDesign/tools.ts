@@ -16,6 +16,7 @@ import { McpSchema, Tool, Toolkit } from "effect/ai";
 import * as ChildProcessSpawner from "effect/process/ChildProcessSpawner";
 
 import * as ThreadManagementService from "../../../orchestration-v2/ThreadManagementService.ts";
+import * as HtmlRender from "../../../htmlRender/HtmlRender.ts";
 import * as PreviewManager from "../../../preview/Manager.ts";
 import * as SandboxDesignService from "../../../preview/SandboxDesignService.ts";
 import * as ServerBrowser from "../../../preview/ServerBrowser.ts";
@@ -198,10 +199,73 @@ const SandboxDesignReorderTool = Tool.make("sandbox_design_reorder", {
   .annotate(Tool.Destructive, false)
   .annotate(McpSchema.EnabledWhen, McpInvocationContext.hiddenFromOutsideClients);
 
+const decomposeDependencies = [...sharedDependencies, HtmlRender.HtmlRender];
+
+const DecomposeLayerSchema = Schema.Struct({
+  id: Schema.optional(Schema.String),
+  kind: Schema.Literals([
+    "card",
+    "shape",
+    "image",
+    "text",
+    "heading",
+    "paragraph",
+    "button",
+    "badge",
+  ]),
+  x: Schema.Number,
+  y: Schema.Number,
+  width: Schema.Number,
+  height: Schema.Number,
+  normalized: Schema.optional(Schema.Boolean),
+  text: Schema.optional(Schema.String),
+  imageUrl: Schema.optional(Schema.String),
+  fontSize: Schema.optional(Schema.Number),
+  fontWeight: Schema.optional(Schema.Union([Schema.String, Schema.Number])),
+  color: Schema.optional(Schema.String),
+  backgroundColor: Schema.optional(Schema.String),
+  borderRadius: Schema.optional(Schema.String),
+  borderColor: Schema.optional(Schema.String),
+  textAlign: Schema.optional(Schema.Literals(["left", "center", "right"])),
+  zIndex: Schema.optional(Schema.Number),
+});
+
+const SandboxDesignDecomposeSuccess = Schema.Struct({
+  ok: Schema.Boolean,
+  fileName: Schema.String,
+  url: Schema.String,
+  layerCount: Schema.Int,
+  assetPaths: Schema.Array(Schema.String),
+});
+
+const SandboxDesignDecomposeImageTool = Tool.make("sandbox_design_decompose_image", {
+  description:
+    'Convert a flat screenshot, poster, or PNG image into an editable layered HTML artboard in Sandbox Design Mode. Pass semantic card/button/badge/shape/heading/text layers and bounding boxes for photo/illustration regions (`kind: "image"`); server-side cropping saves movable PNG crops and optional cleanPlate background separation into `.sandbox/design/assets/`.',
+  parameters: Schema.Struct({
+    scope: Schema.optional(Schema.Literals(["project", "studio"])),
+    fileName: Schema.optional(Schema.String),
+    imagePath: Schema.optional(Schema.String),
+    title: Schema.optional(Schema.String),
+    width: Schema.optional(Schema.Number),
+    height: Schema.optional(Schema.Number),
+    backgroundColor: Schema.optional(Schema.String),
+    cleanPlate: Schema.optional(Schema.Boolean),
+    layers: Schema.Array(DecomposeLayerSchema),
+  }),
+  success: SandboxDesignDecomposeSuccess,
+  failure: SandboxDesignToolFailure,
+  failureMode: "return",
+  dependencies: decomposeDependencies,
+})
+  .annotate(Tool.Title, "Convert image to editable Design layers")
+  .annotate(Tool.Destructive, false)
+  .annotate(McpSchema.EnabledWhen, McpInvocationContext.hiddenFromOutsideClients);
+
 export const SandboxDesignToolkit = Toolkit.make(
   SandboxDesignStatusTool,
   SandboxDesignControlTool,
   SandboxDesignInspectTool,
   SandboxDesignEditTool,
   SandboxDesignReorderTool,
+  SandboxDesignDecomposeImageTool,
 );

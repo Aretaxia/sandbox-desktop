@@ -265,12 +265,12 @@ export function ChatMarkdownImage(props: {
                 setOpeningDesign(true);
                 void editInDesignMode().finally(() => setOpeningDesign(false));
               }}
-              aria-label={gt`Edit in Design Mode`}
-              className="absolute right-2 bottom-2 z-10 inline-flex h-7 items-center gap-1 rounded-md border border-border/80 bg-background/90 px-2 text-2xs font-medium text-foreground opacity-0 shadow-sm backdrop-blur-xs transition-opacity group-hover/chat-image:opacity-100 focus-visible:opacity-100 hover:bg-background disabled:opacity-50"
+              aria-label={gt`Edit in Design`}
+              className="absolute right-2 bottom-2 z-10 inline-flex h-7 items-center gap-1 rounded-md border border-border/80 bg-background/90 px-2 text-2xs font-medium text-foreground opacity-90 shadow-sm backdrop-blur-xs transition-opacity group-hover/chat-image:opacity-100 focus-visible:opacity-100 hover:bg-background disabled:opacity-50"
             >
               <PaletteIcon className="size-3 text-primary" aria-hidden="true" />
               <span>
-                <T>Edit in Design Mode</T>
+                <T>Edit in Design</T>
               </span>
             </button>
           ) : null}
@@ -411,6 +411,8 @@ export function assetMediaActionsSource(input: {
     kind: input.kind,
     name: input.name,
     src: input.src,
+    environmentId,
+    ...(input.workspaceRoot ? { workspaceRoot: input.workspaceRoot } : {}),
     ...(input.downloadable === false || input.pending
       ? {}
       : { asset: { environmentId, resource } }),

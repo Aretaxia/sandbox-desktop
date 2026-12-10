@@ -15,11 +15,13 @@ import {
 } from "@sandbox/design/live-edit/class-patch";
 import { literalText } from "@sandbox/design/live-edit/literal-text";
 import {
+  insertSnippetAt,
   moveNode,
   reorderSibling,
   reorderSiblingToIndex,
   type Place,
 } from "@sandbox/design/live-edit/move-node";
+import { buildInsertSnippet } from "@sandbox/design/live-edit/insert-presets";
 import { styleAttr } from "@sandbox/design/live-edit/style-attr";
 import type { FileChange, ReadFile } from "@sandbox/design/live-edit/files";
 import { resolveViaDevServerSourceMap } from "./sandboxDesignSourceMap.ts";
@@ -112,6 +114,17 @@ export const SandboxDesignApplyRequestSchema = Schema.Union([
     direction: Schema.optional(Schema.Literals(["up", "down"])),
     fromIndex: Schema.optional(Schema.Number),
     toIndex: Schema.optional(Schema.Number),
+  }),
+  Schema.Struct({
+    kind: Schema.Literal("insert"),
+    workspaceRoot: Schema.String,
+    previewUrl: Schema.optional(Schema.String),
+    at: Schema.optional(LiveAtSchema),
+    target: Schema.optional(LiveTargetSchema),
+    elementKind: Schema.String,
+    place: Schema.optional(Schema.Literals(["before", "after", "inside"])),
+    text: Schema.optional(Schema.String),
+    imageSrc: Schema.optional(Schema.String),
   }),
   Schema.Struct({
     kind: Schema.Literal("restore"),
@@ -1762,6 +1775,52 @@ export const applySandboxDesignEdit = Effect.fnUntraced(function* (
       }
     }
     return { ok: false as const, status: "unmatched" as const, reason: UNRESOLVED_SOURCE_REASON };
+  }
+
+  if (payload.kind === "insert") {
+    const resolution = yield* resolveExplicitOrWorkspaceTarget(
+      payload.at,
+      payload.target,
+      payload.previewUrl,
+    );
+    if (resolution?.kind === "mismatch") {
+      return {
+        ok: false as const,
+        status: "unmatched" as const,
+        reason: formatWorkspaceMismatchReason(resolution.reportedFile),
+      };
+    }
+    const resolved = resolution?.target ?? null;
+    if (!resolved) {
+      return { ok: false as const, status: "unmatched" as const, reason: UNRESOLVED_SOURCE_REASON };
+    }
+    const ext = pathSvc.extname(resolved.at.file).toLowerCase();
+    const snippetFormat =
+      ext === ".html" || ext === ".svelte" || ext === ".vue" || ext === ".astro" ? "html" : "jsx";
+    const snippet = buildInsertSnippet(payload.elementKind, snippetFormat, {
+      text: payload.text,
+      imageSrc: payload.imageSrc,
+    });
+    const result = yield* Effect.tryPromise({
+      try: () => insertSnippetAt(read, resolved.at, snippet, (payload.place ?? "after") as Place),
+      catch: (cause) =>
+        new SandboxDesignApplyError({
+          message: cause instanceof Error ? cause.message : String(cause),
+          cause,
+        }),
+    });
+    if (!result.ok) {
+      return { ok: false as const, status: "skipped" as const, reason: result.reason };
+    }
+    const { written, snapshots } = yield* writeChanges(realRoot, [result.change]);
+    return {
+      ok: true as const,
+      status: "saved" as const,
+      mode: "jsx" as const,
+      written,
+      snapshots,
+      resolvedAt: resolved.at,
+    };
   }
 
   if (payload.kind === "restore") {

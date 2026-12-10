@@ -233,6 +233,7 @@ export function ServerBrowserSurface(props: {
   readonly visible: boolean;
   readonly followSize?: boolean;
   readonly controlPosition?: "top" | "bottom";
+  readonly hideControlBar?: boolean;
   readonly onFirstFrame?: () => void;
   readonly onNoFrames?: () => void;
   readonly onViewport?: (viewport: PreviewStreamViewport) => void;
@@ -251,6 +252,12 @@ export function ServerBrowserSurface(props: {
     readonly toIndex: number;
   }) => void;
   readonly onDesignReorderBlocked?: (reason: string) => void;
+  readonly onDesignDrop?: (payload: {
+    readonly kind: string;
+    readonly promptHint?: string;
+    readonly dropX: number;
+    readonly dropY: number;
+  }) => void;
   readonly onDesignViewportChange?: () => void;
   readonly designDragMode?: "blocks" | "freeform";
   readonly designElementLocked?: boolean;
@@ -280,6 +287,7 @@ export function ServerBrowserSurface(props: {
     visible,
     followSize = true,
     controlPosition = "top",
+    hideControlBar = false,
     onFirstFrame,
     onNoFrames,
     onViewport,
@@ -291,6 +299,7 @@ export function ServerBrowserSurface(props: {
     onDesignResizeEnd,
     onDesignBlockReorder,
     onDesignReorderBlocked,
+    onDesignDrop,
     onDesignViewportChange,
     designDragMode = "blocks",
     designElementLocked = false,
@@ -1370,28 +1379,30 @@ export function ServerBrowserSurface(props: {
       data-server-browser-surface={tabId}
       onMouseUp={handleMouseUp}
     >
-      <div
-        className={cn(
-          "visible relative z-20 flex shrink-0 items-center justify-between gap-2 border-border bg-background px-2 py-1",
-          controlPosition === "bottom" ? "order-last border-t" : "border-b",
-        )}
-      >
-        <span role="status" className="text-xs text-muted-foreground">
-          {previewStreamControlLabel(control, resolve)}
-        </span>
-        {control?.canOperate ? (
-          <Button
-            variant="outline"
-            size="xs"
-            disabled={control.controller === "another-viewer"}
-            onClick={() =>
-              send({ type: control.controller === "you" ? "releaseControl" : "takeControl" })
-            }
-          >
-            {control.controller === "you" ? <T>Release control</T> : <T>Take control</T>}
-          </Button>
-        ) : null}
-      </div>
+      {!hideControlBar ? (
+        <div
+          className={cn(
+            "relative z-20 flex shrink-0 items-center justify-between gap-2 border-border bg-background px-2 py-1",
+            controlPosition === "bottom" ? "order-last border-t" : "border-b",
+          )}
+        >
+          <span role="status" className="text-xs text-muted-foreground">
+            {previewStreamControlLabel(control, resolve)}
+          </span>
+          {control?.canOperate ? (
+            <Button
+              variant="outline"
+              size="xs"
+              disabled={control.controller === "another-viewer"}
+              onClick={() =>
+                send({ type: control.controller === "you" ? "releaseControl" : "takeControl" })
+              }
+            >
+              {control.controller === "you" ? <T>Release control</T> : <T>Take control</T>}
+            </Button>
+          ) : null}
+        </div>
+      ) : null}
       <div className="relative min-h-0 flex-1 overflow-hidden">
         {pdfUrl ? (
           <embed
@@ -1414,6 +1425,35 @@ export function ServerBrowserSurface(props: {
           onPointerLeave={() => onDesignHover?.(null)}
           onMouseDown={(event) => event.preventDefault()}
           onContextMenu={(event) => event.preventDefault()}
+          onDragOver={(event) => {
+            if (!onDesignDrop) return;
+            if (!event.dataTransfer.types.includes("application/x-sandbox-insert")) return;
+            event.preventDefault();
+            event.dataTransfer.dropEffect = "copy";
+          }}
+          onDrop={(event) => {
+            if (!onDesignDrop) return;
+            const raw = event.dataTransfer.getData("application/x-sandbox-insert");
+            if (!raw) return;
+            event.preventDefault();
+            const point = normalizedPagePoint(event.clientX, event.clientY);
+            if (!point) return;
+            try {
+              const parsed = JSON.parse(raw) as { kind?: unknown; promptHint?: unknown };
+              if (typeof parsed.kind === "string") {
+                onDesignDrop({
+                  kind: parsed.kind,
+                  ...(typeof parsed.promptHint === "string"
+                    ? { promptHint: parsed.promptHint }
+                    : {}),
+                  dropX: point.x,
+                  dropY: point.y,
+                });
+              }
+            } catch {
+              // ignore malformed drag payload
+            }
+          }}
         />
         {(designHoverBox || designSelectedBox) &&
           designCanvasBounds &&

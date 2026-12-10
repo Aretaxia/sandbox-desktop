@@ -866,3 +866,47 @@ it.effect(
       );
     }).pipe(Effect.provide(NodeServices.layer)),
 );
+
+it.effect("inserts JSX snippet cleanly on disk and supports undo restore", () =>
+  Effect.gen(function* () {
+    const fs = yield* FileSystem.FileSystem;
+    const path = yield* Path.Path;
+    const root = yield* fs.makeTempDirectoryScoped({ prefix: "t3-design-insert-" });
+    const file = path.join(root, "Hero.tsx");
+    const original = [
+      "export function Hero() {",
+      "  return (",
+      '    <section className="hero">',
+      "      <h1>Hello</h1>",
+      "    </section>",
+      "  );",
+      "}",
+      "",
+    ].join("\n");
+    yield* fs.writeFileString(file, original);
+
+    const inserted = yield* applySandboxDesignEdit({
+      kind: "insert",
+      workspaceRoot: root,
+      at: { file: "Hero.tsx", line: 4, col: 7 },
+      target: { componentName: "Hero", tagName: "h1", textPreview: "Hello" },
+      elementKind: "button",
+      place: "after",
+      text: "Get Started",
+    });
+    expect(inserted.ok).toBe(true);
+    if (!inserted.ok) return;
+    expect(inserted.snapshots.length).toBe(1);
+    const modified = yield* fs.readFileString(file);
+    expect(modified).toContain("<button");
+    expect(modified).toContain("Get Started");
+
+    const restored = yield* applySandboxDesignEdit({
+      kind: "restore",
+      workspaceRoot: root,
+      files: inserted.snapshots.map((snap) => ({ path: snap.path, content: snap.before })),
+    });
+    expect(restored.ok).toBe(true);
+    expect(yield* fs.readFileString(file)).toBe(original);
+  }).pipe(Effect.provide(NodeServices.layer)),
+);

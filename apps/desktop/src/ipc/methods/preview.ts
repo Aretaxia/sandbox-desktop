@@ -589,9 +589,13 @@ const designSelectElement = DesktopIpc.makeIpcMethod({
   channel: IpcChannels.PREVIEW_DESIGN_SELECT_ELEMENT_CHANNEL,
   payload: DesktopPreviewDesignSelectInputSchema,
   result: Schema.NullOr(DesktopPreviewDesignElementPayloadSchema),
-  handler: Effect.fn("desktop.ipc.preview.designSelectElement")(function* ({ tabId, selector }) {
+  handler: Effect.fn("desktop.ipc.preview.designSelectElement")(function* ({
+    tabId,
+    selector,
+    skipScroll,
+  }) {
     const manager = yield* PreviewManager.PreviewManager;
-    return yield* manager.designSelectElement(tabId, selector);
+    return yield* manager.designSelectElement(tabId, selector, skipScroll);
   }),
 });
 

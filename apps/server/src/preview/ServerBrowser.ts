@@ -1,6 +1,7 @@
 // @effect-diagnostics nodeBuiltinImport:off globalDate:off globalTimers:off - Playwright callbacks run outside the Effect runtime.
 // Screencasts ignore emulated device scale; real 2x keeps captures sharp.
 // --disable-gpu uses cheaper software compositing while preserving SwiftShader WebGL.
+import { buildInsertSnippet } from "@sandbox/design/live-edit/insert-presets";
 import {
   BrowserProfile,
   BrowserProfileId,
@@ -662,10 +663,25 @@ const DESIGN_PAGE_HELPERS = `
       translateX = Math.round(Number.parseFloat(tm[1] || "0")) || 0;
       translateY = Math.round(Number.parseFloat(tm[2] || "0")) || 0;
     }
-    const rawZoom =
+    const rawCssZoom =
       typeof el.currentCSSZoom === "number" && Number.isFinite(el.currentCSSZoom) && el.currentCSSZoom > 0
         ? el.currentCSSZoom
         : Number.parseFloat(window.getComputedStyle(document.documentElement).zoom || "1") || 1;
+    let artboardScale = 1;
+    try {
+      const artboard = el.closest('[data-sandbox-artboard="true"]');
+      if (artboard instanceof HTMLElement && artboard.offsetWidth > 0) {
+        const abZoom =
+          typeof artboard.currentCSSZoom === "number" &&
+          Number.isFinite(artboard.currentCSSZoom) &&
+          artboard.currentCSSZoom > 0
+            ? artboard.currentCSSZoom
+            : Number.parseFloat(window.getComputedStyle(artboard).zoom || "1") || 1;
+        const scale = artboard.getBoundingClientRect().width / (artboard.offsetWidth * abZoom);
+        if (Number.isFinite(scale) && scale > 0.05 && scale < 10) artboardScale = scale;
+      }
+    } catch {}
+    const rawZoom = rawCssZoom * artboardScale;
     return {
       fontSize: cs.fontSize || "16px",
       fontWeight: cs.fontWeight || "400",
@@ -938,6 +954,15 @@ export interface ServerBrowserDesignMutateResult {
   readonly locked?: boolean | undefined;
   readonly hidden?: boolean | undefined;
   readonly imageSrc?: string | null | undefined;
+  readonly anchorSelector?: string | null | undefined;
+  readonly anchorTagName?: string | null | undefined;
+  readonly anchorClassName?: string | null | undefined;
+  readonly anchorText?: string | null | undefined;
+  readonly anchorSource?:
+    | { readonly file: string; readonly line: number; readonly col: number }
+    | null
+    | undefined;
+  readonly previousHtml?: string | undefined;
   readonly documentHtml?: string | undefined;
 }
 
@@ -1002,6 +1027,7 @@ export class ServerBrowser extends Context.Service<
       readonly tabId: string;
       readonly selector: string;
       readonly skipScroll?: boolean | undefined;
+      readonly waitForSettled?: boolean | undefined;
     }) => Effect.Effect<ServerBrowserDesignPickedElement | null>;
 
     readonly mutateDesignElement: (input: {
@@ -1016,7 +1042,8 @@ export class ServerBrowser extends Context.Service<
         | "hide"
         | "duplicate"
         | "delete"
-        | "image";
+        | "image"
+        | "insert";
       readonly css?: Readonly<Record<string, string>> | undefined;
       readonly text?: string | undefined;
       readonly direction?: "up" | "down" | undefined;
@@ -1024,6 +1051,10 @@ export class ServerBrowser extends Context.Service<
       readonly locked?: boolean | undefined;
       readonly hidden?: boolean | undefined;
       readonly imageSrc?: string | undefined;
+      readonly insertKind?: string | undefined;
+      readonly dropX?: number | undefined;
+      readonly dropY?: number | undefined;
+      readonly place?: "before" | "after" | "inside" | undefined;
       readonly captureHtml?: boolean | undefined;
     }) => Effect.Effect<ServerBrowserDesignMutateResult>;
   }
@@ -5056,21 +5087,25 @@ const make = Effect.gen(function* () {
     readonly tabId: string;
     readonly selector: string;
     readonly skipScroll?: boolean | undefined;
+    readonly waitForSettled?: boolean | undefined;
   }): Effect.Effect<ServerBrowserDesignPickedElement | null> =>
     Effect.tryPromise({
       try: async () => {
         const tab = tabs.get(tabKey(input.threadId, input.tabId));
         if (!tab || tab.page.isClosed() || !input.selector) return null;
         return await tab.page.evaluate<ServerBrowserDesignPickedElement | null>(
-          `((selector, skipScroll) => {
+          `(async (selector, skipScroll, waitForSettled) => {
             ${DESIGN_PAGE_HELPERS}
+            if (waitForSettled) {
+              await new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+            }
             const target = document.querySelector(selector);
             if (!target || !(target instanceof Element)) return null;
             if (!skipScroll) {
               target.scrollIntoView({ block: "center", inline: "nearest" });
             }
             return buildPickedPayload(target);
-          })("${escapeJsString(input.selector)}", ${input.skipScroll ? "true" : "false"})`,
+          })("${escapeJsString(input.selector)}", ${input.skipScroll ? "true" : "false"}, ${input.waitForSettled ? "true" : "false"})`,
         );
       },
       catch: () => null,
@@ -5088,7 +5123,8 @@ const make = Effect.gen(function* () {
       | "hide"
       | "duplicate"
       | "delete"
-      | "image";
+      | "image"
+      | "insert";
     readonly css?: Readonly<Record<string, string>> | undefined;
     readonly text?: string | undefined;
     readonly direction?: "up" | "down" | undefined;
@@ -5096,12 +5132,17 @@ const make = Effect.gen(function* () {
     readonly locked?: boolean | undefined;
     readonly hidden?: boolean | undefined;
     readonly imageSrc?: string | undefined;
+    readonly insertKind?: string | undefined;
+    readonly dropX?: number | undefined;
+    readonly dropY?: number | undefined;
+    readonly place?: "before" | "after" | "inside" | undefined;
     readonly captureHtml?: boolean | undefined;
   }): Effect.Effect<ServerBrowserDesignMutateResult> =>
     Effect.tryPromise({
       try: async () => {
         const tab = tabs.get(tabKey(input.threadId, input.tabId));
-        if (!tab || tab.page.isClosed() || !input.selector) return { ok: false };
+        if (!tab || tab.page.isClosed()) return { ok: false };
+        if (input.kind !== "insert" && !input.selector) return { ok: false };
         const cssLiteral = encodeJsStringRecord(input.css);
         const textLiteral = input.text !== undefined ? `"${escapeJsString(input.text)}"` : "null";
         const dirLiteral = input.direction === "up" ? '"up"' : '"down"';
@@ -5114,24 +5155,66 @@ const make = Effect.gen(function* () {
         const hiddenLiteral = typeof input.hidden === "boolean" ? String(input.hidden) : "null";
         const imageSrcLiteral =
           input.imageSrc !== undefined ? `"${escapeJsString(input.imageSrc)}"` : "null";
+        const insertHtmlLiteral =
+          input.kind === "insert"
+            ? JSON.stringify(
+                buildInsertSnippet(input.insertKind ?? "card", "html", {
+                  text: input.text,
+                  imageSrc: input.imageSrc,
+                }),
+              )
+            : "null";
+        const dropXLiteral =
+          typeof input.dropX === "number" && Number.isFinite(input.dropX)
+            ? String(input.dropX)
+            : "null";
+        const dropYLiteral =
+          typeof input.dropY === "number" && Number.isFinite(input.dropY)
+            ? String(input.dropY)
+            : "null";
+        const placeLiteral = JSON.stringify(input.place ?? "after");
         const captureHtmlLiteral = input.captureHtml ? "true" : "false";
         return await tab.page.evaluate<ServerBrowserDesignMutateResult>(
-          `((selector, kind, css, text, direction, toIndex, locked, hidden, imageSrc, captureHtml) => {
+          `(async (selector, kind, css, text, direction, toIndex, locked, hidden, imageSrc, insertHtml, dropX, dropY, place, captureHtml) => {
             ${DESIGN_PAGE_HELPERS}
             const serializeCleanHtml = () => {
               if (!captureHtml) return undefined;
               const clone = document.documentElement.cloneNode(true);
               if (clone && clone instanceof HTMLElement) {
-                clone.querySelectorAll("#__sandbox_design_highlight__, #__sandbox_design_hover__, script[data-sandbox-artboard-reload]").forEach((n) => n.remove());
+                clone.querySelectorAll("#__sandbox_design_highlight__, #__sandbox_design_hover__, script[data-sandbox-artboard-reload], script[data-sandbox-artboard-fit]").forEach((n) => n.remove());
+                const cloneArtboard = clone.querySelector('[data-sandbox-artboard="true"][data-artboard-scale]');
+                if (cloneArtboard instanceof HTMLElement) {
+                  cloneArtboard.removeAttribute("data-artboard-scale");
+                  if (/^scale\\(/i.test(cloneArtboard.style.transform || "")) {
+                    cloneArtboard.style.removeProperty("transform");
+                  }
+                  cloneArtboard.style.removeProperty("transform-origin");
+                  cloneArtboard.style.removeProperty("flex-shrink");
+                  const cloneBody = clone.querySelector("body");
+                  if (cloneBody instanceof HTMLElement) {
+                    cloneBody.style.removeProperty("overflow");
+                    cloneBody.style.removeProperty("height");
+                    cloneBody.style.removeProperty("min-height");
+                  }
+                }
                 return "<!doctype html>\\n" + clone.outerHTML;
               }
               return undefined;
             };
-            const el = document.querySelector(selector);
-            if (!el || !(el instanceof HTMLElement || el instanceof SVGElement)) {
+            const previousHtml = serializeCleanHtml();
+            let el = null;
+            if (selector) {
+              try {
+                el = document.querySelector(selector);
+              } catch {
+                el = null;
+              }
+            }
+            if (kind !== "insert" && (!el || !(el instanceof HTMLElement || el instanceof SVGElement))) {
               return { ok: false };
             }
             let targetEl = el;
+            let anchorMeta = null;
             if (kind === "css" && css && typeof css === "object") {
               for (const [prop, val] of Object.entries(css)) {
                 if (val === "") {
@@ -5215,6 +5298,7 @@ const make = Effect.gen(function* () {
                 ok: true,
                 deleted: true,
                 selector: null,
+                previousHtml,
                 documentHtml: serializeCleanHtml(),
               };
             } else if (kind === "image" && typeof imageSrc === "string") {
@@ -5223,7 +5307,101 @@ const make = Effect.gen(function* () {
               } else {
                 el.style.setProperty("background-image", 'url("' + imageSrc + '")', "important");
               }
+            } else if (kind === "insert" && typeof insertHtml === "string") {
+              const tpl = document.createElement("template");
+              tpl.innerHTML = insertHtml.trim();
+              const candidate = tpl.content.firstElementChild;
+              if (!candidate || candidate.tagName === "SCRIPT") {
+                return { ok: false };
+              }
+              const artboard = document.querySelector('[data-sandbox-artboard="true"]');
+              if (artboard instanceof HTMLElement) {
+                if (window.getComputedStyle(artboard).position === "static") {
+                  artboard.style.setProperty("position", "relative");
+                }
+                const artRect = artboard.getBoundingClientRect();
+                const rawScale = Number(artboard.getAttribute("data-artboard-scale") || "1");
+                const scale = Number.isFinite(rawScale) && rawScale > 0 ? rawScale : 1;
+                if (candidate instanceof HTMLElement) {
+                  let localX = Math.max(24, Math.round((artRect.width / scale) * 0.2));
+                  let localY = Math.max(24, Math.round((artRect.height / scale) * 0.25));
+                  if (typeof dropX === "number" && typeof dropY === "number") {
+                    const clientX = dropX * window.innerWidth;
+                    const clientY = dropY * window.innerHeight;
+                    localX = Math.max(
+                      16,
+                      Math.min(
+                        Math.round(artRect.width / scale - 80),
+                        Math.round((clientX - artRect.left) / scale - 60),
+                      ),
+                    );
+                    localY = Math.max(
+                      16,
+                      Math.min(
+                        Math.round(artRect.height / scale - 40),
+                        Math.round((clientY - artRect.top) / scale - 24),
+                      ),
+                    );
+                  } else {
+                    const existingCount = artboard.querySelectorAll('[data-sandbox-inserted="true"]').length;
+                    localX += (existingCount % 5) * 28;
+                    localY += (existingCount % 5) * 28;
+                  }
+                  candidate.setAttribute("data-sandbox-inserted", "true");
+                  candidate.style.setProperty("position", "absolute");
+                  candidate.style.setProperty("left", localX + "px");
+                  candidate.style.setProperty("top", localY + "px");
+                  candidate.style.setProperty("z-index", "5");
+                }
+                artboard.appendChild(candidate);
+                targetEl = candidate;
+              } else {
+                let anchor = el;
+                if (typeof dropX === "number" && typeof dropY === "number") {
+                  const cx = Math.max(0, Math.min(window.innerWidth - 1, dropX * window.innerWidth));
+                  const cy = Math.max(0, Math.min(window.innerHeight - 1, dropY * window.innerHeight));
+                  const hits = document.elementsFromPoint(cx, cy);
+                  const hit = hits.find(
+                    (node) =>
+                      node instanceof HTMLElement &&
+                      node.id !== "__sandbox_design_highlight__" &&
+                      node.id !== "__sandbox_design_hover__" &&
+                      node.tagName !== "HTML",
+                  );
+                  if (hit) anchor = hit;
+                }
+                if (!anchor) {
+                  anchor = document.querySelector("main") || document.body;
+                }
+                if (!anchor) return { ok: false };
+                const pickedAnchor = buildPickedPayload(anchor);
+                anchorMeta = {
+                  selector: pickedAnchor.selector,
+                  tagName: pickedAnchor.tagName,
+                  className: anchor instanceof HTMLElement ? (anchor.getAttribute("class") || null) : null,
+                  textContent: pickedAnchor.textContent || null,
+                  source: pickedAnchor.source || null,
+                };
+                const containers = new Set(["BODY", "MAIN", "SECTION", "ARTICLE", "DIV", "HEADER", "FOOTER"]);
+                candidate.setAttribute("data-sandbox-inserted", "true");
+                if (place === "before" && anchor.parentElement && anchor !== document.body) {
+                  anchor.parentElement.insertBefore(candidate, anchor);
+                } else if (
+                  place === "inside" ||
+                  anchor === document.body ||
+                  (typeof dropX === "number" && containers.has(anchor.tagName))
+                ) {
+                  anchor.appendChild(candidate);
+                } else if (anchor.parentElement) {
+                  anchor.parentElement.insertBefore(candidate, anchor.nextElementSibling);
+                } else {
+                  document.body.appendChild(candidate);
+                }
+                targetEl = candidate;
+              }
             }
+            if (!targetEl) return { ok: false };
+            await new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve)));
             const picked = buildPickedPayload(targetEl);
             return {
               ok: true,
@@ -5238,9 +5416,19 @@ const make = Effect.gen(function* () {
               locked: picked.locked ?? false,
               hidden: picked.hidden ?? false,
               imageSrc: picked.imageSrc ?? null,
+              ...(anchorMeta
+                ? {
+                    anchorSelector: anchorMeta.selector,
+                    anchorTagName: anchorMeta.tagName,
+                    anchorClassName: anchorMeta.className,
+                    anchorText: anchorMeta.textContent,
+                    anchorSource: anchorMeta.source,
+                  }
+                : {}),
+              previousHtml,
               documentHtml: serializeCleanHtml(),
             };
-          })("${escapeJsString(input.selector)}", ${kindLiteral}, ${cssLiteral}, ${textLiteral}, ${dirLiteral}, ${toIndexLiteral}, ${lockedLiteral}, ${hiddenLiteral}, ${imageSrcLiteral}, ${captureHtmlLiteral})`,
+          })("${escapeJsString(input.selector)}", ${kindLiteral}, ${cssLiteral}, ${textLiteral}, ${dirLiteral}, ${toIndexLiteral}, ${lockedLiteral}, ${hiddenLiteral}, ${imageSrcLiteral}, ${insertHtmlLiteral}, ${dropXLiteral}, ${dropYLiteral}, ${placeLiteral}, ${captureHtmlLiteral})`,
         );
       },
       catch: () => ({ ok: false }),

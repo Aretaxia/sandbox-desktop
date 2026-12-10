@@ -1,4 +1,5 @@
 import {
+  ArrowLeftIcon,
   BotIcon,
   ChevronDownIcon,
   DownloadIcon,
@@ -30,11 +31,16 @@ import {
   requestDesignOpenArtboard,
   setDesignDragMode,
   setDesignInteractionMode,
+  setDesignWorkspaceMode,
   toggleDesignFullPreview,
+  useDesignActiveArtboard,
+  useDesignArtboards,
   useDesignDragMode,
   useDesignFullPreview,
+  useDesignHasProjectWorkspace,
   useDesignInteractionMode,
-  useDesignWorkspaceState,
+  useDesignPages,
+  useDesignStudioScope,
   type DesignArtboardExportFormat,
 } from "@sandbox/design/react/designWorkspaceStore";
 import {
@@ -65,7 +71,7 @@ export interface DesignCanvasToolbarProps {
   readonly onReload: () => void;
   readonly onSelectViewport: (preset: DesignViewportPreset) => void;
   readonly onSelectArtboardViewport?:
-    | ((preset: "fit" | "1:1" | "4:5" | "16:9" | "a4") => void)
+    | ((preset: "fit" | "1:1" | "4:5" | "16:9" | "og" | "a4") => void)
     | undefined;
   readonly onExportArtboard?: ((format: DesignArtboardExportFormat) => void) | undefined;
   readonly onUndo: () => void;
@@ -130,18 +136,38 @@ export function DesignCanvasToolbar({
   const interactionMode = useDesignInteractionMode();
   const dragMode = useDesignDragMode();
   const fullPreview = useDesignFullPreview();
-  const workspace = useDesignWorkspaceState();
+  const activeArtboard = useDesignActiveArtboard();
+  const artboards = useDesignArtboards();
+  const pages = useDesignPages();
+  const hasProjectWorkspace = useDesignHasProjectWorkspace();
+  const studioScope = useDesignStudioScope();
   const [editingUrl, setEditingUrl] = useState(false);
   const [urlDraft, setUrlDraft] = useState<string | null>(null);
   const displayUrl = urlDraft ?? url;
 
-  const activeArtboard = workspace.activeArtboard;
-  const routeInfo = resolveRouteInfo(url, workspace.pages);
-  const routeChoices =
-    workspace.pages.length > 0 ? workspace.pages : [{ path: "/", label: gt`Home` }];
+  const routeInfo = resolveRouteInfo(url, pages);
+  const routeChoices = pages.length > 0 ? pages : [{ path: "/", label: gt`Home` }];
   const [artboardPresetSelection, setArtboardPresetSelection] = useState<
-    "fit" | "1:1" | "4:5" | "16:9" | "a4"
+    "fit" | "1:1" | "4:5" | "16:9" | "og" | "a4"
   >("fit");
+  const [trackedArtboardKey, setTrackedArtboardKey] = useState<string | null>(null);
+  const nextArtboardKey = activeArtboard
+    ? `${activeArtboard.id}:${activeArtboard.preset}:${activeArtboard.width}x${activeArtboard.height}`
+    : null;
+  if (trackedArtboardKey !== nextArtboardKey) {
+    setTrackedArtboardKey(nextArtboardKey);
+    if (
+      activeArtboard?.preset === "1:1" ||
+      activeArtboard?.preset === "4:5" ||
+      activeArtboard?.preset === "16:9" ||
+      activeArtboard?.preset === "og" ||
+      activeArtboard?.preset === "a4"
+    ) {
+      setArtboardPresetSelection(activeArtboard.preset);
+    } else {
+      setArtboardPresetSelection("fit");
+    }
+  }
 
   const handleSelectRoute = (target: string) => {
     if (target.startsWith("http://") || target.startsWith("https://")) {
@@ -167,12 +193,23 @@ export function DesignCanvasToolbar({
     <div
       data-sandbox-design-toolbar
       className={cn(
-        "flex h-10 shrink-0 items-center justify-between gap-2 border-b border-border/70 bg-sidebar/95 px-3 text-xs",
+        "flex h-(--workspace-topbar-height) min-h-(--workspace-topbar-height) shrink-0 items-center justify-between gap-2 border-b border-border/70 bg-sidebar/95 px-3 text-xs",
         isElectron && "drag-region wco:pr-(--workspace-native-controls-inset)",
         COLLAPSED_SIDEBAR_TITLEBAR_INSET_CLASS,
       )}
     >
-      <div className="flex items-center gap-1 [-webkit-app-region:no-drag]">
+      <div className="flex shrink-0 items-center gap-1 [-webkit-app-region:no-drag]">
+        <button
+          type="button"
+          onClick={() => setDesignWorkspaceMode("code")}
+          aria-label={gt`Back to Build`}
+          className="inline-flex h-7 shrink-0 items-center gap-1 rounded-lg border border-border/70 bg-muted/50 px-2 text-2xs font-medium text-muted-foreground transition-colors hover:bg-muted hover:text-foreground"
+        >
+          <ArrowLeftIcon className="size-3" />
+          <span className="hidden lg:inline">
+            <T>Back to Build</T>
+          </span>
+        </button>
         {fullPreview ? (
           <button
             type="button"
@@ -187,95 +224,99 @@ export function DesignCanvasToolbar({
           </button>
         ) : (
           <>
-            <div
-              role="group"
-              aria-label={gt`Canvas interaction mode`}
-              className="inline-flex h-7 items-center rounded-lg border border-border/70 bg-muted/50 p-0.5 text-2xs font-medium"
-            >
-              <button
-                type="button"
-                aria-pressed={interactionMode === "design"}
-                onClick={() => setDesignInteractionMode("design")}
-                className={cn(
-                  "inline-flex h-6 items-center gap-1 rounded-md px-2 transition-colors",
-                  interactionMode === "design"
-                    ? "bg-card text-foreground shadow-xs"
-                    : "text-muted-foreground hover:text-foreground",
-                )}
-              >
-                <MousePointer2Icon className="size-3" />
-                <span>
-                  <T>Design</T>
-                </span>
-              </button>
-              <button
-                type="button"
-                aria-pressed={interactionMode === "navigate"}
-                onClick={() => setDesignInteractionMode("navigate")}
-                className={cn(
-                  "inline-flex h-6 items-center gap-1 rounded-md px-2 transition-colors",
-                  interactionMode === "navigate"
-                    ? "bg-card text-foreground shadow-xs"
-                    : "text-muted-foreground hover:text-foreground",
-                )}
-              >
-                <NavigationIcon className="size-3" />
-                <span>
-                  <T>Navigate</T>
-                </span>
-              </button>
-            </div>
+            {!activeArtboard ? (
+              <>
+                <div
+                  role="group"
+                  aria-label={gt`Canvas interaction mode`}
+                  className="inline-flex h-7 items-center rounded-lg border border-border/70 bg-muted/50 p-0.5 text-2xs font-medium"
+                >
+                  <button
+                    type="button"
+                    aria-pressed={interactionMode === "design"}
+                    onClick={() => setDesignInteractionMode("design")}
+                    className={cn(
+                      "inline-flex h-6 items-center gap-1 rounded-md px-2 transition-colors",
+                      interactionMode === "design"
+                        ? "bg-card text-foreground shadow-xs"
+                        : "text-muted-foreground hover:text-foreground",
+                    )}
+                  >
+                    <MousePointer2Icon className="size-3" />
+                    <span>
+                      <T>Design</T>
+                    </span>
+                  </button>
+                  <button
+                    type="button"
+                    aria-pressed={interactionMode === "navigate"}
+                    onClick={() => setDesignInteractionMode("navigate")}
+                    className={cn(
+                      "inline-flex h-6 items-center gap-1 rounded-md px-2 transition-colors",
+                      interactionMode === "navigate"
+                        ? "bg-card text-foreground shadow-xs"
+                        : "text-muted-foreground hover:text-foreground",
+                    )}
+                  >
+                    <NavigationIcon className="size-3" />
+                    <span>
+                      <T>Navigate</T>
+                    </span>
+                  </button>
+                </div>
 
-            {interactionMode === "design" ? (
-              <div
-                role="group"
-                aria-label={gt`Drag layout mode`}
-                data-sandbox-design-drag-mode
-                className="ml-1 inline-flex h-7 items-center rounded-lg border border-border/70 bg-muted/50 p-0.5 text-2xs font-medium"
-              >
-                <SharedTooltipTrigger
-                  label={gt`Blocks: reorder & style cleanly inside containers`}
-                  render={
-                    <button
-                      type="button"
-                      aria-pressed={dragMode === "blocks"}
-                      onClick={() => setDesignDragMode("blocks")}
-                      className={cn(
-                        "inline-flex h-6 items-center gap-1 rounded-md px-2 transition-colors",
-                        dragMode === "blocks"
-                          ? "bg-card text-foreground shadow-xs"
-                          : "text-muted-foreground hover:text-foreground",
-                      )}
-                    />
-                  }
-                >
-                  <Rows3Icon className="size-3" />
-                  <span>
-                    <T>Blocks</T>
-                  </span>
-                </SharedTooltipTrigger>
-                <SharedTooltipTrigger
-                  label={gt`Freeform: nudge freely with X/Y offsets`}
-                  render={
-                    <button
-                      type="button"
-                      aria-pressed={dragMode === "freeform"}
-                      onClick={() => setDesignDragMode("freeform")}
-                      className={cn(
-                        "inline-flex h-6 items-center gap-1 rounded-md px-2 transition-colors",
-                        dragMode === "freeform"
-                          ? "bg-card text-foreground shadow-xs"
-                          : "text-muted-foreground hover:text-foreground",
-                      )}
-                    />
-                  }
-                >
-                  <MoveIcon className="size-3" />
-                  <span>
-                    <T>Freeform</T>
-                  </span>
-                </SharedTooltipTrigger>
-              </div>
+                {interactionMode === "design" ? (
+                  <div
+                    role="group"
+                    aria-label={gt`Drag layout mode`}
+                    data-sandbox-design-drag-mode
+                    className="ml-1 inline-flex h-7 items-center rounded-lg border border-border/70 bg-muted/50 p-0.5 text-2xs font-medium"
+                  >
+                    <SharedTooltipTrigger
+                      label={gt`Blocks: reorder & style cleanly inside containers`}
+                      render={
+                        <button
+                          type="button"
+                          aria-pressed={dragMode === "blocks"}
+                          onClick={() => setDesignDragMode("blocks")}
+                          className={cn(
+                            "inline-flex h-6 items-center gap-1 rounded-md px-2 transition-colors",
+                            dragMode === "blocks"
+                              ? "bg-card text-foreground shadow-xs"
+                              : "text-muted-foreground hover:text-foreground",
+                          )}
+                        />
+                      }
+                    >
+                      <Rows3Icon className="size-3" />
+                      <span>
+                        <T>Blocks</T>
+                      </span>
+                    </SharedTooltipTrigger>
+                    <SharedTooltipTrigger
+                      label={gt`Freeform: nudge freely with X/Y offsets`}
+                      render={
+                        <button
+                          type="button"
+                          aria-pressed={dragMode === "freeform"}
+                          onClick={() => setDesignDragMode("freeform")}
+                          className={cn(
+                            "inline-flex h-6 items-center gap-1 rounded-md px-2 transition-colors",
+                            dragMode === "freeform"
+                              ? "bg-card text-foreground shadow-xs"
+                              : "text-muted-foreground hover:text-foreground",
+                          )}
+                        />
+                      }
+                    >
+                      <MoveIcon className="size-3" />
+                      <span>
+                        <T>Freeform</T>
+                      </span>
+                    </SharedTooltipTrigger>
+                  </div>
+                ) : null}
+              </>
             ) : null}
 
             <div className="ml-1 inline-flex items-center gap-0.5">
@@ -302,10 +343,10 @@ export function DesignCanvasToolbar({
         )}
       </div>
 
-      <div className="flex min-w-0 items-center justify-center gap-1 [-webkit-app-region:no-drag]">
+      <div className="flex min-w-0 flex-1 items-center justify-center gap-1 [-webkit-app-region:no-drag]">
         {editingUrl ? (
           <form
-            className="flex w-72 items-center gap-1"
+            className="flex w-72 max-w-full min-w-0 items-center gap-1"
             onSubmit={(event) => {
               event.preventDefault();
               const trimmed = displayUrl.trim();
@@ -335,7 +376,7 @@ export function DesignCanvasToolbar({
             />
           </form>
         ) : (
-          <div className="inline-flex h-7 items-center gap-0.5 rounded-lg border border-border/70 bg-background/80 p-0.5">
+          <div className="inline-flex h-7 max-w-full min-w-0 items-center gap-0.5 overflow-hidden rounded-lg border border-border/70 bg-background/80 p-0.5">
             <Menu>
               <MenuTrigger
                 render={
@@ -344,7 +385,7 @@ export function DesignCanvasToolbar({
                     aria-label={
                       activeArtboard ? gt`Switch artboard or route` : gt`Switch page route`
                     }
-                    className="inline-flex h-6 items-center gap-1.5 rounded-md px-2 text-2xs font-medium text-foreground transition-colors hover:bg-muted/70"
+                    className="inline-flex h-6 min-w-0 items-center gap-1.5 rounded-md px-2 text-2xs font-medium text-foreground transition-colors hover:bg-muted/70"
                   />
                 }
               >
@@ -381,9 +422,9 @@ export function DesignCanvasToolbar({
                 <ChevronDownIcon className="size-3 text-muted-foreground" />
               </MenuTrigger>
               <MenuPopup align="center">
-                {workspace.artboards.length > 0 ? (
+                {artboards.length > 0 ? (
                   <>
-                    {workspace.artboards.slice(0, 8).map((artboard) => (
+                    {artboards.slice(0, 8).map((artboard) => (
                       <MenuItem
                         key={artboard.id}
                         onClick={() => requestDesignOpenArtboard(artboard)}
@@ -398,7 +439,7 @@ export function DesignCanvasToolbar({
                     <MenuSeparator />
                   </>
                 ) : null}
-                {workspace.hasProjectWorkspace
+                {hasProjectWorkspace
                   ? routeChoices.map((page) => (
                       <MenuItem
                         key={page.url ?? page.path}
@@ -416,7 +457,7 @@ export function DesignCanvasToolbar({
                 <MenuItem
                   onClick={() =>
                     requestDesignCreateArtboard({
-                      scope: workspace.studioScope,
+                      scope: studioScope,
                       preset: "4:5",
                     })
                   }
@@ -488,13 +529,13 @@ export function DesignCanvasToolbar({
         )}
       </div>
 
-      <div className="flex items-center gap-1.5 [-webkit-app-region:no-drag]">
+      <div className="flex shrink-0 items-center gap-1.5 [-webkit-app-region:no-drag]">
         {activeArtboard && onSelectArtboardViewport ? (
           <div
             role="group"
             aria-label={gt`Artboard size presets`}
             data-sandbox-viewport-presets
-            className="inline-flex h-7 items-center rounded-lg border border-border/70 bg-muted/50 p-0.5 text-2xs font-medium"
+            className="inline-flex h-7 shrink-0 items-center rounded-lg border border-border/70 bg-muted/50 p-0.5 text-2xs font-medium"
           >
             {(
               [
@@ -502,6 +543,7 @@ export function DesignCanvasToolbar({
                 { id: "1:1", label: "1:1" },
                 { id: "4:5", label: "4:5" },
                 { id: "16:9", label: "16:9" },
+                { id: "og", label: "OG" },
                 { id: "a4", label: "A4" },
               ] as const
             ).map((item) => {
@@ -583,7 +625,7 @@ export function DesignCanvasToolbar({
                 <button
                   type="button"
                   aria-label={gt`Export artboard`}
-                  className="inline-flex h-7 items-center gap-1 rounded-lg border border-border/70 bg-muted/50 px-2.5 text-2xs font-medium text-foreground transition-colors hover:border-primary/50 hover:bg-muted"
+                  className="inline-flex h-7 shrink-0 items-center gap-1 rounded-lg border border-border/70 bg-muted/50 px-2.5 text-2xs font-medium text-foreground transition-colors hover:border-primary/50 hover:bg-muted"
                 />
               }
             >
@@ -615,7 +657,7 @@ export function DesignCanvasToolbar({
                 type="button"
                 disabled={agentWorking}
                 onClick={onRefineWithAi}
-                className="inline-flex h-7 items-center gap-1 rounded-lg border border-border/70 bg-muted/50 px-2.5 text-2xs font-medium text-foreground transition-colors hover:border-primary/50 hover:bg-muted disabled:pointer-events-none disabled:opacity-50"
+                className="inline-flex h-7 shrink-0 items-center gap-1 rounded-lg border border-border/70 bg-muted/50 px-2.5 text-2xs font-medium text-foreground transition-colors hover:border-primary/50 hover:bg-muted disabled:pointer-events-none disabled:opacity-50"
               />
             }
           >
@@ -632,7 +674,7 @@ export function DesignCanvasToolbar({
             aria-pressed={fullPreview}
             aria-label={gt`Full-screen live preview`}
             onClick={toggleDesignFullPreview}
-            className="inline-flex h-7 items-center gap-1 rounded-lg border border-border/70 bg-muted/50 px-2.5 text-2xs font-medium text-muted-foreground transition-colors hover:bg-muted hover:text-foreground"
+            className="inline-flex h-7 shrink-0 items-center gap-1 rounded-lg border border-border/70 bg-muted/50 px-2.5 text-2xs font-medium text-muted-foreground transition-colors hover:bg-muted hover:text-foreground"
           >
             <EyeIcon className="size-3.5" />
             <span>

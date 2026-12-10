@@ -6,14 +6,21 @@ import {
   htmlRenderFrameHeight,
   type HtmlRenderReference,
 } from "@t3tools/shared/htmlRender";
+import {
+  requestDesignOpenArtboard,
+  setDesignWorkspaceMode,
+  type DesignArtboardSummary,
+} from "@sandbox/design/react/designWorkspaceStore";
 import { T, useGT, Var } from "gt-react";
-import { Maximize2Icon } from "lucide-react";
+import { Maximize2Icon, PaletteIcon } from "lucide-react";
 import { useEffect, useState } from "react";
 
 import { useAssetUrlRefresh } from "~/assets/assetUrls";
 import { useLongLivedAssetUrl } from "~/assets/longLivedAssetUrls";
+import { readPreparedConnection } from "~/state/session";
 
 import { HtmlRenderDocument } from "../files/BrowserDocumentFrame";
+import { designEndpointUrl, designFetchInit } from "../preview/designFetch";
 import { Button } from "../ui/button";
 import { toastManager } from "../ui/toast";
 import { HtmlRenderDialog } from "./HtmlRenderDialog";
@@ -39,6 +46,7 @@ export function HtmlRenderFrame(props: {
   readonly environmentId: EnvironmentId;
   readonly htmlRender: HtmlRenderReference;
   readonly threadRef: ScopedThreadRef | undefined;
+  readonly workspaceRoot?: string | undefined;
   readonly onFullscreenChange?: (fullscreen: boolean) => void;
 }) {
   const gt = useGT();
@@ -73,7 +81,78 @@ export function HtmlRenderFrame(props: {
   const failed = loaded === null && assetUrl._tag === "Failure";
   const refresh = useAssetUrlRefresh(props.environmentId, resource);
   const [expandedSrc, setExpandedSrc] = useState<string | null>(null);
+  const [openingDesign, setOpeningDesign] = useState(false);
   const { onFullscreenChange } = props;
+
+  const handleEditInDesign = async () => {
+    if (openingDesign) return;
+    const failOpen = (description: string) => {
+      setOpeningDesign(false);
+      toastManager.add({
+        type: "error",
+        title: gt`Could not open in Design Mode`,
+        description,
+      });
+    };
+    const connection = readPreparedConnection(props.environmentId);
+    if (!connection?.httpBaseUrl) {
+      failOpen(gt`Reconnect to the environment and try again.`);
+      return;
+    }
+    setOpeningDesign(true);
+    const targetUrl =
+      loaded !== null && loaded.expiresAt - Date.now() > MIN_URL_LIFE_MS
+        ? src
+        : await refresh().catch(() => null);
+    if (!targetUrl) {
+      failOpen(gt`Page unavailable`);
+      return;
+    }
+    const htmlRes = await fetch(targetUrl).catch(() => null);
+    if (!htmlRes?.ok) {
+      failOpen(gt`Could not read HTML visual.`);
+      return;
+    }
+    const initialHtml = await htmlRes.text().catch(() => null);
+    if (!initialHtml) {
+      failOpen(gt`Could not read HTML visual.`);
+      return;
+    }
+    const authHeaders: Record<string, string> =
+      connection.httpAuthorization?._tag === "Bearer"
+        ? { Authorization: ["Bearer", connection.httpAuthorization.token].join(" ") }
+        : {};
+    const resolvedScope = props.workspaceRoot ? "project" : "studio";
+    const createRes = await fetch(
+      designEndpointUrl(connection.httpBaseUrl, "/api/sandbox-design/artboards"),
+      designFetchInit(
+        {
+          scope: resolvedScope,
+          ...(props.workspaceRoot ? { workspaceRoot: props.workspaceRoot } : {}),
+          preset: "custom",
+          title: title || gt`Visual`,
+          width: Math.max(240, Math.min(2400, Math.round(width || HTML_RENDER_COLUMN_WIDTH))),
+          height: Math.max(240, Math.min(2400, Math.round(height || 640))),
+          initialHtml,
+        },
+        authHeaders,
+      ),
+    ).catch(() => null);
+    const data = createRes
+      ? ((await createRes.json().catch(() => null)) as {
+          readonly ok?: boolean;
+          readonly artboard?: DesignArtboardSummary;
+          readonly error?: string;
+        } | null)
+      : null;
+    if (!createRes?.ok || !data?.ok || !data.artboard) {
+      failOpen(data?.error ?? gt`Could not open artboard in Design Mode.`);
+      return;
+    }
+    setOpeningDesign(false);
+    requestDesignOpenArtboard(data.artboard);
+    setDesignWorkspaceMode("design");
+  };
   // Tied to the viewer's lifetime: unmounting while expanded must still release
   // the timeline's follow pin, which a close handler alone never reaches.
   const expanded = expandedSrc !== null;
@@ -100,7 +179,19 @@ export function HtmlRenderFrame(props: {
             }}
             onFullscreenChange={onFullscreenChange}
           />
-          <div className="absolute end-2 top-2 flex gap-1 opacity-0 transition-opacity duration-150 focus-within:opacity-100 group-hover/html-render:opacity-100 pointer-coarse:opacity-100">
+          <div className="absolute end-2 top-2 flex items-center gap-1 opacity-90 transition-opacity duration-150 focus-within:opacity-100 group-hover/html-render:opacity-100">
+            <Button
+              type="button"
+              size="xs"
+              variant="glass"
+              disabled={openingDesign}
+              onClick={() => void handleEditInDesign()}
+            >
+              <PaletteIcon />
+              <span>
+                <T>Edit in Design</T>
+              </span>
+            </Button>
             <SharedTooltipTrigger
               render={
                 <Button

@@ -398,6 +398,7 @@ export function HtmlRenderTimelineRow({
         environmentId={ctx.activeThreadEnvironmentId}
         htmlRender={row.htmlRender}
         threadRef={ctx.threadRef ?? undefined}
+        workspaceRoot={ctx.workspaceRoot ?? undefined}
         onFullscreenChange={onFullscreenChange}
       />
     </div>

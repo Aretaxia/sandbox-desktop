@@ -2508,4 +2508,40 @@ describe("PreviewManager", () => {
       }),
     ),
   );
+
+  effectIt.effect(
+    "throttles hidden desktop tabs and pauses active Design mode observers until shown",
+    () =>
+      withManager((manager) =>
+        Effect.gen(function* () {
+          const wc = makeTestPreviewWebContents(
+            async () =>
+              ({
+                toBitmap: () => Buffer.alloc(0),
+                toJPEG: () => Buffer.from(""),
+                getSize: () => ({ width: 800, height: 600 }),
+              }) satisfies TestCapturedPreviewImage,
+            77,
+          );
+          fromId.mockReturnValue(wc);
+          yield* manager.createTab("tab_hidden_design");
+          yield* manager.registerWebview("tab_hidden_design", wc.id);
+          yield* manager.designSetMode("tab_hidden_design", true, "freeform");
+
+          yield* manager.setShown("tab_hidden_design", false);
+          expect(wc.setBackgroundThrottling).toHaveBeenCalledWith(true);
+          expect(webviewSend).toHaveBeenCalledWith("preview:design-mode", {
+            active: false,
+            dragMode: "freeform",
+          });
+
+          webviewSend.mockClear();
+          yield* manager.setShown("tab_hidden_design", true);
+          expect(webviewSend).toHaveBeenCalledWith("preview:design-mode", {
+            active: true,
+            dragMode: "freeform",
+          });
+        }),
+      ),
+  );
 });

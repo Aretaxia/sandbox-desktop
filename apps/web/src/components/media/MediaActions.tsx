@@ -2,8 +2,11 @@ import { GENERIC_MIME_TYPES, imageMimeTypeFromBytes } from "@t3tools/shared/imag
 import { thrownErrorMessage } from "@t3tools/client-runtime/errors";
 import {
   requestDesignCreateArtboard,
+  requestDesignOpenArtboard,
   setDesignWorkspaceMode,
+  type DesignArtboardSummary,
 } from "@sandbox/design/react/designWorkspaceStore";
+import { designEndpointUrl, designFetchInit } from "../preview/designFetch";
 import { contextMenuSourceOf } from "../../contextMenuSource";
 import {
   formatFilePathForClipboard,
@@ -47,6 +50,9 @@ export interface MediaActionSource {
   readonly copyImageSrc?: string;
   readonly reference?: MediaReference;
   readonly asset?: { readonly environmentId: EnvironmentId; readonly resource: AssetResource };
+  readonly environmentId?: EnvironmentId;
+  readonly workspaceRoot?: string | undefined;
+  readonly htmlSourcePath?: string | undefined;
   readonly onOpenFile?: () => void;
 }
 
@@ -137,6 +143,49 @@ export function useMediaActions(source: MediaActionSource) {
     return new File([blob], mediaFileName(source), { type: sniffedType ?? reportedType });
   };
   const editInDesignMode = async () => {
+    const resolvedEnvId = source.environmentId ?? source.asset?.environmentId ?? null;
+    const imagePath = source.reference?.kind === "file" ? source.reference.path : undefined;
+    const title = mediaFileName(source).replace(/\.[^.]+$/, "") || "Poster";
+    const resolvedScope = source.workspaceRoot ? ("project" as const) : ("studio" as const);
+
+    if (resolvedEnvId && (imagePath || source.htmlSourcePath)) {
+      const connection = readPreparedConnection(resolvedEnvId);
+      if (connection?.httpBaseUrl) {
+        const authHeaders: Record<string, string> =
+          connection.httpAuthorization?._tag === "Bearer"
+            ? { Authorization: ["Bearer", connection.httpAuthorization.token].join(" ") }
+            : {};
+        const resolved = await fetch(
+          designEndpointUrl(connection.httpBaseUrl, "/api/sandbox-design/artboards/resolve-source"),
+          designFetchInit(
+            {
+              scope: resolvedScope,
+              ...(source.workspaceRoot ? { workspaceRoot: source.workspaceRoot } : {}),
+              ...(imagePath ? { imagePath } : {}),
+              ...(source.htmlSourcePath ? { htmlSourcePath: source.htmlSourcePath } : {}),
+              title,
+            },
+            authHeaders,
+          ),
+        )
+          .then(async (res) =>
+            res.ok
+              ? ((await res.json().catch(() => null)) as {
+                  readonly ok?: boolean;
+                  readonly matched?: boolean;
+                  readonly artboard?: DesignArtboardSummary;
+                } | null)
+              : null,
+          )
+          .catch(() => null);
+        if (resolved?.ok && resolved.matched && resolved.artboard) {
+          requestDesignOpenArtboard(resolved.artboard);
+          setDesignWorkspaceMode("design");
+          return;
+        }
+      }
+    }
+
     const url = await actionUrl();
     const blob = await readMediaBlob(url);
     const dataUrl = await new Promise<string>((resolve, reject) => {
@@ -160,8 +209,8 @@ export function useMediaActions(source: MediaActionSource) {
       img.onerror = () => resolve(null);
       img.src = dataUrl;
     });
-    const title = mediaFileName(source).replace(/\.[^.]+$/, "") || "Poster";
     requestDesignCreateArtboard({
+      scope: resolvedScope,
       title,
       preset: "custom",
       width: dims ? Math.max(240, Math.min(2400, dims.width)) : 1080,
@@ -237,7 +286,7 @@ export function MediaActions({
         });
         items.push({
           id: "edit-in-design-mode",
-          label: m(msg("Edit in Design Mode")),
+          label: m(msg("Edit in Design")),
           disabled: unavailable,
         });
       }

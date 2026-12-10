@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vite-plus/test";
-import { reorderSibling, reorderSiblingToIndex } from "./move-node";
+import { insertSnippetAt, reorderSibling, reorderSiblingToIndex } from "./move-node";
 
 const JSX = `export function Card() {
   return (
@@ -158,6 +158,57 @@ describe("reorderSiblingToIndex", () => {
       { file: "src/List.tsx", line: 5, col: 9 },
       0,
       1,
+    );
+    expect(result.ok).toBe(false);
+    if (!result.ok) {
+      expect(result.reason).toContain(".map()");
+    }
+  });
+});
+
+describe("insertSnippetAt", () => {
+  it("inserts an indented JSX snippet after a target sibling", async () => {
+    const result = await insertSnippetAt(
+      async () => JSX,
+      { file: "src/Card.tsx", line: 4, col: 7 },
+      "<span>Inserted</span>",
+      "after",
+    );
+    expect(result.ok).toBe(true);
+    if (!result.ok) return;
+    expect(result.change.after).toBe(`export function Card() {
+  return (
+    <section>
+      <h1>Title</h1>
+      <span>Inserted</span>
+      <p>Body</p>
+      <button>Action</button>
+    </section>
+  );
+}
+`);
+  });
+
+  it("inserts an indented snippet inside a container element", async () => {
+    const result = await insertSnippetAt(
+      async () => JSX,
+      { file: "src/Card.tsx", line: 3, col: 5 },
+      "<span>Inside</span>",
+      "inside",
+    );
+    expect(result.ok).toBe(true);
+    if (!result.ok) return;
+    expect(result.change.after).toContain(
+      "      <button>Action</button>\n      <span>Inside</span>\n    </section>",
+    );
+  });
+
+  it("refuses inserting inside elements rendered by .map()", async () => {
+    const result = await insertSnippetAt(
+      async () => MAPPED,
+      { file: "src/List.tsx", line: 5, col: 9 },
+      "<li>New</li>",
+      "after",
     );
     expect(result.ok).toBe(false);
     if (!result.ok) {

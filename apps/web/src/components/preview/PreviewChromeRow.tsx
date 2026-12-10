@@ -4,6 +4,7 @@ import {
   ArrowRight,
   Camera,
   ExternalLink,
+  FileImage,
   MousePointerClick,
   PictureInPicture2,
 } from "lucide-react";
@@ -50,6 +51,14 @@ interface Props {
   pickDisabledReason?: string | undefined;
   trailingActions?: ReactNode;
   leadingActions?: ReactNode;
+  artboardHeader?:
+    | {
+        readonly title: string;
+        readonly width: number;
+        readonly height: number;
+        readonly onFit?: (() => void) | undefined;
+      }
+    | undefined;
 }
 
 const NOOP = () => {};
@@ -80,6 +89,7 @@ export function PreviewChromeRow({
   pickDisabledReason,
   trailingActions,
   leadingActions,
+  artboardHeader,
 }: Props) {
   const gt = useGT();
   const [draft, setDraft] = useState(url);
@@ -101,44 +111,48 @@ export function PreviewChromeRow({
         data-surface-subheader
       >
         <div className="flex items-center gap-0.5" role="group" aria-label={gt`Navigation`}>
-          <SharedTooltipTrigger
-            render={
-              <Button
-                variant="ghost"
-                size="icon-xs"
-                onClick={canGoBack ? onBack : NOOP}
-                disabled={!canGoBack}
-                aria-label={gt({ context: "browser navigation" })`Back`}
-                type="button"
-              />
-            }
-            label={
-              <>
-                <T context="browser navigation">Back</T>
-              </>
-            }
-          >
-            <ArrowLeft />
-          </SharedTooltipTrigger>
-          <SharedTooltipTrigger
-            render={
-              <Button
-                variant="ghost"
-                size="icon-xs"
-                onClick={canGoForward ? onForward : NOOP}
-                disabled={!canGoForward}
-                aria-label={gt({ context: "browser navigation" })`Forward`}
-                type="button"
-              />
-            }
-            label={
-              <>
-                <T context="browser navigation">Forward</T>
-              </>
-            }
-          >
-            <ArrowRight />
-          </SharedTooltipTrigger>
+          {!artboardHeader ? (
+            <>
+              <SharedTooltipTrigger
+                render={
+                  <Button
+                    variant="ghost"
+                    size="icon-xs"
+                    onClick={canGoBack ? onBack : NOOP}
+                    disabled={!canGoBack}
+                    aria-label={gt({ context: "browser navigation" })`Back`}
+                    type="button"
+                  />
+                }
+                label={
+                  <>
+                    <T context="browser navigation">Back</T>
+                  </>
+                }
+              >
+                <ArrowLeft />
+              </SharedTooltipTrigger>
+              <SharedTooltipTrigger
+                render={
+                  <Button
+                    variant="ghost"
+                    size="icon-xs"
+                    onClick={canGoForward ? onForward : NOOP}
+                    disabled={!canGoForward}
+                    aria-label={gt({ context: "browser navigation" })`Forward`}
+                    type="button"
+                  />
+                }
+                label={
+                  <>
+                    <T context="browser navigation">Forward</T>
+                  </>
+                }
+              >
+                <ArrowRight />
+              </SharedTooltipTrigger>
+            </>
+          ) : null}
           <SharedTooltipTrigger
             render={
               <Button
@@ -158,72 +172,100 @@ export function PreviewChromeRow({
 
         {leadingActions}
 
-        <InputGroup variant="ghost" className="group/address h-7 flex-1">
-          <Tooltip>
-            <TooltipTrigger
-              render={
-                <InputGroupInput
-                  ref={inputRef}
-                  value={inputFocused ? draft : url}
-                  onChange={(event) => setDraft(event.target.value)}
-                  onFocus={() => {
-                    setDraft(url);
-                    setInputFocused(true);
-                    queueMicrotask(() => inputRef.current?.select());
-                  }}
-                  onBlur={() => {
-                    setInputFocused(false);
-                  }}
-                  onKeyDown={(event) => {
-                    if (event.nativeEvent.isComposing || event.keyCode === 229) {
-                      // A trusted Enter would still submit the form implicitly.
-                      if (event.key === "Enter") event.preventDefault();
-                      return;
-                    }
-                    if (event.key === "Enter") submit(event);
-                    if (event.key === "Escape") {
-                      event.preventDefault();
-                      setDraft(url);
-                      inputRef.current?.blur();
-                    }
-                  }}
-                  placeholder={gt`Search or enter URL`}
-                  aria-label={gt`Search or enter URL`}
-                  data-workspace-focus-default
-                  spellCheck={false}
-                  disabled={inputDisabled}
-                  data-preview-url-input
-                  size="sm"
-                />
-              }
-            />
-          </Tooltip>
-          {onOpenInBrowser && !inputFocused ? (
-            <InputGroupAddon align="inline-end">
-              {}
-              <span className="pointer-events-none flex opacity-0 transition-opacity focus-within:pointer-events-auto focus-within:opacity-100 group-hover/address:pointer-events-auto group-hover/address:opacity-100">
-                <SharedTooltipTrigger
-                  render={
-                    <Button
-                      variant="ghost"
-                      size="icon-xs"
-                      onClick={onOpenInBrowser}
-                      aria-label={gt`Open in system browser`}
-                      type="button"
-                    />
-                  }
-                  label={
-                    <>
-                      <T>Open in system browser</T>
-                    </>
-                  }
+        {artboardHeader ? (
+          <div
+            data-sandbox-build-artboard-bar
+            className="flex h-7 min-w-0 flex-1 items-center gap-2 rounded-md border border-border/60 bg-muted/40 px-2"
+          >
+            <FileImage className="size-3.5 shrink-0 text-primary" />
+            <span className="min-w-0 truncate text-xs font-medium text-foreground">
+              {artboardHeader.title}
+            </span>
+            <span className="shrink-0 font-mono text-3xs text-muted-foreground">
+              {artboardHeader.width}×{artboardHeader.height}
+            </span>
+            {artboardHeader.onFit ? (
+              <div className="ml-auto shrink-0">
+                <Button
+                  type="button"
+                  variant="ghost-muted"
+                  size="xs"
+                  onClick={artboardHeader.onFit}
+                  aria-label={gt`Fit artboard to panel`}
                 >
-                  <ExternalLink />
-                </SharedTooltipTrigger>
-              </span>
-            </InputGroupAddon>
-          ) : null}
-        </InputGroup>
+                  <T>Fit</T>
+                </Button>
+              </div>
+            ) : null}
+          </div>
+        ) : (
+          <InputGroup variant="ghost" className="group/address h-7 flex-1">
+            <Tooltip>
+              <TooltipTrigger
+                render={
+                  <InputGroupInput
+                    ref={inputRef}
+                    value={inputFocused ? draft : url}
+                    onChange={(event) => setDraft(event.target.value)}
+                    onFocus={() => {
+                      setDraft(url);
+                      setInputFocused(true);
+                      queueMicrotask(() => inputRef.current?.select());
+                    }}
+                    onBlur={() => {
+                      setInputFocused(false);
+                    }}
+                    onKeyDown={(event) => {
+                      if (event.nativeEvent.isComposing || event.keyCode === 229) {
+                        // A trusted Enter would still submit the form implicitly.
+                        if (event.key === "Enter") event.preventDefault();
+                        return;
+                      }
+                      if (event.key === "Enter") submit(event);
+                      if (event.key === "Escape") {
+                        event.preventDefault();
+                        setDraft(url);
+                        inputRef.current?.blur();
+                      }
+                    }}
+                    placeholder={gt`Search or enter URL`}
+                    aria-label={gt`Search or enter URL`}
+                    data-workspace-focus-default
+                    spellCheck={false}
+                    disabled={inputDisabled}
+                    data-preview-url-input
+                    size="sm"
+                  />
+                }
+              />
+            </Tooltip>
+            {onOpenInBrowser && !inputFocused ? (
+              <InputGroupAddon align="inline-end">
+                {}
+                <span className="pointer-events-none flex opacity-0 transition-opacity focus-within:pointer-events-auto focus-within:opacity-100 group-hover/address:pointer-events-auto group-hover/address:opacity-100">
+                  <SharedTooltipTrigger
+                    render={
+                      <Button
+                        variant="ghost"
+                        size="icon-xs"
+                        onClick={onOpenInBrowser}
+                        aria-label={gt`Open in system browser`}
+                        type="button"
+                      />
+                    }
+                    label={
+                      <>
+                        <T>Open in system browser</T>
+                      </>
+                    }
+                  >
+                    <ExternalLink />
+                  </SharedTooltipTrigger>
+                </span>
+              </InputGroupAddon>
+            ) : null}
+          </InputGroup>
+        )}
 
         {onPickElement ? (
           <SharedTooltipTrigger

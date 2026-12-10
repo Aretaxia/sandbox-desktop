@@ -599,8 +599,12 @@ contextBridge.exposeInMainWorld("desktopBridge", {
         }),
       getLayers: (tabId) =>
         ipcRenderer.invoke(IpcChannels.PREVIEW_DESIGN_GET_LAYERS_CHANNEL, { tabId }),
-      selectElement: (tabId, selector) =>
-        ipcRenderer.invoke(IpcChannels.PREVIEW_DESIGN_SELECT_ELEMENT_CHANNEL, { tabId, selector }),
+      selectElement: (tabId, selector, options) =>
+        ipcRenderer.invoke(IpcChannels.PREVIEW_DESIGN_SELECT_ELEMENT_CHANNEL, {
+          tabId,
+          selector,
+          ...(options?.skipScroll !== undefined ? { skipScroll: options.skipScroll } : {}),
+        }),
       mutateElement: (tabId, mutation) =>
         ipcRenderer.invoke(IpcChannels.PREVIEW_DESIGN_MUTATE_ELEMENT_CHANNEL, { tabId, mutation }),
       onElementSelected: (listener) => {

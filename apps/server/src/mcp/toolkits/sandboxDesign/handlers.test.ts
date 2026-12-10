@@ -15,6 +15,7 @@ import * as Layer from "effect/Layer";
 import * as Path from "effect/Path";
 import * as Stream from "effect/Stream";
 
+import * as HtmlRender from "../../../htmlRender/HtmlRender.ts";
 import * as ThreadManagementService from "../../../orchestration-v2/ThreadManagementService.ts";
 import * as Preview from "../../../preview/Manager.ts";
 import * as SandboxDesignService from "../../../preview/SandboxDesignService.ts";
@@ -183,6 +184,29 @@ const makeTestHarness = Effect.fn("test.makeSandboxDesignHarness")(function* (in
     }),
   });
 
+  const mockHtmlRender = Layer.mock(HtmlRender.HtmlRender)({
+    cropImageRegions: (cropInput) =>
+      Effect.succeed({
+        width: cropInput.width,
+        height: cropInput.height,
+        crops: cropInput.boxes.map((box) => ({
+          id: box.id,
+          x: box.x,
+          y: box.y,
+          width: box.width,
+          height: box.height,
+          pngBase64:
+            "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=",
+        })),
+        ...(cropInput.cleanPlate
+          ? {
+              cleanPlateBase64:
+                "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=",
+            }
+          : {}),
+      }),
+  });
+
   const layerDependencies = Layer.mergeAll(
     NodeServices.layer,
     platformLayer,
@@ -192,6 +216,7 @@ const makeTestHarness = Effect.fn("test.makeSandboxDesignHarness")(function* (in
     mockThreads,
     mockProjects,
     mockSettings,
+    mockHtmlRender,
     Layer.succeed(SandboxDesignService.SandboxDesignService, designService),
     Layer.succeed(McpInvocationContext.McpInvocationContext, scope),
   );
@@ -486,4 +511,80 @@ it.effect("control guides when no preview tab is open and auto-opens when url is
       String((unreachable.at(-1)?.result as { message?: string } | undefined)?.message),
     ).toContain("Dev server is not reachable at http://127.0.0.1:1");
   }).pipe(Effect.provide(NodeServices.layer)),
+);
+
+it.effect(
+  "decompose_image crops photo bboxes into assets, writes clean-plate, and builds layered HTML",
+  () =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const path = yield* Path.Path;
+      const tempDir = yield* fs.makeTempDirectoryScoped({ prefix: "sandbox-design-decompose-" });
+      const harness = yield* makeTestHarness({ workspaceRoot: tempDir });
+      const tinyPng = Buffer.from(
+        "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=",
+        "base64",
+      );
+      const imagePath = path.join(tempDir, "poster.png");
+      yield* fs.writeFile(imagePath, tinyPng);
+
+      const res = yield* harness.call("sandbox_design_decompose_image", {
+        scope: "project",
+        imagePath,
+        title: "Decomposed Poster",
+        width: 1080,
+        height: 1350,
+        backgroundColor: "#f8fafc",
+        cleanPlate: true,
+        layers: [
+          {
+            id: "hero-photo",
+            kind: "image",
+            x: 80,
+            y: 120,
+            width: 920,
+            height: 520,
+            borderRadius: "24px",
+          },
+          {
+            kind: "heading",
+            x: 80,
+            y: 700,
+            width: 920,
+            height: 120,
+            text: "Summer Release",
+            fontSize: 56,
+            color: "#0f172a",
+          },
+          {
+            kind: "button",
+            x: 80,
+            y: 860,
+            width: 240,
+            height: 56,
+            text: "Explore",
+          },
+        ],
+      });
+
+      const payload = res.at(-1)?.result as {
+        ok?: boolean;
+        fileName?: string;
+        layerCount?: number;
+        assetPaths?: string[];
+      };
+      expect(payload.ok).toBe(true);
+      expect(payload.layerCount).toBe(3);
+      expect(payload.assetPaths?.length).toBe(2);
+
+      const doc = yield* harness.designService.readArtboardDocument({
+        scope: "project",
+        fileName: payload.fileName!,
+        workspaceRoot: tempDir,
+      });
+      expect(doc.content).toContain("Summer Release");
+      expect(doc.content).toContain("<button");
+      expect(doc.content).toContain('data-sandbox-layer-kind="clean-plate"');
+      expect(doc.content).toContain('data-sandbox-layer-kind="image"');
+    }).pipe(Effect.provide(NodeServices.layer)),
 );

@@ -116,6 +116,7 @@ export interface DesignWorkspaceState {
   readonly interactionMode: SandboxDesignInteractionMode;
   readonly dragMode: SandboxDesignDragMode;
   readonly fullPreview: boolean;
+  readonly hasActiveCanvas: boolean;
   readonly selectedElement: DesignSelectedElement | null;
   readonly layers: ReadonlyArray<DesignLayerNode>;
   readonly pages: ReadonlyArray<DesignPageEntry>;
@@ -138,28 +139,95 @@ const INITIAL_AI_REVIEW: DesignAiReviewState = {
   baselineDiff: "",
 };
 
+type ScopedDesignSlice = Omit<DesignWorkspaceState, "mode">;
+
+function createEmptyScopedSlice(): ScopedDesignSlice {
+  return {
+    interactionMode: "design",
+    dragMode: "blocks",
+    fullPreview: false,
+    hasActiveCanvas: false,
+    selectedElement: null,
+    layers: [],
+    pages: [],
+    activeUrl: null,
+    hasProjectWorkspace: false,
+    studioScope: "project",
+    artboards: [],
+    activeArtboard: null,
+    agentWorking: false,
+    aiReview: INITIAL_AI_REVIEW,
+    undoStack: [],
+    redoStack: [],
+  };
+}
+
+export interface DesignSelectedSummary {
+  readonly selector: string | null;
+  readonly label: string | null;
+  readonly displayName: string | null;
+  readonly tagName: string | null;
+  readonly imageSrc: string | null;
+  readonly source: DesignSelectedElement["source"] | null;
+}
+
+export interface DesignInsertOptions {
+  readonly dropX?: number;
+  readonly dropY?: number;
+  readonly imageSrc?: string;
+  readonly text?: string;
+  readonly place?: "before" | "after" | "inside";
+}
+
+const DEFAULT_SCOPE_KEY = "__default__";
+let currentScopeKey = DEFAULT_SCOPE_KEY;
+const scopedSnapshots = new Map<string, ScopedDesignSlice>();
+
 let state: DesignWorkspaceState = {
   mode: "code",
-  interactionMode: "design",
-  dragMode: "blocks",
-  fullPreview: false,
-  selectedElement: null,
-  layers: [],
-  pages: [],
-  activeUrl: null,
-  hasProjectWorkspace: false,
-  studioScope: "project",
-  artboards: [],
-  activeArtboard: null,
-  agentWorking: false,
-  aiReview: INITIAL_AI_REVIEW,
-  undoStack: [],
-  redoStack: [],
+  ...createEmptyScopedSlice(),
 };
+
+let selectedSummaryCache: DesignSelectedSummary | null = null;
+
+function syncSelectedSummary(nextSelected: DesignSelectedElement | null): void {
+  if (!nextSelected) {
+    selectedSummaryCache = null;
+    return;
+  }
+  const nextSelector = nextSelected.selector ?? null;
+  const nextLabel = nextSelected.label ?? null;
+  const nextDisplayName = nextSelected.displayName ?? null;
+  const nextTagName = nextSelected.tagName ?? null;
+  const nextImageSrc = nextSelected.imageSrc ?? null;
+  const nextSource = nextSelected.source ?? null;
+  if (
+    selectedSummaryCache &&
+    selectedSummaryCache.selector === nextSelector &&
+    selectedSummaryCache.label === nextLabel &&
+    selectedSummaryCache.displayName === nextDisplayName &&
+    selectedSummaryCache.tagName === nextTagName &&
+    selectedSummaryCache.imageSrc === nextImageSrc &&
+    selectedSummaryCache.source?.file === nextSource?.file &&
+    selectedSummaryCache.source?.line === nextSource?.line
+  ) {
+    return;
+  }
+  selectedSummaryCache = {
+    selector: nextSelector,
+    label: nextLabel,
+    displayName: nextDisplayName,
+    tagName: nextTagName,
+    imageSrc: nextImageSrc,
+    source: nextSource,
+  };
+}
 
 const listeners = new Set<() => void>();
 const navigateListeners = new Set<(urlOrPath: string) => void>();
-const insertListeners = new Set<(elementKind: string, promptHint: string) => void>();
+const insertListeners = new Set<
+  (elementKind: string, promptHint: string, options?: DesignInsertOptions) => void
+>();
 const promptListeners = new Set<(prompt: string) => void>();
 const layersRefreshListeners = new Set<() => void>();
 export interface PendingDesignCreateArtboardInput {
@@ -176,8 +244,10 @@ const modeChangeListeners = new Set<(mode: SandboxWorkspaceMode) => void>();
 const createArtboardListeners = new Set<(input: PendingDesignCreateArtboardInput) => void>();
 let pendingCreateArtboard: PendingDesignCreateArtboardInput | null = null;
 const openArtboardListeners = new Set<(artboard: DesignArtboardSummary) => void>();
+let pendingOpenArtboard: DesignArtboardSummary | null = null;
 const deleteArtboardListeners = new Set<(artboard: DesignArtboardSummary) => void>();
 const exportArtboardListeners = new Set<(format: DesignArtboardExportFormat) => void>();
+const decomposeLayersListeners = new Set<(options: { readonly cleanPlate: boolean }) => void>();
 const layerActionListeners = new Set<(selector: string, action: DesignLayerActionKind) => void>();
 
 function emit(): void {
@@ -195,6 +265,42 @@ function subscribe(listener: () => void): () => void {
 
 export function getDesignWorkspaceState(): DesignWorkspaceState {
   return state;
+}
+
+export function setDesignWorkspaceScope(scopeKey: string | null): void {
+  const nextKey = scopeKey?.trim() || DEFAULT_SCOPE_KEY;
+  if (nextKey === currentScopeKey) return;
+  const { mode, ...currentSlice } = state;
+  scopedSnapshots.set(currentScopeKey, currentSlice);
+  currentScopeKey = nextKey;
+  const restored = scopedSnapshots.get(nextKey) ?? createEmptyScopedSlice();
+  state = { mode, ...restored };
+  syncSelectedSummary(state.selectedElement);
+  emit();
+}
+
+export function clearDesignCanvasDocumentState(): void {
+  if (
+    state.selectedElement === null &&
+    state.layers.length === 0 &&
+    state.pages.length === 0 &&
+    state.activeUrl === null &&
+    state.activeArtboard === null &&
+    state.hasActiveCanvas === false
+  ) {
+    return;
+  }
+  state = {
+    ...state,
+    selectedElement: null,
+    layers: [],
+    pages: [],
+    activeUrl: null,
+    activeArtboard: null,
+    hasActiveCanvas: false,
+  };
+  syncSelectedSummary(null);
+  emit();
 }
 
 export function getDesignWorkspaceMode(): SandboxWorkspaceMode {
@@ -231,6 +337,12 @@ export function setDesignDragMode(next: SandboxDesignDragMode): void {
   emit();
 }
 
+export function setDesignHasActiveCanvas(hasActiveCanvas: boolean): void {
+  if (state.hasActiveCanvas === hasActiveCanvas) return;
+  state = { ...state, hasActiveCanvas };
+  emit();
+}
+
 export function setDesignFullPreview(next: boolean): void {
   if (state.fullPreview === next) return;
   state = { ...state, fullPreview: next };
@@ -244,15 +356,18 @@ export function toggleDesignFullPreview(): void {
 export function setDesignSelectedElement(next: DesignSelectedElement | null): void {
   if (state.selectedElement === next) return;
   state = { ...state, selectedElement: next };
+  syncSelectedSummary(next);
   emit();
 }
 
 export function setDesignLayers(layers: ReadonlyArray<DesignLayerNode>): void {
+  if (state.layers === layers || (state.layers.length === 0 && layers.length === 0)) return;
   state = { ...state, layers };
   emit();
 }
 
 export function setDesignPages(pages: ReadonlyArray<DesignPageEntry>): void {
+  if (state.pages === pages || (state.pages.length === 0 && pages.length === 0)) return;
   state = { ...state, pages };
   emit();
 }
@@ -278,6 +393,9 @@ export function setDesignStudioScope(studioScope: DesignArtboardScope): void {
 }
 
 export function setDesignArtboards(artboards: ReadonlyArray<DesignArtboardSummary>): void {
+  if (state.artboards === artboards || (state.artboards.length === 0 && artboards.length === 0)) {
+    return;
+  }
   state = { ...state, artboards };
   emit();
 }
@@ -340,14 +458,18 @@ export function subscribeDesignNavigate(listener: (urlOrPath: string) => void): 
   };
 }
 
-export function requestDesignInsert(elementKind: string, promptHint: string): void {
+export function requestDesignInsert(
+  elementKind: string,
+  promptHint: string,
+  options?: DesignInsertOptions,
+): void {
   for (const listener of insertListeners) {
-    listener(elementKind, promptHint);
+    listener(elementKind, promptHint, options);
   }
 }
 
 export function subscribeDesignInsert(
-  listener: (elementKind: string, promptHint: string) => void,
+  listener: (elementKind: string, promptHint: string, options?: DesignInsertOptions) => void,
 ): () => void {
   insertListeners.add(listener);
   return () => {
@@ -458,9 +580,20 @@ export function subscribeDesignCreateArtboard(
 }
 
 export function requestDesignOpenArtboard(artboard: DesignArtboardSummary): void {
+  if (openArtboardListeners.size === 0) {
+    pendingOpenArtboard = artboard;
+    return;
+  }
+  pendingOpenArtboard = null;
   for (const listener of openArtboardListeners) {
     listener(artboard);
   }
+}
+
+export function consumePendingDesignOpenArtboard(): DesignArtboardSummary | null {
+  const pending = pendingOpenArtboard;
+  pendingOpenArtboard = null;
+  return pending;
 }
 
 export function subscribeDesignOpenArtboard(
@@ -469,6 +602,24 @@ export function subscribeDesignOpenArtboard(
   openArtboardListeners.add(listener);
   return () => {
     openArtboardListeners.delete(listener);
+  };
+}
+
+export function requestDesignDecomposeLayers(
+  options: { readonly cleanPlate?: boolean } = {},
+): void {
+  const payload = { cleanPlate: options.cleanPlate !== false };
+  for (const listener of decomposeLayersListeners) {
+    listener(payload);
+  }
+}
+
+export function subscribeDesignDecomposeLayers(
+  listener: (options: { readonly cleanPlate: boolean }) => void,
+): () => void {
+  decomposeLayersListeners.add(listener);
+  return () => {
+    decomposeLayersListeners.delete(listener);
   };
 }
 
@@ -541,6 +692,14 @@ export function useDesignDragMode(): SandboxDesignDragMode {
   );
 }
 
+export function useDesignHasActiveCanvas(): boolean {
+  return useSyncExternalStore(
+    subscribe,
+    () => state.hasActiveCanvas,
+    () => state.hasActiveCanvas,
+  );
+}
+
 export function useDesignFullPreview(): boolean {
   return useSyncExternalStore(
     subscribe,
@@ -554,5 +713,116 @@ export function useDesignSelectedElement(): DesignSelectedElement | null {
     subscribe,
     () => state.selectedElement,
     () => state.selectedElement,
+  );
+}
+
+export function useDesignSelectedSummary(): DesignSelectedSummary | null {
+  return useSyncExternalStore(
+    subscribe,
+    () => selectedSummaryCache,
+    () => selectedSummaryCache,
+  );
+}
+
+export function useDesignLayers(): ReadonlyArray<DesignLayerNode> {
+  return useSyncExternalStore(
+    subscribe,
+    () => state.layers,
+    () => state.layers,
+  );
+}
+
+export function useDesignPages(): ReadonlyArray<DesignPageEntry> {
+  return useSyncExternalStore(
+    subscribe,
+    () => state.pages,
+    () => state.pages,
+  );
+}
+
+export function useDesignActiveUrl(): string | null {
+  return useSyncExternalStore(
+    subscribe,
+    () => state.activeUrl,
+    () => state.activeUrl,
+  );
+}
+
+export function useDesignHasProjectWorkspace(): boolean {
+  return useSyncExternalStore(
+    subscribe,
+    () => state.hasProjectWorkspace,
+    () => state.hasProjectWorkspace,
+  );
+}
+
+export function useDesignStudioScope(): DesignArtboardScope {
+  return useSyncExternalStore(
+    subscribe,
+    () => state.studioScope,
+    () => state.studioScope,
+  );
+}
+
+export function useDesignArtboards(): ReadonlyArray<DesignArtboardSummary> {
+  return useSyncExternalStore(
+    subscribe,
+    () => state.artboards,
+    () => state.artboards,
+  );
+}
+
+export function useDesignActiveArtboard(): DesignArtboardSummary | null {
+  return useSyncExternalStore(
+    subscribe,
+    () => state.activeArtboard,
+    () => state.activeArtboard,
+  );
+}
+
+export function useDesignAgentWorking(): boolean {
+  return useSyncExternalStore(
+    subscribe,
+    () => state.agentWorking,
+    () => state.agentWorking,
+  );
+}
+
+export function useDesignAiReview(): DesignAiReviewState {
+  return useSyncExternalStore(
+    subscribe,
+    () => state.aiReview,
+    () => state.aiReview,
+  );
+}
+
+export function useDesignCanUndo(): boolean {
+  return useSyncExternalStore(
+    subscribe,
+    () => state.undoStack.length > 0,
+    () => state.undoStack.length > 0,
+  );
+}
+
+export function useDesignCanRedo(): boolean {
+  return useSyncExternalStore(
+    subscribe,
+    () => state.redoStack.length > 0,
+    () => state.redoStack.length > 0,
+  );
+}
+
+export function useDesignIsLayerSelected(
+  selector: string | null | undefined,
+  label: string,
+): boolean {
+  return useSyncExternalStore(
+    subscribe,
+    () => {
+      const selected = state.selectedElement;
+      if (!selected) return false;
+      return selector ? selected.selector === selector : selected.label === label;
+    },
+    () => false,
   );
 }

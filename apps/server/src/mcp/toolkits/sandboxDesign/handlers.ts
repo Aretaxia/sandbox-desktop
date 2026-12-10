@@ -1,4 +1,4 @@
-import * as net from "node:net";
+import * as NodeNet from "node:net";
 import {
   OrchestratorMcpFailure,
   type SandboxDesignSelectedElement,
@@ -10,6 +10,7 @@ import * as Option from "effect/Option";
 import * as ThreadManagementService from "../../../orchestration-v2/ThreadManagementService.ts";
 import * as PreviewManager from "../../../preview/Manager.ts";
 import * as SandboxDesignService from "../../../preview/SandboxDesignService.ts";
+import { executeDecomposeArtboard } from "../../../preview/sandboxDesignDecompose.ts";
 import * as ServerBrowser from "../../../preview/ServerBrowser.ts";
 import * as ProjectService from "../../../project/ProjectService.ts";
 import { applySandboxDesignEdit } from "../../../sandboxDesignApply.ts";
@@ -190,7 +191,7 @@ function probeLoopbackUrl(rawUrl: string) {
         socket.destroy();
         resolve(result);
       };
-      const socket = net.createConnection({ host, port });
+      const socket = NodeNet.createConnection({ host, port });
       socket.setTimeout(1500);
       socket.once("connect", () => finish({ ok: true }));
       socket.once("timeout", () =>
@@ -774,6 +775,45 @@ export const layer = McpToolAccess.toLayer(SandboxDesignToolkit, {
         reason: outcome.reason,
         previewMutated,
         ...(selfTest.selfTestHint ? { selfTestHint: selfTest.selfTestHint } : {}),
+      };
+    }),
+  ),
+  sandbox_design_decompose_image: McpToolAccess.actsAsCaller((input) =>
+    Effect.gen(function* () {
+      const scope = yield* requireThreadMcpCapability("preview");
+      const designService = yield* SandboxDesignService.SandboxDesignService;
+      const workspaceRoot = yield* resolveThreadWorkspaceRoot(scope.thread.threadId);
+      const artboardScope = input.scope ?? (workspaceRoot ? "project" : "studio");
+      const result = yield* executeDecomposeArtboard({
+        scope: artboardScope,
+        workspaceRoot,
+        ...(input.fileName ? { fileName: input.fileName } : {}),
+        ...(input.imagePath ? { imagePath: input.imagePath } : {}),
+        ...(input.title ? { title: input.title } : {}),
+        ...(input.width !== undefined ? { width: input.width } : {}),
+        ...(input.height !== undefined ? { height: input.height } : {}),
+        ...(input.backgroundColor ? { backgroundColor: input.backgroundColor } : {}),
+        ...(input.cleanPlate !== undefined ? { cleanPlate: input.cleanPlate } : {}),
+        layers: input.layers,
+      }).pipe(
+        Effect.mapError(
+          (cause) =>
+            new OrchestratorMcpFailure({
+              code: "orchestration_error",
+              message: cause instanceof Error ? cause.message : String(cause),
+            }),
+        ),
+      );
+      yield* designService.updateState(scope.thread.threadId, {
+        mode: "design",
+        previewUrl: result.artboard.url,
+      });
+      return {
+        ok: true,
+        fileName: result.artboard.fileName,
+        url: result.artboard.url,
+        layerCount: result.layerCount,
+        assetPaths: [...result.assetPaths],
       };
     }),
   ),

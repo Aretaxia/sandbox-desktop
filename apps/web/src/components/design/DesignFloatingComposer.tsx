@@ -1,4 +1,4 @@
-import { ArrowUpIcon, BotIcon, XIcon } from "lucide-react";
+import { ArrowUpIcon, BotIcon, LayersIcon, XIcon } from "lucide-react";
 import { msg, T, useGT, useMessages } from "gt-react";
 import { useRef, useState } from "react";
 import {
@@ -8,16 +8,21 @@ import {
 } from "@sandbox/design/react/recentVisualEdits";
 import {
   beginDesignAiReview,
+  requestDesignDecomposeLayers,
   requestDesignPrompt,
   setDesignSelectedElement,
-  useDesignWorkspaceState,
+  useDesignActiveArtboard,
+  useDesignAgentWorking,
+  useDesignSelectedSummary,
 } from "@sandbox/design/react/designWorkspaceStore";
 import { cn } from "~/lib/utils";
 
 export function DesignFloatingComposer() {
   const gt = useGT();
   const m = useMessages();
-  const { selectedElement, activeArtboard, agentWorking } = useDesignWorkspaceState();
+  const selectedElement = useDesignSelectedSummary();
+  const activeArtboard = useDesignActiveArtboard();
+  const agentWorking = useDesignAgentWorking();
   const recentEdits = useRecentVisualEdits();
   const [draft, setDraft] = useState("");
   const inputRef = useRef<HTMLInputElement | null>(null);
@@ -60,31 +65,60 @@ export function DesignFloatingComposer() {
     setDraft("");
   };
 
-  const quickChips = [
-    {
-      id: "remove-bg",
-      label: msg("Remove background"),
-      prompt: "Remove the background cleanly from the selected element or image.",
-    },
-    {
-      id: "blend-colors",
-      label: msg("Blend / match colors"),
-      prompt:
-        "Blend and match the colors, lighting, and contrast of the selected element with the surrounding design.",
-    },
-    {
-      id: "edit-ai",
-      label: msg("Edit with AI"),
-      prompt: null,
-    },
-  ] as const;
+  const isImageSelected = Boolean(
+    selectedElement?.imageSrc || selectedElement?.tagName?.toLowerCase() === "img",
+  );
+  const showQuickChips = activeArtboard ? isImageSelected : Boolean(selectedElement);
+
+  const quickChips = activeArtboard
+    ? ([
+        {
+          id: "convert-layers",
+          label: msg("Convert to Editable Layers"),
+          prompt: null,
+        },
+        {
+          id: "remove-bg",
+          label: msg("Remove background"),
+          prompt: "Remove the background cleanly from the selected image.",
+        },
+        {
+          id: "blend-colors",
+          label: msg("Enhance photo"),
+          prompt:
+            "Enhance lighting, contrast, and color harmony of the selected image with the canvas.",
+        },
+        {
+          id: "generate-variation",
+          label: msg("Generate variation"),
+          prompt: "Generate an improved visual variation for this selected image.",
+        },
+      ] as const)
+    : ([
+        {
+          id: "remove-bg",
+          label: msg("Remove background"),
+          prompt: "Remove the background cleanly from the selected element or image.",
+        },
+        {
+          id: "blend-colors",
+          label: msg("Blend / match colors"),
+          prompt:
+            "Blend and match the colors, lighting, and contrast of the selected element with the surrounding design.",
+        },
+        {
+          id: "edit-ai",
+          label: msg("Edit with AI"),
+          prompt: null,
+        },
+      ] as const);
 
   return (
     <div
       data-sandbox-design-floating-composer
       className="pointer-events-none absolute inset-x-0 bottom-4 z-30 flex flex-col items-center gap-1.5 px-4"
     >
-      {selectedElement || activeArtboard ? (
+      {showQuickChips ? (
         <div className="pointer-events-auto flex flex-wrap items-center justify-center gap-1">
           {quickChips.map((chip) => (
             <button
@@ -92,7 +126,9 @@ export function DesignFloatingComposer() {
               type="button"
               disabled={agentWorking}
               onClick={() => {
-                if (chip.prompt) {
+                if (chip.id === "convert-layers") {
+                  requestDesignDecomposeLayers({ cleanPlate: true });
+                } else if (chip.prompt) {
                   submitPromptText(chip.prompt);
                 } else {
                   inputRef.current?.focus();
@@ -100,7 +136,11 @@ export function DesignFloatingComposer() {
               }}
               className="inline-flex h-6 items-center gap-1 rounded-full border border-border/80 bg-card/95 px-2.5 text-3xs font-medium text-foreground shadow-sm transition-colors hover:border-primary/60 hover:bg-muted disabled:opacity-50"
             >
-              <BotIcon className="size-2.5 text-primary" />
+              {chip.id === "convert-layers" ? (
+                <LayersIcon className="size-2.5 text-primary" />
+              ) : (
+                <BotIcon className="size-2.5 text-primary" />
+              )}
               <span>{m(chip.label)}</span>
             </button>
           ))}
@@ -120,7 +160,7 @@ export function DesignFloatingComposer() {
         {scopeLabel ? (
           <span className="inline-flex max-w-[180px] shrink-0 items-center gap-1 rounded-full border border-primary/30 bg-primary/10 px-2 py-0.5 font-mono text-2xs text-primary">
             <span className="truncate">{scopeLabel}</span>
-            {sourceHint ? (
+            {!activeArtboard && sourceHint ? (
               <span className="hidden truncate opacity-70 sm:inline">{sourceHint}</span>
             ) : null}
             <button
@@ -140,7 +180,11 @@ export function DesignFloatingComposer() {
           value={draft}
           onChange={(event) => setDraft(event.target.value)}
           placeholder={
-            scopeLabel ? gt`Ask AI to edit ${{ scopeLabel }}…` : gt`Ask AI to edit this page…`
+            activeArtboard
+              ? gt`Ask AI...`
+              : scopeLabel
+                ? gt`Ask AI to edit ${{ scopeLabel }}…`
+                : gt`Ask AI to edit this page…`
           }
           aria-label={gt`Design AI prompt`}
           className="h-7 min-w-0 flex-1 bg-transparent text-xs text-foreground placeholder:text-muted-foreground outline-none"

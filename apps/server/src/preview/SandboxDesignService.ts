@@ -1,14 +1,21 @@
 import * as NodeCrypto from "node:crypto";
 import * as NodeFS from "node:fs";
 import * as NodeOS from "node:os";
+import {
+  buildDecomposedArtboardHtml,
+  normalizeExternalHtmlAsArtboard,
+  type DecomposedLayerInput,
+} from "./sandboxDesignDecompose.ts";
 import type {
   SandboxDesignSaveOutcome,
   SandboxDesignSessionState,
   SandboxDesignStatePatch,
 } from "@t3tools/contracts";
 import * as HostProcess from "@t3tools/shared/HostProcess";
+import * as Clock from "effect/Clock";
 import * as Context from "effect/Context";
 import * as DateTime from "effect/DateTime";
+import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
@@ -17,6 +24,7 @@ import * as Path from "effect/Path";
 import * as PubSub from "effect/PubSub";
 import * as Queue from "effect/Queue";
 import * as Ref from "effect/Ref";
+import * as Schedule from "effect/Schedule";
 import * as Schema from "effect/Schema";
 import * as Stream from "effect/Stream";
 import {
@@ -68,6 +76,19 @@ export interface DesignArtboardSummary {
   readonly url: string;
 }
 
+export interface DesignAssetEntry {
+  readonly id: string;
+  readonly name: string;
+  readonly title: string;
+  readonly kind: "artboard" | "asset";
+  readonly scope: DesignArtboardScope;
+  readonly relativePath: string;
+  readonly fullPath: string;
+  readonly url: string;
+  readonly width?: number | undefined;
+  readonly height?: number | undefined;
+}
+
 const ARTBOARD_PRESETS: Record<
   Exclude<DesignArtboardPresetId, "custom">,
   { readonly width: number; readonly height: number; readonly label: string }
@@ -78,6 +99,10 @@ const ARTBOARD_PRESETS: Record<
   og: { width: 1200, height: 630, label: "OG 1200×630" },
   a4: { width: 794, height: 1123, label: "A4 Print" },
 };
+
+const MAX_ACTIVE_MANAGED_SERVERS = 1;
+const IDLE_MANAGED_PREVIEW_SERVER_TTL_MS = 10 * 60_000;
+const MANAGED_PREVIEW_REAP_INTERVAL = Duration.minutes(1);
 
 function sanitizeArtboardSlug(raw: string): string {
   const cleaned = raw
@@ -150,6 +175,17 @@ function buildStarterArtboardHtml(input: {
 }): string {
   const safeTitle = escapeHtmlText(input.title);
   const safePreset = escapeHtmlText(input.preset);
+  const minDim = Math.min(input.width, input.height);
+  const scale = Math.max(0.55, Math.min(1.15, minDim / 1080));
+  const outerPadding = Math.round(64 * scale);
+  const badgePadY = Math.round(8 * Math.max(0.75, scale));
+  const badgePadX = Math.round(14 * Math.max(0.8, scale));
+  const badgeFont = Math.round(16 * Math.max(0.75, scale));
+  const contentGap = Math.round(20 * Math.max(0.65, scale));
+  const headingSize = Math.round(64 * Math.max(0.68, scale));
+  const bodySize = Math.round(26 * Math.max(0.72, scale));
+  const footerPadTop = Math.round(24 * Math.max(0.65, scale));
+  const footerFont = Math.round(18 * Math.max(0.75, scale));
   const bodyContent = input.initialImageSrc
     ? `    <img
       src="${escapeHtmlText(input.initialImageSrc)}"
@@ -157,22 +193,22 @@ function buildStarterArtboardHtml(input: {
       style="position:relative;display:block;width:100%;height:100%;object-fit:contain;"
     />`
     : `    <div
-      style="display:flex;flex-direction:column;justify-content:space-between;width:100%;height:100%;padding:64px;box-sizing:border-box;background:linear-gradient(155deg,#ffffff 0%,#f4f5f7 100%);"
+      style="display:flex;flex-direction:column;justify-content:space-between;width:100%;height:100%;padding:${outerPadding}px;box-sizing:border-box;background:linear-gradient(155deg,#ffffff 0%,#f4f5f7 100%);"
     >
       <span
-        style="display:inline-flex;align-self:flex-start;padding:8px 14px;border-radius:999px;background:#111827;color:#ffffff;font-size:16px;font-weight:600;letter-spacing:0.04em;text-transform:uppercase;"
+        style="display:inline-flex;align-self:flex-start;padding:${badgePadY}px ${badgePadX}px;border-radius:999px;background:#111827;color:#ffffff;font-size:${badgeFont}px;font-weight:600;letter-spacing:0.04em;text-transform:uppercase;"
       >
         Studio Draft
       </span>
-      <div style="display:flex;flex-direction:column;gap:20px;max-width:85%;">
-        <h1 style="margin:0;font-size:64px;line-height:1.05;font-weight:700;letter-spacing:-0.03em;color:#111827;">
+      <div style="display:flex;flex-direction:column;gap:${contentGap}px;max-width:85%;">
+        <h1 style="margin:0;font-size:${headingSize}px;line-height:1.05;font-weight:700;letter-spacing:-0.03em;color:#111827;">
           ${safeTitle}
         </h1>
-        <p style="margin:0;font-size:26px;line-height:1.45;color:#4b5563;">
+        <p style="margin:0;font-size:${bodySize}px;line-height:1.45;color:#4b5563;">
           Select any text or layer to edit, drag freely, or refine with AI.
         </p>
       </div>
-      <div style="display:flex;align-items:center;justify-content:space-between;border-top:1px solid #e5e7eb;padding-top:24px;font-size:18px;color:#6b7280;">
+      <div style="display:flex;align-items:center;justify-content:space-between;border-top:1px solid #e5e7eb;padding-top:${footerPadTop}px;font-size:${footerFont}px;color:#6b7280;">
         <span>${input.width} × ${input.height}</span>
         <span>${safePreset}</span>
       </div>
@@ -217,12 +253,14 @@ ${bodyContent}
 
 function stripArtboardRuntimeArtifacts(html: string): string {
   return html
-    .replace(/<script\b[^>]*\bdata-sandbox-artboard-reload\b[^>]*>[\s\S]*?<\/script>/gi, "")
+    .replace(/<script\b[^>]*\bdata-sandbox-artboard-(?:reload|fit)\b[^>]*>[\s\S]*?<\/script>/gi, "")
     .replace(/\n{3,}/g, "\n\n");
 }
 
 function injectArtboardLiveReload(html: string, eventsUrl: string): string {
-  const snippet = `<script data-sandbox-artboard-reload>(function(){try{var es=new EventSource(${JSON.stringify(eventsUrl)});es.addEventListener("reload",function(){window.location.reload();});}catch(e){}})();</script>`;
+  const fitSnippet = `<script data-sandbox-artboard-fit>(function(){function f(){var e=document.querySelector('[data-sandbox-artboard="true"]');if(!e)return;var w=Number(e.getAttribute('data-artboard-width'))||e.offsetWidth||1080;var h=Number(e.getAttribute('data-artboard-height'))||e.offsetHeight||1350;var vw=window.innerWidth||document.documentElement.clientWidth||w;var vh=window.innerHeight||document.documentElement.clientHeight||h;var p=Math.min(48,Math.max(16,Math.round(Math.min(vw,vh)*0.05)));var s=Math.min(1,(vw-p)/w,(vh-p)/h);if(!(s>0&&Number.isFinite(s)))s=1;e.style.transformOrigin='center center';e.style.transform=s<1?'scale('+s.toFixed(4)+')':'';e.style.flexShrink='0';e.setAttribute('data-artboard-scale',s.toFixed(4));if(document.body){document.body.style.overflow='hidden';document.body.style.height='100vh';document.body.style.minHeight='100vh';}}if(document.readyState==='loading')document.addEventListener('DOMContentLoaded',f);else f();window.addEventListener('resize',f);window.__sandboxArtboardFit=f;if(typeof ResizeObserver!=='undefined'&&document.documentElement){new ResizeObserver(f).observe(document.documentElement);}})();</script>`;
+  const reloadSnippet = `<script data-sandbox-artboard-reload>(function(){try{var es=new EventSource(${JSON.stringify(eventsUrl)});es.addEventListener("reload",function(){window.location.reload();});}catch(e){}})();</script>`;
+  const snippet = `${fitSnippet}${reloadSnippet}`;
   if (/<\/body>/i.test(html)) {
     return html.replace(/<\/body>/i, `${snippet}</body>`);
   }
@@ -354,6 +392,7 @@ export class SandboxDesignService extends Context.Service<
       readonly width?: number | undefined;
       readonly height?: number | undefined;
       readonly initialImageSrc?: string | undefined;
+      readonly initialHtml?: string | undefined;
     }) => Effect.Effect<
       DesignArtboardSummary,
       SandboxDesignWorkspaceLockError | SandboxDesignArtboardError
@@ -384,11 +423,98 @@ export class SandboxDesignService extends Context.Service<
       DesignArtboardSummary,
       SandboxDesignWorkspaceLockError | SandboxDesignArtboardError
     >;
+    readonly resizeArtboard: (input: {
+      readonly scope: DesignArtboardScope;
+      readonly fileName: string;
+      readonly preset: DesignArtboardPresetId;
+      readonly width?: number | undefined;
+      readonly height?: number | undefined;
+      readonly workspaceRoot?: string | null | undefined;
+    }) => Effect.Effect<
+      DesignArtboardSummary,
+      SandboxDesignWorkspaceLockError | SandboxDesignArtboardError
+    >;
     readonly watchArtboardEvents: (input: {
       readonly scope: DesignArtboardScope;
       readonly fileName: string;
       readonly workspaceRoot?: string | null | undefined;
     }) => Stream.Stream<{ readonly type: "reload" }>;
+    readonly readArtboardBinaryAsset: (input: {
+      readonly scope: DesignArtboardScope;
+      readonly assetName: string;
+      readonly workspaceRoot?: string | null | undefined;
+    }) => Effect.Effect<
+      { readonly bytes: Uint8Array; readonly mimeType: string; readonly fullPath: string },
+      SandboxDesignWorkspaceLockError | SandboxDesignArtboardError
+    >;
+    readonly saveArtboardBinaryAsset: (input: {
+      readonly scope: DesignArtboardScope;
+      readonly fileStem: string;
+      readonly suffix: string;
+      readonly ext: "png" | "jpg" | "jpeg" | "webp" | "svg";
+      readonly bytes: Uint8Array;
+      readonly workspaceRoot?: string | null | undefined;
+    }) => Effect.Effect<
+      { readonly assetName: string; readonly fullPath: string; readonly url: string },
+      SandboxDesignWorkspaceLockError | SandboxDesignArtboardError
+    >;
+    readonly listDesignAssets: (
+      workspaceRoot?: string | null,
+    ) => Effect.Effect<ReadonlyArray<DesignAssetEntry>, SandboxDesignWorkspaceLockError>;
+    readonly resolveHtmlSourceForImage: (input: {
+      readonly imagePath?: string | undefined;
+      readonly htmlSourcePath?: string | undefined;
+      readonly workspaceRoot?: string | null | undefined;
+      readonly scope?: DesignArtboardScope | undefined;
+      readonly title?: string | undefined;
+      readonly width?: number | undefined;
+      readonly height?: number | undefined;
+    }) => Effect.Effect<
+      | { readonly matched: true; readonly artboard: DesignArtboardSummary }
+      | { readonly matched: false },
+      SandboxDesignWorkspaceLockError | SandboxDesignArtboardError
+    >;
+    readonly resolveArtboardSourceImage: (input: {
+      readonly scope: DesignArtboardScope;
+      readonly fileName?: string | undefined;
+      readonly imageSrc?: string | undefined;
+      readonly imagePath?: string | undefined;
+      readonly workspaceRoot?: string | null | undefined;
+    }) => Effect.Effect<
+      {
+        readonly imageDataUrl: string;
+        readonly fullPath: string | null;
+        readonly width: number;
+        readonly height: number;
+        readonly title: string;
+        readonly preset: string;
+      },
+      SandboxDesignWorkspaceLockError | SandboxDesignArtboardError
+    >;
+    readonly applyDecomposedLayers: (input: {
+      readonly scope: DesignArtboardScope;
+      readonly workspaceRoot?: string | null | undefined;
+      readonly fileName?: string | undefined;
+      readonly title?: string | undefined;
+      readonly preset?: string | undefined;
+      readonly width: number;
+      readonly height: number;
+      readonly backgroundColor?: string | undefined;
+      readonly cleanPlateBase64?: string | undefined;
+      readonly crops: ReadonlyArray<{
+        readonly id: string;
+        readonly pngBase64: string;
+      }>;
+      readonly layers: ReadonlyArray<DecomposedLayerInput>;
+    }) => Effect.Effect<
+      {
+        readonly artboard: DesignArtboardSummary;
+        readonly assetUrls: ReadonlyArray<string>;
+        readonly assetPaths: ReadonlyArray<string>;
+        readonly layerCount: number;
+      },
+      SandboxDesignWorkspaceLockError | SandboxDesignArtboardError
+    >;
   }
 >()("t3/preview/SandboxDesignService") {}
 
@@ -400,6 +526,7 @@ interface ManagedServerEntry {
   exited: boolean;
   exitCode: number | null;
   launchToken: number;
+  lastActivityAt: number;
 }
 
 export const make = Effect.gen(function* () {
@@ -423,6 +550,7 @@ export const make = Effect.gen(function* () {
   );
 
   const nowIso = Effect.map(DateTime.now, DateTime.formatIso);
+  const nowMillis = Clock.currentTimeMillis;
 
   const getState = Effect.fn("SandboxDesignService.getState")(function* (threadId: string) {
     const existing = (yield* Ref.get(statesRef)).get(threadId);
@@ -456,6 +584,12 @@ export const make = Effect.gen(function* () {
       return [updated, nextMap] as const;
     });
     yield* PubSub.publish(pubsub, { threadId, state: next });
+    if (next.workspaceRoot) {
+      const serverEntry = previewServers.get(normalizePathForCompare(next.workspaceRoot, platform));
+      if (serverEntry) {
+        serverEntry.lastActivityAt = yield* nowMillis;
+      }
+    }
     return next;
   });
 
@@ -515,12 +649,60 @@ export const make = Effect.gen(function* () {
     previewServers.delete(normKey);
   };
 
+  const evictOtherActiveServers = (keepKey: string) => {
+    const activeEntries: Array<[string, ManagedServerEntry]> = [];
+    for (const [entryKey, entry] of previewServers.entries()) {
+      if (entryKey === keepKey) continue;
+      if (entry.snapshot.status === "running" || entry.snapshot.status === "starting") {
+        activeEntries.push([entryKey, entry]);
+      }
+    }
+    if (activeEntries.length < MAX_ACTIVE_MANAGED_SERVERS) return;
+    activeEntries.sort((a, b) => a[1].lastActivityAt - b[1].lastActivityAt);
+    const excess = activeEntries.length + 1 - MAX_ACTIVE_MANAGED_SERVERS;
+    for (const [staleKey] of activeEntries.slice(0, Math.max(0, excess))) {
+      stopEntry(staleKey);
+    }
+  };
+
+  const reapIdlePreviewServers = Effect.fn("SandboxDesignService.reapIdlePreviewServers")(
+    function* () {
+      if (previewServers.size === 0) return;
+      const now = yield* nowMillis;
+      const states = yield* Ref.get(statesRef);
+      const activeDesignRoots = new Set<string>();
+      for (const session of states.values()) {
+        if (session.mode === "design" && session.workspaceRoot) {
+          activeDesignRoots.add(normalizePathForCompare(session.workspaceRoot, platform));
+        }
+      }
+      for (const [key, entry] of previewServers.entries()) {
+        if (entry.snapshot.status !== "running" && entry.snapshot.status !== "starting") continue;
+        if (activeDesignRoots.has(key)) {
+          entry.lastActivityAt = now;
+          continue;
+        }
+        if (now - entry.lastActivityAt >= IDLE_MANAGED_PREVIEW_SERVER_TTL_MS) {
+          stopEntry(key);
+        }
+      }
+    },
+  );
+
+  yield* Effect.forkScoped(
+    reapIdlePreviewServers().pipe(
+      Effect.ignore,
+      Effect.repeat(Schedule.spaced(MANAGED_PREVIEW_REAP_INTERVAL)),
+    ),
+  );
+
   const getPreviewServerStatus = Effect.fn("SandboxDesignService.getPreviewServerStatus")(
     function* (workspaceRoot: string) {
       const allowedRoot = yield* assertWorkspaceAllowed(workspaceRoot);
       const key = normalizePathForCompare(allowedRoot, platform);
       const entry = previewServers.get(key);
       if (!entry) return idlePreviewSnapshot(allowedRoot);
+      entry.lastActivityAt = yield* nowMillis;
       if (entry.snapshot.status === "running" && entry.snapshot.url) {
         const alive = yield* Effect.promise(() => probeHttpServerReady(entry.snapshot.url!));
         if (!alive && entry.exited) {
@@ -551,14 +733,17 @@ export const make = Effect.gen(function* () {
       const allowedRoot = yield* assertWorkspaceAllowed(input.workspaceRoot);
       const key = normalizePathForCompare(allowedRoot, platform);
       const existing = previewServers.get(key);
+      const now = yield* nowMillis;
 
       if (existing && !input.command) {
         if (existing.snapshot.status === "starting") {
+          existing.lastActivityAt = now;
           return existing.snapshot;
         }
         if (existing.snapshot.status === "running" && existing.snapshot.url && !existing.exited) {
           const alive = yield* Effect.promise(() => probeHttpServerReady(existing.snapshot.url!));
           if (alive) {
+            existing.lastActivityAt = now;
             return existing.snapshot;
           }
         }
@@ -568,6 +753,8 @@ export const make = Effect.gen(function* () {
       } else if (existing && input.command) {
         stopEntry(key);
       }
+
+      evictOtherActiveServers(key);
 
       const packageJsonPath = path.join(allowedRoot, "package.json");
       const packageJsonRaw = yield* fs
@@ -618,6 +805,7 @@ export const make = Effect.gen(function* () {
           exited: true,
           exitCode: null,
           launchToken: nextLaunchToken++,
+          lastActivityAt: now,
         });
         return noScript;
       }
@@ -638,6 +826,7 @@ export const make = Effect.gen(function* () {
         exited: false,
         exitCode: null,
         launchToken: token,
+        lastActivityAt: now,
       };
       previewServers.set(key, entry);
 
@@ -756,6 +945,43 @@ export const make = Effect.gen(function* () {
     return trimmed;
   };
 
+  const validateArtboardAssetName = (raw: string): string | null => {
+    const trimmed = raw.trim();
+    if (
+      !trimmed ||
+      trimmed.includes("/") ||
+      trimmed.includes("\\") ||
+      trimmed.includes("..") ||
+      trimmed.includes("\0")
+    ) {
+      return null;
+    }
+    if (!/^[a-zA-Z0-9._-]+\.(?:png|jpe?g|webp|svg|pdf)$/i.test(trimmed)) return null;
+    return trimmed;
+  };
+
+  const assetMimeType = (fileName: string): string => {
+    const lower = fileName.toLowerCase();
+    if (lower.endsWith(".png")) return "image/png";
+    if (lower.endsWith(".jpg") || lower.endsWith(".jpeg")) return "image/jpeg";
+    if (lower.endsWith(".webp")) return "image/webp";
+    if (lower.endsWith(".svg")) return "image/svg+xml";
+    if (lower.endsWith(".pdf")) return "application/pdf";
+    return "application/octet-stream";
+  };
+
+  const buildArtboardAssetUrl = (
+    scope: DesignArtboardScope,
+    assetName: string,
+    workspaceRoot?: string | null,
+  ): string => {
+    const params = new URLSearchParams({ token: artboardAccessToken });
+    if (scope === "project" && workspaceRoot) {
+      params.set("workspaceRoot", workspaceRoot);
+    }
+    return `/api/sandbox-design/artboard-file/${scope}/assets/${encodeURIComponent(assetName)}?${params.toString()}`;
+  };
+
   const buildArtboardUrls = (
     scope: DesignArtboardScope,
     fileName: string,
@@ -830,6 +1056,94 @@ export const make = Effect.gen(function* () {
     return [...projectArtboards, ...studioArtboards];
   });
 
+  const saveArtboardBinaryAsset = Effect.fn("SandboxDesignService.saveArtboardBinaryAsset")(
+    function* (input: {
+      readonly scope: DesignArtboardScope;
+      readonly fileStem: string;
+      readonly suffix: string;
+      readonly ext: "png" | "jpg" | "jpeg" | "webp" | "svg";
+      readonly bytes: Uint8Array;
+      readonly workspaceRoot?: string | null | undefined;
+    }) {
+      const dir = yield* resolveArtboardDir(input.scope, input.workspaceRoot);
+      const assetsDir = path.join(dir, "assets");
+      yield* fs.makeDirectory(assetsDir, { recursive: true }).pipe(
+        Effect.mapError(
+          (cause) =>
+            new SandboxDesignArtboardError({
+              operation: "create",
+              reason: "could not create artboard assets directory",
+              cause,
+            }),
+        ),
+      );
+      const safeStem = sanitizeArtboardSlug(input.fileStem);
+      const safeSuffix = sanitizeArtboardSlug(input.suffix);
+      let candidate = `${safeStem}-${safeSuffix}.${input.ext}`;
+      let counter = 2;
+      while (
+        yield* fs
+          .exists(path.join(assetsDir, candidate))
+          .pipe(Effect.catch(() => Effect.succeed(false)))
+      ) {
+        candidate = `${safeStem}-${safeSuffix}-${counter}.${input.ext}`;
+        counter += 1;
+      }
+      const fullPath = path.join(assetsDir, candidate);
+      yield* fs.writeFile(fullPath, input.bytes).pipe(
+        Effect.mapError(
+          (cause) =>
+            new SandboxDesignArtboardError({
+              operation: "save",
+              reason: "could not write artboard binary asset",
+              cause,
+            }),
+        ),
+      );
+      return {
+        assetName: candidate,
+        fullPath,
+        url: buildArtboardAssetUrl(input.scope, candidate, input.workspaceRoot),
+      };
+    },
+  );
+
+  const readArtboardBinaryAsset = Effect.fn("SandboxDesignService.readArtboardBinaryAsset")(
+    function* (input: {
+      readonly scope: DesignArtboardScope;
+      readonly assetName: string;
+      readonly workspaceRoot?: string | null | undefined;
+    }) {
+      const assetName = validateArtboardAssetName(input.assetName);
+      if (!assetName) {
+        return yield* new SandboxDesignArtboardError({
+          operation: "read",
+          reason: "invalid artboard asset name",
+        });
+      }
+      const dir = yield* resolveArtboardDir(input.scope, input.workspaceRoot);
+      const fullPath = path.join(dir, "assets", assetName);
+      const exists = yield* fs.exists(fullPath).pipe(Effect.catch(() => Effect.succeed(false)));
+      if (!exists) {
+        return yield* new SandboxDesignArtboardError({
+          operation: "read",
+          reason: "artboard asset not found",
+        });
+      }
+      const bytes = yield* fs.readFile(fullPath).pipe(
+        Effect.mapError(
+          (cause) =>
+            new SandboxDesignArtboardError({
+              operation: "read",
+              reason: "could not read artboard asset",
+              cause,
+            }),
+        ),
+      );
+      return { bytes, mimeType: assetMimeType(assetName), fullPath };
+    },
+  );
+
   const createArtboard = Effect.fn("SandboxDesignService.createArtboard")(function* (input: {
     readonly scope: DesignArtboardScope;
     readonly workspaceRoot?: string | null | undefined;
@@ -838,6 +1152,7 @@ export const make = Effect.gen(function* () {
     readonly width?: number | undefined;
     readonly height?: number | undefined;
     readonly initialImageSrc?: string | undefined;
+    readonly initialHtml?: string | undefined;
   }) {
     const dir = yield* resolveArtboardDir(input.scope, input.workspaceRoot);
     yield* fs.makeDirectory(dir, { recursive: true }).pipe(
@@ -871,13 +1186,41 @@ export const make = Effect.gen(function* () {
       suffix += 1;
     }
     const fullPath = path.join(dir, candidateName);
-    const html = buildStarterArtboardHtml({
-      title,
-      preset: presetKey,
-      width,
-      height,
-      initialImageSrc: input.initialImageSrc,
-    });
+    let resolvedInitialImageSrc = input.initialImageSrc;
+    if (resolvedInitialImageSrc) {
+      const dataMatch = /^data:image\/(png|jpeg|jpg|webp);base64,([a-zA-Z0-9+/=]+)$/i.exec(
+        resolvedInitialImageSrc.trim(),
+      );
+      if (dataMatch) {
+        const rawExt = dataMatch[1]!.toLowerCase();
+        const ext = rawExt === "jpeg" ? "jpg" : (rawExt as "png" | "jpg" | "webp");
+        const bytes = Buffer.from(dataMatch[2]!, "base64");
+        const saved = yield* saveArtboardBinaryAsset({
+          scope: input.scope,
+          fileStem: baseSlug,
+          suffix: "source",
+          ext,
+          bytes,
+          workspaceRoot: input.workspaceRoot,
+        });
+        resolvedInitialImageSrc = saved.url;
+      }
+    }
+    const html = input.initialHtml?.trim()
+      ? normalizeExternalHtmlAsArtboard({
+          rawHtml: input.initialHtml,
+          title,
+          preset: presetKey,
+          width,
+          height,
+        })
+      : buildStarterArtboardHtml({
+          title,
+          preset: presetKey,
+          width,
+          height,
+          initialImageSrc: resolvedInitialImageSrc,
+        });
     yield* fs.writeFileString(fullPath, html).pipe(
       Effect.mapError(
         (cause) =>
@@ -1028,6 +1371,516 @@ export const make = Effect.gen(function* () {
     } satisfies DesignArtboardSummary;
   });
 
+  const resizeArtboard = Effect.fn("SandboxDesignService.resizeArtboard")(function* (input: {
+    readonly scope: DesignArtboardScope;
+    readonly fileName: string;
+    readonly preset: DesignArtboardPresetId;
+    readonly width?: number | undefined;
+    readonly height?: number | undefined;
+    readonly workspaceRoot?: string | null | undefined;
+  }) {
+    const fileName = validateArtboardFileName(input.fileName);
+    if (!fileName) {
+      return yield* new SandboxDesignArtboardError({
+        operation: "resize",
+        reason: "invalid artboard file name",
+      });
+    }
+    const presetDims =
+      input.preset !== "custom" && input.preset in ARTBOARD_PRESETS
+        ? ARTBOARD_PRESETS[input.preset]
+        : { width: 1080, height: 1350, label: "Custom" };
+    const width = Math.max(120, Math.min(4096, Math.round(input.width ?? presetDims.width)));
+    const height = Math.max(120, Math.min(4096, Math.round(input.height ?? presetDims.height)));
+    const dir = yield* resolveArtboardDir(input.scope, input.workspaceRoot);
+    const fullPath = path.join(dir, fileName);
+    const content = yield* fs.readFileString(fullPath).pipe(
+      Effect.mapError(
+        (cause) =>
+          new SandboxDesignArtboardError({
+            operation: "resize",
+            reason: "artboard file not found",
+            cause,
+          }),
+      ),
+    );
+    const format = fileName.toLowerCase().endsWith(".svg") ? ("svg" as const) : ("html" as const);
+    let nextContent = stripArtboardRuntimeArtifacts(content);
+    if (format === "svg") {
+      nextContent = nextContent
+        .replace(/(<svg\b[^>]*\bwidth=["']?)[\d.]+(["']?)/i, `$1${width}$2`)
+        .replace(/(<svg\b[^>]*\bheight=["']?)[\d.]+(["']?)/i, `$1${height}$2`)
+        .replace(/(<svg\b[^>]*\bviewBox=["'])[^"']*(["'])/i, `$10 0 ${width} ${height}$2`);
+    } else {
+      const safePreset = escapeHtmlText(input.preset);
+      nextContent = nextContent
+        .replace(/data-artboard-preset=["'][^"']*["']/i, `data-artboard-preset="${safePreset}"`)
+        .replace(/data-artboard-width=["']\d+["']/i, `data-artboard-width="${width}"`)
+        .replace(/data-artboard-height=["']\d+["']/i, `data-artboard-height="${height}"`);
+      nextContent = nextContent.replace(
+        /(<main\b[^>]*data-sandbox-artboard="true"[^>]*\bstyle=")([^"]*)(")/i,
+        (_m, prefix: string, styleBody: string, suffix: string) => {
+          const updatedStyle = styleBody
+            .replace(/\bwidth:\s*\d+(?:\.\d+)?px\s*;?/i, `width:${width}px;`)
+            .replace(/\bheight:\s*\d+(?:\.\d+)?px\s*;?/i, `height:${height}px;`);
+          return `${prefix}${updatedStyle}${suffix}`;
+        },
+      );
+      nextContent = nextContent.replace(
+        /<span>\d+\s*×\s*\d+<\/span>\s*<span>[^<]*<\/span>/i,
+        `<span>${width} × ${height}</span>\n        <span>${safePreset}</span>`,
+      );
+    }
+    recentArtboardSelfSaves.set(normalizePathForCompare(fullPath, platform), Date.now());
+    yield* fs.writeFileString(fullPath, nextContent).pipe(
+      Effect.mapError(
+        (cause) =>
+          new SandboxDesignArtboardError({
+            operation: "resize",
+            reason: "could not write resized artboard",
+            cause,
+          }),
+      ),
+    );
+    const meta = parseArtboardMeta(nextContent, fileName, format);
+    const updatedAt = yield* nowIso;
+    const { fileUrl } = buildArtboardUrls(input.scope, fileName, input.workspaceRoot);
+    return {
+      id: `${input.scope}:${fileName}`,
+      slug: fileName.replace(/\.(?:html|svg)$/i, ""),
+      fileName,
+      format,
+      scope: input.scope,
+      title: meta.title,
+      preset: meta.preset,
+      width: meta.width,
+      height: meta.height,
+      updatedAt,
+      url: fileUrl,
+    } satisfies DesignArtboardSummary;
+  });
+
+  const listDesignAssetsInScope = Effect.fn("SandboxDesignService.listDesignAssetsInScope")(
+    function* (scope: DesignArtboardScope, workspaceRoot?: string | null) {
+      const dir = yield* resolveArtboardDir(scope, workspaceRoot);
+      const artboards = yield* listArtboardsInScope(scope, workspaceRoot);
+      const entries: DesignAssetEntry[] = [];
+      for (const artboard of artboards) {
+        entries.push({
+          id: `artboard:${artboard.id}`,
+          name: artboard.fileName,
+          title: artboard.title,
+          kind: "artboard",
+          scope,
+          relativePath:
+            scope === "project"
+              ? `.sandbox/design/${artboard.fileName}`
+              : path.join(dir, artboard.fileName),
+          fullPath: path.join(dir, artboard.fileName),
+          url: artboard.url,
+          width: artboard.width,
+          height: artboard.height,
+        });
+      }
+      const assetsDir = path.join(dir, "assets");
+      const assetsExist = yield* fs
+        .exists(assetsDir)
+        .pipe(Effect.catch(() => Effect.succeed(false)));
+      if (assetsExist) {
+        const assetNames = yield* fs
+          .readDirectory(assetsDir)
+          .pipe(Effect.catch(() => Effect.succeed([])));
+        for (const rawName of assetNames) {
+          const safeName = validateArtboardAssetName(rawName);
+          if (!safeName) continue;
+          const fullPath = path.join(assetsDir, safeName);
+          const stat = yield* fs.stat(fullPath).pipe(Effect.catch(() => Effect.succeed(null)));
+          if (!stat || stat.type !== "File") continue;
+          entries.push({
+            id: `asset:${scope}:${safeName}`,
+            name: safeName,
+            title: safeName.replace(/\.[^.]+$/, ""),
+            kind: "asset",
+            scope,
+            relativePath: scope === "project" ? `.sandbox/design/assets/${safeName}` : fullPath,
+            fullPath,
+            url: buildArtboardAssetUrl(scope, safeName, workspaceRoot),
+          });
+        }
+      }
+      return entries;
+    },
+  );
+
+  const listDesignAssets = Effect.fn("SandboxDesignService.listDesignAssets")(function* (
+    workspaceRoot?: string | null,
+  ) {
+    const studioEntries = yield* listDesignAssetsInScope("studio", null);
+    if (!workspaceRoot?.trim()) return studioEntries;
+    const projectEntries = yield* listDesignAssetsInScope("project", workspaceRoot);
+    return [...projectEntries, ...studioEntries];
+  });
+
+  const isPathInsideRoot = (candidate: string, root: string): boolean => {
+    const resolvedCandidate = path.resolve(candidate);
+    const resolvedRoot = path.resolve(root);
+    return (
+      resolvedCandidate === resolvedRoot ||
+      resolvedCandidate.startsWith(`${resolvedRoot}${path.sep}`)
+    );
+  };
+
+  const resolveHtmlSourceForImage = Effect.fn("SandboxDesignService.resolveHtmlSourceForImage")(
+    function* (input: {
+      readonly imagePath?: string | undefined;
+      readonly htmlSourcePath?: string | undefined;
+      readonly workspaceRoot?: string | null | undefined;
+      readonly scope?: DesignArtboardScope | undefined;
+      readonly title?: string | undefined;
+      readonly width?: number | undefined;
+      readonly height?: number | undefined;
+    }) {
+      const allowedRoot = input.workspaceRoot?.trim()
+        ? yield* assertWorkspaceAllowed(input.workspaceRoot)
+        : null;
+      const studioRoot = studioDir();
+      const scope: DesignArtboardScope = input.scope ?? (allowedRoot ? "project" : "studio");
+      const candidates: string[] = [];
+
+      const pushIfContained = (rawPath: string) => {
+        const trimmed = rawPath.trim();
+        if (!trimmed) return;
+        const abs = path.isAbsolute(trimmed)
+          ? path.resolve(trimmed)
+          : allowedRoot
+            ? path.resolve(allowedRoot, trimmed)
+            : "";
+        if (!abs) return;
+        if (
+          (allowedRoot && isPathInsideRoot(abs, allowedRoot)) ||
+          isPathInsideRoot(abs, studioRoot)
+        ) {
+          if (!candidates.includes(abs)) candidates.push(abs);
+        }
+      };
+
+      if (input.htmlSourcePath) {
+        pushIfContained(input.htmlSourcePath);
+      }
+
+      if (input.imagePath) {
+        const rawImage = input.imagePath.trim();
+        const absImage = path.isAbsolute(rawImage)
+          ? path.resolve(rawImage)
+          : allowedRoot
+            ? path.resolve(allowedRoot, rawImage)
+            : "";
+        if (absImage) {
+          const parsed = path.parse(absImage);
+          const stem = parsed.name.replace(/\.preview$/i, "").replace(/-source$/i, "");
+          pushIfContained(path.join(parsed.dir, `${stem}.html`));
+          pushIfContained(path.join(parsed.dir, `${stem}.htm`));
+          if (allowedRoot) {
+            pushIfContained(
+              path.join(allowedRoot, ".sandbox", "design", `${sanitizeArtboardSlug(stem)}.html`),
+            );
+          }
+          pushIfContained(path.join(studioRoot, `${sanitizeArtboardSlug(stem)}.html`));
+        }
+      }
+
+      const existing = yield* listArtboards(allowedRoot);
+      const projectDesignDir = allowedRoot
+        ? path.resolve(path.join(allowedRoot, ".sandbox", "design"))
+        : null;
+      const resolvedStudioDir = path.resolve(studioRoot);
+      const orderedCandidates = [...candidates].toSorted((a, b) => {
+        const aDir = path.resolve(path.dirname(a));
+        const bDir = path.resolve(path.dirname(b));
+        const aManaged =
+          aDir === resolvedStudioDir || (projectDesignDir !== null && aDir === projectDesignDir);
+        const bManaged =
+          bDir === resolvedStudioDir || (projectDesignDir !== null && bDir === projectDesignDir);
+        return Number(bManaged) - Number(aManaged);
+      });
+
+      for (const candidate of orderedCandidates) {
+        if (!/\.(?:html?)$/i.test(candidate)) continue;
+        const exists = yield* fs.exists(candidate).pipe(Effect.catch(() => Effect.succeed(false)));
+        if (!exists) continue;
+        const candidateDir = path.dirname(candidate);
+        const candidateName = path.basename(candidate);
+        const directMatch = existing.find(
+          (item) =>
+            item.fileName === candidateName &&
+            ((item.scope === "studio" && path.resolve(candidateDir) === resolvedStudioDir) ||
+              (item.scope === "project" &&
+                projectDesignDir !== null &&
+                path.resolve(candidateDir) === projectDesignDir)),
+        );
+        if (directMatch) {
+          return { matched: true as const, artboard: directMatch };
+        }
+        const rawHtml = yield* fs
+          .readFileString(candidate)
+          .pipe(Effect.catch(() => Effect.succeed("")));
+        if (!rawHtml.trim()) continue;
+        const parsedMeta = parseArtboardMeta(
+          rawHtml,
+          input.title?.trim() ? `${input.title.trim()}.html` : candidateName,
+          "html",
+        );
+        const existingInScope = existing.find(
+          (item) => item.scope === scope && item.slug === sanitizeArtboardSlug(parsedMeta.title),
+        );
+        if (existingInScope) {
+          return { matched: true as const, artboard: existingInScope };
+        }
+        const created = yield* createArtboard({
+          scope,
+          workspaceRoot: allowedRoot,
+          title: parsedMeta.title,
+          preset: "custom",
+          width: input.width ?? parsedMeta.width,
+          height: input.height ?? parsedMeta.height,
+          initialHtml: rawHtml,
+        });
+        return { matched: true as const, artboard: created };
+      }
+
+      if (input.imagePath) {
+        const stemSlug = sanitizeArtboardSlug(
+          path.parse(input.imagePath.trim()).name.replace(/\.preview$/i, ""),
+        );
+        const slugMatch = existing.find((item) => item.slug === stemSlug);
+        if (slugMatch) {
+          return { matched: true as const, artboard: slugMatch };
+        }
+      }
+
+      return { matched: false as const };
+    },
+  );
+
+  const resolveArtboardSourceImage = Effect.fn("SandboxDesignService.resolveArtboardSourceImage")(
+    function* (input: {
+      readonly scope: DesignArtboardScope;
+      readonly fileName?: string | undefined;
+      readonly imageSrc?: string | undefined;
+      readonly imagePath?: string | undefined;
+      readonly workspaceRoot?: string | null | undefined;
+    }) {
+      let width = 1080;
+      let height = 1350;
+      let title = "Converted Layer Design";
+      let preset = "custom";
+      let srcCandidate = input.imageSrc?.trim() || "";
+
+      if (input.fileName) {
+        const doc = yield* readArtboardDocument({
+          scope: input.scope,
+          fileName: input.fileName,
+          workspaceRoot: input.workspaceRoot,
+        });
+        width = doc.summary.width;
+        height = doc.summary.height;
+        title = doc.summary.title;
+        preset = doc.summary.preset;
+        if (!srcCandidate) {
+          const imgMatch = /<img\b[^>]*\bsrc=["']([^"']+)["']/i.exec(doc.content);
+          if (imgMatch?.[1]) srcCandidate = imgMatch[1].trim();
+        }
+      }
+
+      if (/^data:image\/[a-z0-9.+-]+;base64,/i.test(srcCandidate)) {
+        return {
+          imageDataUrl: srcCandidate,
+          fullPath: null,
+          width,
+          height,
+          title,
+          preset,
+        };
+      }
+
+      if (
+        srcCandidate.includes("/api/sandbox-design/artboard-file/") &&
+        URL.canParse(srcCandidate, "http://localhost")
+      ) {
+        const parsedUrl = new URL(srcCandidate, "http://localhost");
+        const parts = parsedUrl.pathname
+          .slice("/api/sandbox-design/artboard-file/".length)
+          .split("/");
+        const assetScope = parts[0];
+        const folder = parts[1];
+        const assetName = parts[2] ? decodeURIComponent(parts[2]) : "";
+        if (
+          (assetScope === "project" || assetScope === "studio") &&
+          folder === "assets" &&
+          assetName
+        ) {
+          const loaded = yield* readArtboardBinaryAsset({
+            scope: assetScope,
+            assetName,
+            workspaceRoot:
+              parsedUrl.searchParams.get("workspaceRoot")?.trim() || input.workspaceRoot,
+          }).pipe(Effect.option);
+          if (Option.isSome(loaded)) {
+            return {
+              imageDataUrl: `data:${loaded.value.mimeType};base64,${Buffer.from(loaded.value.bytes).toString("base64")}`,
+              fullPath: loaded.value.fullPath,
+              width,
+              height,
+              title,
+              preset,
+            };
+          }
+        }
+      }
+
+      if (input.imagePath) {
+        const allowedRoot = input.workspaceRoot?.trim()
+          ? yield* assertWorkspaceAllowed(input.workspaceRoot)
+          : null;
+        const studioRoot = studioDir();
+        const abs = path.isAbsolute(input.imagePath)
+          ? path.resolve(input.imagePath)
+          : allowedRoot
+            ? path.resolve(allowedRoot, input.imagePath)
+            : "";
+        if (
+          abs &&
+          ((allowedRoot && isPathInsideRoot(abs, allowedRoot)) || isPathInsideRoot(abs, studioRoot))
+        ) {
+          const bytes = yield* fs.readFile(abs).pipe(
+            Effect.mapError(
+              (cause) =>
+                new SandboxDesignArtboardError({
+                  operation: "read",
+                  reason: "could not read source image file",
+                  cause,
+                }),
+            ),
+          );
+          return {
+            imageDataUrl: `data:${assetMimeType(abs)};base64,${Buffer.from(bytes).toString("base64")}`,
+            fullPath: abs,
+            width,
+            height,
+            title,
+            preset,
+          };
+        }
+      }
+
+      return yield* new SandboxDesignArtboardError({
+        operation: "read",
+        reason: "no raster source image found on artboard",
+      });
+    },
+  );
+
+  const applyDecomposedLayers = Effect.fn("SandboxDesignService.applyDecomposedLayers")(
+    function* (input: {
+      readonly scope: DesignArtboardScope;
+      readonly workspaceRoot?: string | null | undefined;
+      readonly fileName?: string | undefined;
+      readonly title?: string | undefined;
+      readonly preset?: string | undefined;
+      readonly width: number;
+      readonly height: number;
+      readonly backgroundColor?: string | undefined;
+      readonly cleanPlateBase64?: string | undefined;
+      readonly crops: ReadonlyArray<{
+        readonly id: string;
+        readonly pngBase64: string;
+      }>;
+      readonly layers: ReadonlyArray<DecomposedLayerInput>;
+    }) {
+      const targetArtboard = input.fileName
+        ? (yield* readArtboardDocument({
+            scope: input.scope,
+            fileName: input.fileName,
+            workspaceRoot: input.workspaceRoot,
+          })).summary
+        : yield* createArtboard({
+            scope: input.scope,
+            workspaceRoot: input.workspaceRoot,
+            title: input.title ?? "Converted Design",
+            preset: "custom",
+            width: input.width,
+            height: input.height,
+          });
+      const fileStem = targetArtboard.slug;
+      const assetUrls: string[] = [];
+      const assetPaths: string[] = [];
+      let cleanPlateUrl: string | undefined;
+
+      if (input.cleanPlateBase64) {
+        const cleanBytes = Buffer.from(input.cleanPlateBase64, "base64");
+        const savedPlate = yield* saveArtboardBinaryAsset({
+          scope: input.scope,
+          fileStem,
+          suffix: "clean-plate",
+          ext: "png",
+          bytes: cleanBytes,
+          workspaceRoot: input.workspaceRoot,
+        });
+        cleanPlateUrl = savedPlate.url;
+        assetUrls.push(savedPlate.url);
+        assetPaths.push(savedPlate.fullPath);
+      }
+
+      const cropUrlById = new Map<string, string>();
+      for (const [index, crop] of input.crops.entries()) {
+        if (!crop.pngBase64) continue;
+        const cropBytes = Buffer.from(crop.pngBase64, "base64");
+        const savedCrop = yield* saveArtboardBinaryAsset({
+          scope: input.scope,
+          fileStem,
+          suffix: `layer-${index + 1}`,
+          ext: "png",
+          bytes: cropBytes,
+          workspaceRoot: input.workspaceRoot,
+        });
+        cropUrlById.set(crop.id, savedCrop.url);
+        assetUrls.push(savedCrop.url);
+        assetPaths.push(savedCrop.fullPath);
+      }
+
+      const resolvedLayers = input.layers.map((layer) => {
+        if (layer.kind !== "image") return layer;
+        const cropUrl = layer.id ? cropUrlById.get(layer.id) : undefined;
+        return cropUrl ? { ...layer, imageUrl: cropUrl } : layer;
+      });
+
+      const html = buildDecomposedArtboardHtml({
+        title: input.title ?? targetArtboard.title,
+        preset: input.preset ?? targetArtboard.preset,
+        width: input.width,
+        height: input.height,
+        scope: input.scope,
+        backgroundColor: input.backgroundColor,
+        cleanPlateUrl,
+        layers: resolvedLayers,
+      });
+
+      const updated = yield* saveArtboardHtml({
+        scope: input.scope,
+        fileName: targetArtboard.fileName,
+        html,
+        workspaceRoot: input.workspaceRoot,
+      });
+
+      return {
+        artboard: updated,
+        assetUrls,
+        assetPaths,
+        layerCount: resolvedLayers.length,
+      };
+    },
+  );
+
   const watchArtboardEvents = (input: {
     readonly scope: DesignArtboardScope;
     readonly fileName: string;
@@ -1092,7 +1945,14 @@ export const make = Effect.gen(function* () {
     deleteArtboard,
     readArtboardDocument,
     saveArtboardHtml,
+    resizeArtboard,
     watchArtboardEvents,
+    readArtboardBinaryAsset,
+    saveArtboardBinaryAsset,
+    listDesignAssets,
+    resolveHtmlSourceForImage,
+    resolveArtboardSourceImage,
+    applyDecomposedLayers,
   });
 });
 

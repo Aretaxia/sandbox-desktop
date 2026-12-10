@@ -188,7 +188,7 @@ export async function probeHttpServerReady(url: string): Promise<boolean> {
     const timer = setTimeout(() => controller.abort(), 600);
     try {
       const response = await fetch(url, { method: "GET", signal: controller.signal });
-      return response.status < 500;
+      return response.status >= 100;
     } finally {
       clearTimeout(timer);
     }

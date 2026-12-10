@@ -405,8 +405,22 @@ let dropLineEl: HTMLDivElement | null = null;
 
 let hoveredEl: Element | null = null;
 let selectedEl: Element | null = null;
+let selectedSelector: string | null = null;
 let syncRafId: number | null = null;
 let rootResizeObserver: ResizeObserver | null = null;
+let selectedResizeObserver: ResizeObserver | null = null;
+let domMutationObserver: MutationObserver | null = null;
+
+function setSelectedElement(el: Element | null, nextSelector?: string | null): void {
+  selectedResizeObserver?.disconnect();
+  selectedEl = el;
+  selectedSelector = el ? (nextSelector ?? buildSelector(el)) : null;
+  if (designActive && el && el.isConnected && selectedResizeObserver) {
+    try {
+      selectedResizeObserver.observe(el);
+    } catch {}
+  }
+}
 
 interface CachedBlockSibling {
   readonly el: Element;
@@ -612,6 +626,24 @@ function readCssZoom(el: Element | null): number {
   return 1;
 }
 
+function readArtboardTransformScale(el: Element | null): number {
+  if (!el) return 1;
+  try {
+    const artboard = el.closest('[data-sandbox-artboard="true"]');
+    if (!(artboard instanceof HTMLElement) || artboard.offsetWidth <= 0) return 1;
+    const rect = artboard.getBoundingClientRect();
+    const artboardZoom = readCssZoom(artboard);
+    const scale = rect.width / (artboard.offsetWidth * artboardZoom);
+    return Number.isFinite(scale) && scale > 0.05 && scale < 10 ? scale : 1;
+  } catch {
+    return 1;
+  }
+}
+
+function readElementEffectiveScale(el: Element | null): number {
+  return readCssZoom(el) * readArtboardTransformScale(el);
+}
+
 function syncOverlayHostZoom(): void {
   if (!overlayHost) return;
   const parentZoom = readCssZoom(overlayHost.parentElement ?? document.documentElement);
@@ -713,7 +745,7 @@ function onPointerMove(event: PointerEvent): void {
         event.stopPropagation();
         return;
       }
-      const elZoom = readCssZoom(dragState.el);
+      const elZoom = readElementEffectiveScale(dragState.el);
       const nextTx = Math.round(dragState.baseTx + dx / elZoom);
       const nextTy = Math.round(dragState.baseTy + dy / elZoom);
       dragState.lastTx = nextTx;
@@ -746,7 +778,7 @@ function onPointerDown(event: PointerEvent): void {
     hideBlockDragOverlays();
     const innerHit = elementAtPoint(event.clientX, event.clientY, true);
     if (innerHit) {
-      selectedEl = innerHit;
+      setSelectedElement(innerHit);
       hoveredEl = null;
       scheduleOverlaySync();
       ipcRenderer.send(DESIGN_SELECTED_CHANNEL, buildElementPayload(innerHit));
@@ -809,7 +841,7 @@ function onPointerDown(event: PointerEvent): void {
 
   const hit = elementAtPoint(event.clientX, event.clientY);
   if (hit) {
-    selectedEl = hit;
+    setSelectedElement(hit);
     hoveredEl = null;
     scheduleOverlaySync();
     ipcRenderer.send(DESIGN_SELECTED_CHANNEL, buildElementPayload(hit));
@@ -889,7 +921,7 @@ function onPointerUp(event: PointerEvent): void {
 
   const hit = elementAtPoint(event.clientX, event.clientY);
   if (hit && hit !== selectedEl) {
-    selectedEl = hit;
+    setSelectedElement(hit);
     hoveredEl = null;
     scheduleOverlaySync();
     ipcRenderer.send(DESIGN_SELECTED_CHANNEL, buildElementPayload(hit));
@@ -918,12 +950,16 @@ function cancelActiveDrag(): void {
 function onScrollChange(): void {
   if (!designActive) return;
   hoveredEl = null;
-  syncOverlayBoxesNow();
+  scheduleOverlaySync();
 }
 
 function onViewportChange(): void {
   if (!designActive) return;
-  syncOverlayBoxesNow();
+  scheduleOverlaySync();
+}
+
+function recordTouchesPageDom(record: MutationRecord): boolean {
+  return !(record.target instanceof Element && record.target.closest(`[${OVERLAY_ATTR}]`));
 }
 
 function setDesignModeActive(active: boolean): void {
@@ -945,9 +981,37 @@ function setDesignModeActive(active: boolean): void {
     if (typeof ResizeObserver !== "undefined" && document.documentElement) {
       rootResizeObserver = new ResizeObserver(onViewportChange);
       rootResizeObserver.observe(document.documentElement);
+      selectedResizeObserver = new ResizeObserver(onViewportChange);
+      if (selectedEl?.isConnected) {
+        try {
+          selectedResizeObserver.observe(selectedEl);
+        } catch {}
+      }
+    }
+    if (typeof MutationObserver !== "undefined" && document.body) {
+      domMutationObserver = new MutationObserver((records) => {
+        if (!designActive || !records.some(recordTouchesPageDom)) return;
+        if (selectedEl && !selectedEl.isConnected && selectedSelector) {
+          try {
+            const reResolved = document.querySelector(selectedSelector);
+            setSelectedElement(reResolved, selectedSelector);
+          } catch {
+            setSelectedElement(null);
+          }
+        }
+        if (selectedEl || hoveredEl) {
+          scheduleOverlaySync();
+        }
+      });
+      domMutationObserver.observe(document.body, {
+        childList: true,
+        subtree: true,
+        attributes: true,
+        characterData: true,
+      });
     }
     if (selectedEl && !selectedEl.isConnected) {
-      selectedEl = null;
+      setSelectedElement(null);
     }
     syncOverlayBoxesNow();
   } else {
@@ -964,6 +1028,10 @@ function setDesignModeActive(active: boolean): void {
     window.visualViewport?.removeEventListener("scroll", onScrollChange);
     rootResizeObserver?.disconnect();
     rootResizeObserver = null;
+    selectedResizeObserver?.disconnect();
+    selectedResizeObserver = null;
+    domMutationObserver?.disconnect();
+    domMutationObserver = null;
     if (syncRafId !== null) {
       window.cancelAnimationFrame(syncRafId);
       syncRafId = null;
@@ -971,7 +1039,7 @@ function setDesignModeActive(active: boolean): void {
     dragState = null;
     hoveredEl = null;
     if (selectedEl && !selectedEl.isConnected) {
-      selectedEl = null;
+      setSelectedElement(null);
     }
     overlayHost?.remove();
     overlayHost = null;
@@ -984,17 +1052,139 @@ function setDesignModeActive(active: boolean): void {
   }
 }
 
+function insertIntoDesignDom(
+  mutation: DesktopPreviewDesignMutation,
+  el: Element | null,
+): {
+  readonly inserted: Element | null;
+  readonly anchor: Element | null;
+} {
+  const html = mutation.insertHtml?.trim() ?? "";
+  if (!html) return { inserted: null, anchor: null };
+  const tpl = document.createElement("template");
+  tpl.innerHTML = html;
+  const candidate = tpl.content.firstElementChild;
+  if (!candidate || candidate.tagName === "SCRIPT") {
+    return { inserted: null, anchor: null };
+  }
+
+  const artboard = document.querySelector('[data-sandbox-artboard="true"]');
+  if (artboard instanceof HTMLElement) {
+    if (window.getComputedStyle(artboard).position === "static") {
+      artboard.style.setProperty("position", "relative");
+    }
+    const artRect = artboard.getBoundingClientRect();
+    const rawScale = Number(artboard.getAttribute("data-artboard-scale") || "1");
+    const scale = Number.isFinite(rawScale) && rawScale > 0 ? rawScale : 1;
+    if (candidate instanceof HTMLElement) {
+      let localX = Math.max(24, Math.round((artRect.width / scale) * 0.2));
+      let localY = Math.max(24, Math.round((artRect.height / scale) * 0.25));
+      if (typeof mutation.dropX === "number" && typeof mutation.dropY === "number") {
+        const clientX = mutation.dropX * window.innerWidth;
+        const clientY = mutation.dropY * window.innerHeight;
+        localX = Math.max(
+          16,
+          Math.min(
+            Math.round(artRect.width / scale - 80),
+            Math.round((clientX - artRect.left) / scale - 60),
+          ),
+        );
+        localY = Math.max(
+          16,
+          Math.min(
+            Math.round(artRect.height / scale - 40),
+            Math.round((clientY - artRect.top) / scale - 24),
+          ),
+        );
+      } else {
+        const existingCount = artboard.querySelectorAll('[data-sandbox-inserted="true"]').length;
+        localX += (existingCount % 5) * 28;
+        localY += (existingCount % 5) * 28;
+      }
+      candidate.setAttribute("data-sandbox-inserted", "true");
+      candidate.style.setProperty("position", "absolute");
+      candidate.style.setProperty("left", `${localX}px`);
+      candidate.style.setProperty("top", `${localY}px`);
+      candidate.style.setProperty("z-index", "5");
+    }
+    artboard.appendChild(candidate);
+    return { inserted: candidate, anchor: artboard };
+  }
+
+  let anchor: Element | null = el;
+  if (typeof mutation.dropX === "number" && typeof mutation.dropY === "number") {
+    const clientX = Math.max(
+      0,
+      Math.min(window.innerWidth - 1, mutation.dropX * window.innerWidth),
+    );
+    const clientY = Math.max(
+      0,
+      Math.min(window.innerHeight - 1, mutation.dropY * window.innerHeight),
+    );
+    const hits = document.elementsFromPoint(clientX, clientY);
+    const hit = hits.find(
+      (node) =>
+        !(node instanceof Element && node.closest(`[${OVERLAY_ATTR}]`)) && node.tagName !== "HTML",
+    );
+    if (hit) anchor = hit;
+  }
+  if (!anchor) {
+    anchor = document.querySelector("main") ?? document.body;
+  }
+  if (!anchor) return { inserted: null, anchor: null };
+
+  const place = mutation.place ?? "after";
+  const containerTags = new Set(["BODY", "MAIN", "SECTION", "ARTICLE", "DIV", "HEADER", "FOOTER"]);
+  candidate.setAttribute("data-sandbox-inserted", "true");
+  if (place === "before" && anchor.parentElement && anchor !== document.body) {
+    anchor.parentElement.insertBefore(candidate, anchor);
+  } else if (
+    place === "inside" ||
+    anchor === document.body ||
+    (typeof mutation.dropX === "number" && containerTags.has(anchor.tagName))
+  ) {
+    anchor.appendChild(candidate);
+  } else if (anchor.parentElement) {
+    anchor.parentElement.insertBefore(candidate, anchor.nextElementSibling);
+  } else {
+    document.body.appendChild(candidate);
+  }
+  return { inserted: candidate, anchor };
+}
+
 function applyMutation(mutation: DesktopPreviewDesignMutation): {
   readonly ok: boolean;
   readonly selector?: string | null;
+  readonly label?: string | null;
+  readonly displayName?: string | null;
+  readonly tagName?: string | null;
   readonly computedStyles?: DesktopPreviewDesignComputedStyles | null;
   readonly textContent?: string | null;
 } {
   let el: Element | null = null;
-  try {
-    el = document.querySelector(mutation.selector);
-  } catch {
-    el = null;
+  if (mutation.selector) {
+    try {
+      el = document.querySelector(mutation.selector);
+    } catch {
+      el = null;
+    }
+  }
+  if (mutation.kind === "insert") {
+    const { inserted } = insertIntoDesignDom(mutation, el);
+    if (!inserted) return { ok: false };
+    const nextSelector = buildSelector(inserted);
+    setSelectedElement(inserted, nextSelector);
+    scheduleOverlaySync();
+    const payload = buildElementPayload(inserted);
+    return {
+      ok: true,
+      selector: nextSelector,
+      label: payload.label,
+      displayName: payload.displayName,
+      tagName: payload.tagName,
+      computedStyles: payload.computedStyles,
+      textContent: payload.textContent,
+    };
   }
   if (!el) return { ok: false };
 
@@ -1022,12 +1212,13 @@ function applyMutation(mutation: DesktopPreviewDesignMutation): {
     }
   }
 
-  selectedEl = el;
+  const nextSelector = buildSelector(el);
+  setSelectedElement(el, nextSelector);
   scheduleOverlaySync();
   const nextText = (el.textContent || "").replace(/\s+/g, " ").trim().slice(0, 240);
   return {
     ok: true,
-    selector: buildSelector(el),
+    selector: nextSelector,
     computedStyles: readComputedStyles(el),
     textContent: nextText || null,
   };
@@ -1055,6 +1246,7 @@ ipcRenderer.on(
       readonly requestId: string;
       readonly op: "get-layers" | "select" | "mutate";
       readonly selector?: string;
+      readonly skipScroll?: boolean;
       readonly mutation?: DesktopPreviewDesignMutation;
     },
   ) => {
@@ -1075,8 +1267,10 @@ ipcRenderer.on(
           el = null;
         }
         if (el) {
-          el.scrollIntoView({ block: "nearest", inline: "nearest" });
-          selectedEl = el;
+          if (!request.skipScroll) {
+            el.scrollIntoView({ block: "nearest", inline: "nearest" });
+          }
+          setSelectedElement(el, request.selector ?? buildSelector(el));
           hoveredEl = null;
           if (designActive) {
             ensureOverlayHost();

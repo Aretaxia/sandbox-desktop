@@ -48,9 +48,16 @@ import {
   requestDesignSelectLayer,
   setDesignSelectedElement,
   setDesignStudioScope,
-  useDesignWorkspaceState,
+  useDesignActiveArtboard,
+  useDesignActiveUrl,
+  useDesignArtboards,
+  useDesignHasProjectWorkspace,
+  useDesignIsLayerSelected,
+  useDesignLayers,
+  useDesignPages,
+  useDesignSelectedSummary,
+  useDesignStudioScope,
 } from "@sandbox/design/react/designWorkspaceStore";
-import { DesignModeToggle } from "@sandbox/design/react/DesignModeToggle";
 import { Menu, MenuItem, MenuItemLabel, MenuPopup, MenuTrigger } from "~/components/ui/menu";
 import { isElectron } from "~/env";
 import { cn } from "~/lib/utils";
@@ -135,8 +142,24 @@ const INSERT_PRESETS: ReadonlyArray<InsertElementPreset> = [
     group: "Interactive",
     label: msg("Card"),
     description: msg("Bordered surface card"),
-    // oxlint-disable-next-line t3code/no-untranslated-copy -- agent prompt stays English
+    // oxlint-disable-next-line t3code/no-untranslated-copy -- fallback metadata
     promptHint: "Insert a bordered card component with header and body",
+  },
+  {
+    id: "shape",
+    group: "Layout",
+    label: msg("Shape"),
+    description: msg("Styled visual container or graphic block"),
+    // oxlint-disable-next-line t3code/no-untranslated-copy -- fallback metadata
+    promptHint: "Insert a styled geometric container block",
+  },
+  {
+    id: "image",
+    group: "Interactive",
+    label: msg("Image"),
+    description: msg("Responsive visual media placeholder"),
+    // oxlint-disable-next-line t3code/no-untranslated-copy -- fallback metadata
+    promptHint: "Insert an image element",
   },
   {
     id: "input",
@@ -209,19 +232,25 @@ function flattenCleanLayers(nodes: ReadonlyArray<DesignLayerNode>): ReadonlyArra
   return out;
 }
 
+function SelectedLayerBadge() {
+  const selected = useDesignSelectedSummary();
+  if (!selected?.displayName && !selected?.label) return null;
+  return (
+    <span className="max-w-24 truncate font-mono text-primary normal-case">
+      {selected.displayName ?? selected.label}
+    </span>
+  );
+}
+
 function LayerTreeRow(props: {
   readonly node: DesignLayerNode;
   readonly depth: number;
   readonly rawDom: boolean;
-  readonly selectedSelector: string | null;
-  readonly selectedLabel: string | null;
 }) {
   const gt = useGT();
   const [expanded, setExpanded] = useState(true);
   const hasChildren = (props.node.children?.length ?? 0) > 0;
-  const isSelected = props.node.selector
-    ? props.selectedSelector === props.node.selector
-    : props.selectedLabel === props.node.label;
+  const isSelected = useDesignIsLayerSelected(props.node.selector, props.node.label);
   const titleText = props.rawDom ? props.node.label : (props.node.displayName ?? props.node.label);
   const selector = props.node.selector;
 
@@ -335,8 +364,6 @@ function LayerTreeRow(props: {
               node={child}
               depth={props.depth + 1}
               rawDom={props.rawDom}
-              selectedSelector={props.selectedSelector}
-              selectedLabel={props.selectedLabel}
             />
           ))
         : null}
@@ -368,9 +395,16 @@ export function DesignLeftSidebar() {
   const [activeTab, setActiveTab] = useState<DesignLeftTab>("layers");
   const [rawDom, setRawDom] = useState(false);
   const [searchQuery, setSearchQuery] = useState("");
-  const workspace = useDesignWorkspaceState();
+  const layers = useDesignLayers();
+  const pagesList = useDesignPages();
+  const artboards = useDesignArtboards();
+  const activeArtboard = useDesignActiveArtboard();
+  const activeArtboardId = activeArtboard?.id ?? null;
+  const studioScope = useDesignStudioScope();
+  const hasProjectWorkspace = useDesignHasProjectWorkspace();
+  const activeUrl = useDesignActiveUrl();
   const [customRoute, setCustomRoute] = useState("");
-  const baseLayers = rawDom ? workspace.layers : flattenCleanLayers(workspace.layers);
+  const baseLayers = rawDom ? layers : flattenCleanLayers(layers);
   const visibleLayers = filterLayerTree(baseLayers, searchQuery);
 
   const normalizedQuery = searchQuery.trim().toLowerCase();
@@ -379,8 +413,8 @@ export function DesignLeftSidebar() {
     readonly label: string;
     readonly url?: string;
   }> = (
-    workspace.pages.length > 0
-      ? workspace.pages
+    pagesList.length > 0
+      ? pagesList
       : DEFAULT_ROUTES.map((route) => ({ path: route.path, label: m(route.label) }))
   ).filter(
     (page) =>
@@ -390,11 +424,11 @@ export function DesignLeftSidebar() {
   );
 
   const activePathname = (() => {
-    if (!workspace.activeUrl) return "/";
+    if (!activeUrl) return "/";
     try {
-      return new URL(workspace.activeUrl).pathname || "/";
+      return new URL(activeUrl).pathname || "/";
     } catch {
-      return workspace.activeUrl;
+      return activeUrl;
     }
   })();
 
@@ -405,9 +439,9 @@ export function DesignLeftSidebar() {
       return;
     }
     const normalized = path.startsWith("/") ? path : `/${path}`;
-    if (workspace.activeUrl) {
+    if (activeUrl) {
       try {
-        const origin = new URL(workspace.activeUrl).origin;
+        const origin = new URL(activeUrl).origin;
         requestDesignNavigate(`${origin}${normalized}`);
         return;
       } catch {
@@ -417,9 +451,9 @@ export function DesignLeftSidebar() {
     requestDesignNavigate(normalized);
   };
 
-  const filteredArtboards = workspace.artboards.filter(
+  const filteredArtboards = artboards.filter(
     (artboard) =>
-      artboard.scope === workspace.studioScope &&
+      artboard.scope === studioScope &&
       (!normalizedQuery ||
         artboard.title.toLowerCase().includes(normalizedQuery) ||
         artboard.fileName.toLowerCase().includes(normalizedQuery)),
@@ -428,9 +462,6 @@ export function DesignLeftSidebar() {
   return (
     <div className="flex h-full min-h-0 flex-col" data-sandbox-design-left-sidebar>
       <SidebarChromeHeader isElectron={isElectron} />
-      <div className="px-2.5 pb-1.5">
-        <DesignModeToggle fullWidth />
-      </div>
       <div className="flex items-center gap-1 px-2.5 pb-1.5">
         <Menu>
           <MenuTrigger
@@ -442,19 +473,19 @@ export function DesignLeftSidebar() {
               />
             }
           >
-            {workspace.studioScope === "project" ? (
+            {studioScope === "project" ? (
               <FolderIcon className="size-3 shrink-0 text-muted-foreground" />
             ) : (
               <PaletteIcon className="size-3 shrink-0 text-muted-foreground" />
             )}
             <span className="truncate">
-              {workspace.studioScope === "project" ? <T>Project</T> : <T>Studio</T>}
+              {studioScope === "project" ? <T>Project</T> : <T>Studio</T>}
             </span>
-            {workspace.hasProjectWorkspace ? (
+            {hasProjectWorkspace ? (
               <ChevronDownIcon className="ml-auto size-3 shrink-0 text-muted-foreground" />
             ) : null}
           </MenuTrigger>
-          {workspace.hasProjectWorkspace ? (
+          {hasProjectWorkspace ? (
             <MenuPopup align="start">
               <MenuItem onClick={() => setDesignStudioScope("project")}>
                 <FolderIcon className="size-3.5" />
@@ -489,7 +520,7 @@ export function DesignLeftSidebar() {
                 key={preset.id}
                 onClick={() =>
                   requestDesignCreateArtboard({
-                    scope: workspace.studioScope,
+                    scope: studioScope,
                     preset: preset.id,
                   })
                 }
@@ -505,40 +536,42 @@ export function DesignLeftSidebar() {
         </Menu>
       </div>
       <div className="flex flex-col gap-1.5 px-2.5 pb-2">
-        <div
-          role="tablist"
-          aria-label={gt`Design panels`}
-          className="grid grid-cols-3 rounded-lg border border-border/70 bg-muted/40 p-0.5 text-2xs font-medium"
-        >
-          {(
-            [
-              { id: "layers", label: gt`Layers`, icon: LayersIcon },
-              { id: "pages", label: gt`Pages`, icon: FileTextIcon },
-              { id: "insert", label: gt`Insert`, icon: PlusIcon },
-            ] as const
-          ).map((tab) => {
-            const Icon = tab.icon;
-            const selected = activeTab === tab.id;
-            return (
-              <button
-                key={tab.id}
-                type="button"
-                role="tab"
-                aria-selected={selected}
-                onClick={() => setActiveTab(tab.id)}
-                className={cn(
-                  "flex h-6 items-center justify-center gap-1 rounded-md transition-colors",
-                  selected
-                    ? "bg-background text-foreground shadow-xs"
-                    : "text-muted-foreground hover:text-foreground",
-                )}
-              >
-                <Icon className="size-3" />
-                <span>{tab.label}</span>
-              </button>
-            );
-          })}
-        </div>
+        {!activeArtboard ? (
+          <div
+            role="tablist"
+            aria-label={gt`Design panels`}
+            className="grid grid-cols-3 rounded-lg border border-border/70 bg-muted/40 p-0.5 text-2xs font-medium"
+          >
+            {(
+              [
+                { id: "layers", label: gt`Layers`, icon: LayersIcon },
+                { id: "pages", label: gt`Pages`, icon: FileTextIcon },
+                { id: "insert", label: gt`Insert`, icon: PlusIcon },
+              ] as const
+            ).map((tab) => {
+              const Icon = tab.icon;
+              const selected = activeTab === tab.id;
+              return (
+                <button
+                  key={tab.id}
+                  type="button"
+                  role="tab"
+                  aria-selected={selected}
+                  onClick={() => setActiveTab(tab.id)}
+                  className={cn(
+                    "flex h-6 items-center justify-center gap-1 rounded-md transition-colors",
+                    selected
+                      ? "bg-background text-foreground shadow-xs"
+                      : "text-muted-foreground hover:text-foreground",
+                  )}
+                >
+                  <Icon className="size-3" />
+                  <span>{tab.label}</span>
+                </button>
+              );
+            })}
+          </div>
+        ) : null}
         <div className="flex h-7 items-center gap-1.5 rounded-md border border-border/60 bg-background/60 px-2 text-xs text-muted-foreground focus-within:border-primary/60 focus-within:text-foreground">
           <SearchIcon className="size-3.5 shrink-0 opacity-70" />
           <input
@@ -546,7 +579,7 @@ export function DesignLeftSidebar() {
             value={searchQuery}
             onChange={(event) => setSearchQuery(event.currentTarget.value)}
             placeholder={
-              activeTab === "layers"
+              activeArtboard || activeTab === "layers"
                 ? gt`Search layers…`
                 : activeTab === "pages"
                   ? gt`Search pages…`
@@ -570,16 +603,20 @@ export function DesignLeftSidebar() {
 
       <SidebarContent>
         <div className="px-2.5 pb-3">
-          {activeTab === "layers" ? (
+          {activeArtboard || activeTab === "layers" ? (
             <div className="flex flex-col gap-1">
               <div className="flex items-center justify-between gap-1 px-1 py-1 text-3xs font-semibold tracking-wider text-muted-foreground uppercase">
-                <span>{rawDom ? <T>DOM Tree</T> : <T>Page Layers</T>}</span>
+                <span>
+                  {activeArtboard ? (
+                    <T>Canvas Layers</T>
+                  ) : rawDom ? (
+                    <T>DOM Tree</T>
+                  ) : (
+                    <T>Page Layers</T>
+                  )}
+                </span>
                 <div className="flex items-center gap-1">
-                  {workspace.selectedElement?.displayName || workspace.selectedElement?.label ? (
-                    <span className="max-w-24 truncate font-mono text-primary normal-case">
-                      {workspace.selectedElement.displayName ?? workspace.selectedElement.label}
-                    </span>
-                  ) : null}
+                  <SelectedLayerBadge />
                   <button
                     type="button"
                     onClick={() => setRawDom((prev) => !prev)}
@@ -605,14 +642,7 @@ export function DesignLeftSidebar() {
               {visibleLayers.length > 0 ? (
                 <div className="flex flex-col gap-0.5">
                   {visibleLayers.map((node) => (
-                    <LayerTreeRow
-                      key={node.id}
-                      node={node}
-                      depth={0}
-                      rawDom={rawDom}
-                      selectedSelector={workspace.selectedElement?.selector ?? null}
-                      selectedLabel={workspace.selectedElement?.label ?? null}
-                    />
+                    <LayerTreeRow key={node.id} node={node} depth={0} rawDom={rawDom} />
                   ))}
                 </div>
               ) : (
@@ -628,7 +658,7 @@ export function DesignLeftSidebar() {
             </div>
           ) : null}
 
-          {activeTab === "pages" ? (
+          {!activeArtboard && activeTab === "pages" ? (
             <div className="flex flex-col gap-3">
               <div className="flex flex-col gap-1">
                 <div className="flex items-center justify-between px-1 text-3xs font-semibold tracking-wider text-muted-foreground uppercase">
@@ -639,7 +669,7 @@ export function DesignLeftSidebar() {
                     type="button"
                     onClick={() =>
                       requestDesignCreateArtboard({
-                        scope: workspace.studioScope,
+                        scope: studioScope,
                         preset: "4:5",
                       })
                     }
@@ -652,7 +682,7 @@ export function DesignLeftSidebar() {
                 {filteredArtboards.length > 0 ? (
                   <div className="flex flex-col gap-0.5">
                     {filteredArtboards.map((artboard) => {
-                      const isActive = workspace.activeArtboard?.id === artboard.id;
+                      const isActive = activeArtboardId === artboard.id;
                       return (
                         <div
                           key={artboard.id}
@@ -691,7 +721,7 @@ export function DesignLeftSidebar() {
                     type="button"
                     onClick={() =>
                       requestDesignCreateArtboard({
-                        scope: workspace.studioScope,
+                        scope: studioScope,
                         preset: "4:5",
                       })
                     }
@@ -705,7 +735,7 @@ export function DesignLeftSidebar() {
                 )}
               </div>
 
-              {workspace.hasProjectWorkspace ? (
+              {hasProjectWorkspace ? (
                 <div className="flex flex-col gap-1.5">
                   <div className="px-1 text-3xs font-semibold tracking-wider text-muted-foreground uppercase">
                     <T>App Routes</T>
@@ -736,7 +766,7 @@ export function DesignLeftSidebar() {
                   </form>
                   <div className="flex flex-col gap-0.5">
                     {pages.map((page) => {
-                      const isActive = !workspace.activeArtboard && activePathname === page.path;
+                      const isActive = !activeArtboard && activePathname === page.path;
                       return (
                         <button
                           key={page.url ?? page.path}
@@ -763,7 +793,7 @@ export function DesignLeftSidebar() {
             </div>
           ) : null}
 
-          {activeTab === "insert" ? (
+          {!activeArtboard && activeTab === "insert" ? (
             <div className="flex flex-col gap-3">
               {(["Layout", "Typography", "Interactive"] as const).map((group) => {
                 const groupItems = INSERT_PRESETS.filter(

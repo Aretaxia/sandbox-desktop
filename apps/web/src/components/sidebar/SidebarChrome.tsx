@@ -1,8 +1,22 @@
-import { ArrowLeftIcon, ArrowRightIcon, ChartNoAxesColumnIcon, SettingsIcon } from "lucide-react";
+import {
+  ArrowLeftIcon,
+  ArrowRightIcon,
+  ChartNoAxesColumnIcon,
+  CheckIcon,
+  ChevronDownIcon,
+  CompassIcon,
+  HammerIcon,
+  PaletteIcon,
+  SettingsIcon,
+} from "lucide-react";
 import type { ReactNode } from "react";
 import { T, useGT } from "gt-react";
 import { memo } from "react";
-import { Link, useLocation, useNavigate } from "@tanstack/react-router";
+import { useLocation, useNavigate } from "@tanstack/react-router";
+import {
+  setDesignWorkspaceMode,
+  useDesignWorkspaceMode,
+} from "@sandbox/design/react/designWorkspaceStore";
 
 import { useAtomValue } from "@effect/atom-react";
 import { useEnvironmentIdentificationMode } from "../../hooks/useSettings";
@@ -14,7 +28,7 @@ import {
   type HistoryDirection,
 } from "../../navigationHistory";
 import { primaryServerKeybindingsAtom } from "../../state/server";
-import { cn } from "../../lib/utils";
+import { cn, isMacPlatform } from "../../lib/utils";
 import { useIssuesSupported, usePullRequestsSupported } from "../../state/environments";
 import { T3Wordmark } from "../T3Wordmark";
 import {
@@ -26,6 +40,15 @@ import {
 import { Badge } from "../ui/badge";
 import { Button } from "../ui/button";
 import {
+  Menu,
+  MenuItem,
+  MenuItemLabel,
+  MenuPopup,
+  MenuSeparator,
+  MenuShortcut,
+  MenuTrigger,
+} from "../ui/menu";
+import {
   SidebarFooter,
   SidebarMenu,
   SidebarMenuButton,
@@ -36,7 +59,7 @@ import {
 import { readPullRequestListPreferences } from "../pullRequest/pullRequestListPreferences";
 import { readIssueListPreferences } from "../issue/issueListPreferences";
 import { IssueGlyph } from "../issue/issuePresentation";
-import { isSidebarUtilityPage, useNavigateToMainApp } from "./mainAppLocation";
+import { isAppModalPage, isSidebarUtilityPage, useNavigateToMainApp } from "./mainAppLocation";
 import { SidebarThreadUndoNotice } from "./SidebarThreadUndoNotice";
 import { SidebarHostPressureWarning } from "./SidebarHostPressureWarning";
 import { SidebarProviderUpdatePill } from "./SidebarProviderUpdatePill";
@@ -79,7 +102,7 @@ export const SidebarChromeHeader = memo(function SidebarChromeHeader({
       </div>
       <div className="relative z-10 flex h-8 min-w-0 flex-1 flex-wrap content-start items-center gap-x-2 overflow-hidden py-0.5">
         <div className="flex shrink-0 items-center gap-1">
-          <SidebarBrand isElectron={isElectron} onBackdrop={backdropVariant !== null} />
+          <SidebarBrand onBackdrop={backdropVariant !== null} />
           {isElectron ? (
             <div className="hidden items-center md:flex">
               <HistoryNavigationButton direction="back" onBackdrop={backdropVariant !== null} />
@@ -119,7 +142,7 @@ export function SidebarBrandWidthProbe({
       ref={observeWidth}
     >
       <div className="ml-[var(--workspace-titlebar-content-left)] flex gap-1">
-        <SidebarBrandMark isElectron={isElectron} onBackdrop={false} />
+        <SidebarBrandMark mode="discover" onBackdrop={false} />
         {isElectron ? <div className="w-[calc(2*var(--workspace-titlebar-control-size))]" /> : null}
       </div>
     </div>
@@ -170,29 +193,88 @@ function HistoryNavigationButton({
   );
 }
 
-function SidebarBrand({ isElectron, onBackdrop }: { isElectron: boolean; onBackdrop: boolean }) {
+type StudioSurfaceMode = "build" | "design" | "discover";
+
+export function SidebarBrand({
+  onBackdrop,
+  className,
+}: {
+  onBackdrop: boolean;
+  className?: string;
+}) {
   const gt = useGT();
+  const navigate = useNavigate();
+  const navigateToMainApp = useNavigateToMainApp();
+  const designMode = useDesignWorkspaceMode() === "design";
+  const pathname = useLocation({ select: (location) => location.pathname });
+  const activeMode: StudioSurfaceMode =
+    pathname === "/discover" ? "discover" : designMode ? "design" : "build";
+  const isMac = isMacPlatform(navigator.platform);
+  const { isMobile, setOpenMobile } = useSidebarMobile();
+
+  const selectStudioMode = (target: StudioSurfaceMode) => {
+    if (isMobile) setOpenMobile(false);
+    if (target === "discover") {
+      if (pathname !== "/discover") {
+        void navigate({ to: "/discover" });
+      }
+      return;
+    }
+    setDesignWorkspaceMode(target === "design" ? "design" : "code");
+    if (pathname === "/discover" || isSidebarUtilityPage(pathname) || isAppModalPage(pathname)) {
+      void navigateToMainApp().catch(() => navigate({ to: "/" }));
+    }
+  };
+
   return (
-    <Link
-      aria-label={gt`Sandbox home`}
-      className={cn(
-        "relative z-10 ml-[var(--workspace-titlebar-content-left)] hidden h-7 w-fit min-w-0 shrink-0 items-center overflow-hidden rounded-md outline-hidden ring-ring focus-visible:ring-2 focus-visible:ring-inset md:flex",
-        onBackdrop ? "text-white" : "text-foreground",
-      )}
-      to="/"
-    >
-      <SidebarBrandMark isElectron={isElectron} onBackdrop={onBackdrop} />
-    </Link>
+    <Menu>
+      <MenuTrigger
+        aria-label={gt`Switch Sandbox Studio workspace`}
+        data-sandbox-studio-switcher=""
+        render={
+          <button
+            type="button"
+            className={cn(
+              "relative z-10 ml-1 flex h-7 w-fit min-w-0 shrink-0 cursor-pointer items-center overflow-hidden rounded-md px-1 outline-hidden ring-ring transition-colors [-webkit-app-region:no-drag] focus-visible:ring-2 focus-visible:ring-inset md:ml-[var(--workspace-titlebar-content-left)]",
+              onBackdrop ? "text-white hover:bg-white/15" : "text-foreground hover:bg-muted/70",
+              className,
+            )}
+          />
+        }
+      >
+        <SidebarBrandMark mode={activeMode} onBackdrop={onBackdrop} />
+      </MenuTrigger>
+      <MenuPopup align="start" className="w-56">
+        <MenuItem onClick={() => selectStudioMode("build")}>
+          <HammerIcon className="size-4" />
+          <MenuItemLabel>{gt`Build`}</MenuItemLabel>
+          {activeMode === "build" ? <CheckIcon className="size-3.5 text-primary" /> : null}
+          <MenuShortcut>{isMac ? "⌘1" : "Ctrl+1"}</MenuShortcut>
+        </MenuItem>
+        <MenuItem onClick={() => selectStudioMode("design")}>
+          <PaletteIcon className="size-4" />
+          <MenuItemLabel>{gt`Design`}</MenuItemLabel>
+          {activeMode === "design" ? <CheckIcon className="size-3.5 text-primary" /> : null}
+          <MenuShortcut>{isMac ? "⌘⇧D" : "Ctrl+Shift+D"}</MenuShortcut>
+        </MenuItem>
+        <MenuSeparator />
+        <MenuItem onClick={() => selectStudioMode("discover")}>
+          <CompassIcon className="size-4" />
+          <MenuItemLabel>{gt`Discover`}</MenuItemLabel>
+          <Badge size="sm" variant="secondary" className="ml-1">
+            <T>Soon</T>
+          </Badge>
+          {activeMode === "discover" ? <CheckIcon className="size-3.5 text-primary" /> : null}
+          <MenuShortcut>{isMac ? "⌘3" : "Ctrl+3"}</MenuShortcut>
+        </MenuItem>
+      </MenuPopup>
+    </Menu>
   );
 }
 
-function SidebarBrandMark({
-  isElectron,
-  onBackdrop,
-}: {
-  isElectron: boolean;
-  onBackdrop: boolean;
-}) {
+function SidebarBrandMark({ mode, onBackdrop }: { mode: StudioSurfaceMode; onBackdrop: boolean }) {
+  const gt = useGT();
+  const modeLabel = mode === "build" ? gt`Build` : mode === "design" ? gt`Design` : gt`Discover`;
   return (
     <span className="inline-flex min-w-0 items-center gap-1.5 text-sm font-medium tracking-tight">
       <T3Wordmark
@@ -208,17 +290,17 @@ function SidebarBrandMark({
         {/* oxlint-disable-next-line t3code/no-untranslated-copy -- product wordmark */}
         {"Sandbox"}
       </span>
-      {isElectron ? (
-        <span
-          className={cn(
-            "truncate [text-box:trim-both_cap_alphabetic] supports-[text-box:trim-both_cap_alphabetic]:py-1",
-            onBackdrop ? "text-white/70" : "text-muted-foreground",
-          )}
-        >
-          {/* oxlint-disable-next-line t3code/no-untranslated-copy -- product wordmark */}
-          {"Desktop"}
-        </span>
-      ) : null}
+      <span
+        className={cn(
+          "inline-flex shrink-0 items-center gap-0.5 rounded-md border px-1.5 py-0.5 text-2xs font-medium leading-none",
+          onBackdrop
+            ? "border-white/25 bg-white/15 text-white"
+            : "border-border/80 bg-muted/60 text-muted-foreground",
+        )}
+      >
+        <span>{modeLabel}</span>
+        <ChevronDownIcon className="size-3 opacity-75" aria-hidden="true" />
+      </span>
     </span>
   );
 }

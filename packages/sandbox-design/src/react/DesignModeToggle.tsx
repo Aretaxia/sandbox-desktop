@@ -48,7 +48,7 @@ export function DesignModeToggle({
             : "text-muted-foreground hover:text-foreground"
         }`}
       >
-        Code
+        Build
       </button>
       <button
         type="button"

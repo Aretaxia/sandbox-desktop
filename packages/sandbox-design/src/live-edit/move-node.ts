@@ -366,3 +366,78 @@ export async function reorderSiblingToIndex(
   const after = without.slice(0, insertAt) + piece + without.slice(insertAt);
   return { ok: true, change: { path: at.file, before: source, after } };
 }
+
+function indentMultiline(raw: string, indent: string): string {
+  return raw
+    .trim()
+    .split("\n")
+    .map((line) => `${indent}${line}`)
+    .join("\n");
+}
+
+export async function insertSnippetAt(
+  read: ReadFile,
+  at: LiveAt,
+  snippet: string,
+  place: Place = Place.After,
+): Promise<TextWritten> {
+  const source = await read(at.file);
+  if (source === null) {
+    return { ok: false, reason: `${at.file}: cannot read the file` };
+  }
+
+  const text = hiddenOut(source);
+  const rawTarget = spanOf(text, offsetOf(text, at));
+  if (!rawTarget) {
+    return { ok: false, reason: `${at.file}: target element is not where the page says` };
+  }
+
+  const parent = parentOf(text, rawTarget.start);
+  const why = parent >= 0 ? repeated(text, parent, rawTarget.start) : null;
+  if (why) {
+    return { ok: false, reason: why, at };
+  }
+
+  const lineStart = source.lastIndexOf("\n", rawTarget.start - 1) + 1;
+  const baseIndent = source.slice(lineStart, rawTarget.start).match(/^[ \t]*/)?.[0] ?? "";
+
+  if (place === Place.Inside) {
+    const openEnd = openTagEnd(text, rawTarget.start);
+    const selfClosing = openEnd >= 0 && text[openEnd - 1] === "/";
+    if (openEnd >= 0 && !selfClosing) {
+      const closeIdx = text.lastIndexOf("</", rawTarget.end - 1);
+      if (closeIdx > openEnd) {
+        const childIndent = `${baseIndent}  `;
+        const formatted = indentMultiline(snippet, childIndent);
+        const closeLineStart = source.lastIndexOf("\n", closeIdx - 1) + 1;
+        const insertAt =
+          source.slice(closeLineStart, closeIdx).trim() === "" ? closeLineStart : closeIdx;
+        const piece =
+          insertAt === closeLineStart ? `${formatted}\n` : `\n${formatted}\n${baseIndent}`;
+        const after = source.slice(0, insertAt) + piece + source.slice(insertAt);
+        return { ok: true, change: { path: at.file, before: source, after } };
+      }
+    }
+  }
+
+  const target =
+    parent >= 0
+      ? resolveMovableSpan(text, parent, rawTarget)
+      : { ok: true as const, span: rawTarget };
+  if (!target.ok) {
+    return { ok: false, reason: target.reason, at };
+  }
+
+  const anchor = lineSpan(source, target.span);
+  const formatted = indentMultiline(snippet, baseIndent);
+  if (place === Place.Before) {
+    const piece = `${formatted}\n`;
+    const after = source.slice(0, anchor.start) + piece + source.slice(anchor.start);
+    return { ok: true, change: { path: at.file, before: source, after } };
+  }
+
+  const endsWithNewline = anchor.end > 0 && source[anchor.end - 1] === "\n";
+  const piece = endsWithNewline ? `${formatted}\n` : `\n${formatted}`;
+  const after = source.slice(0, anchor.end) + piece + source.slice(anchor.end);
+  return { ok: true, change: { path: at.file, before: source, after } };
+}

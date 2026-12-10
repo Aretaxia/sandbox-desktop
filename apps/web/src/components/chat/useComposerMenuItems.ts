@@ -53,6 +53,7 @@ import type { ComposerCommandItem } from "./ComposerCommandMenu";
 import { matchComposerModelItems } from "./composerModelMentions";
 import type { ModelEsque } from "./providerIconUtils";
 import type { ProviderInstanceEntry } from "../../providerInstances";
+import { filterAndMapDesignMentionAssets, useDesignMentionAssets } from "./useDesignMentionAssets";
 import {
   searchSlashCommandItems,
   slashCommandItemsForPromptPosition,
@@ -151,6 +152,11 @@ export function useComposerMenuItems({
     },
     messages,
   );
+  const designMentionAssets = useDesignMentionAssets({
+    enabled: isPathTrigger,
+    environmentId,
+    workspaceRoot: gitCwd,
+  });
 
   const pullRequestListTargets =
     composerTriggerKind !== "pull-request" ||
@@ -213,6 +219,23 @@ export function useComposerMenuItems({
   const items = ((): ComposerCommandItem[] => {
     if (!composerTrigger) return [];
     if (composerTrigger.kind === "path") {
+      const hasPathQuery = composerTrigger.query.trim().length > 0;
+      const designMentionItems = filterAndMapDesignMentionAssets({
+        assets: designMentionAssets.assets,
+        query: composerTrigger.query,
+        existingPaths: new Set(workspaceEntries.entries.map((entry) => entry.path)),
+        studioLabel: designMentionAssets.studioLabel,
+        searchTarget: { environmentId, cwd: gitCwd, query: composerTrigger.query.trim() },
+      });
+      const workspacePathItems = workspaceEntries.entries.map((entry) => ({
+        id: `path:${entry.kind}:${entry.path}`,
+        type: "path" as const,
+        path: entry.path,
+        pathKind: entry.kind,
+        searchTarget: workspaceEntries.searchedTarget,
+        label: basenameOfPath(entry.path).normalize("NFC"),
+        description: entry.path.slice(0, Math.max(0, entry.path.lastIndexOf("/"))).normalize("NFC"),
+      }));
       return [
         ...matchComposerThreadItems(
           {
@@ -251,17 +274,8 @@ export function useComposerMenuItems({
           pathKind: "directory" as const,
           searchTarget: { environmentId, cwd: gitCwd, query: composerTrigger.query.trim() },
         })),
-        ...workspaceEntries.entries.map((entry) => ({
-          id: `path:${entry.kind}:${entry.path}`,
-          type: "path" as const,
-          path: entry.path,
-          pathKind: entry.kind,
-          searchTarget: workspaceEntries.searchedTarget,
-          label: basenameOfPath(entry.path).normalize("NFC"),
-          description: entry.path
-            .slice(0, Math.max(0, entry.path.lastIndexOf("/")))
-            .normalize("NFC"),
-        })),
+        ...(hasPathQuery ? designMentionItems : workspacePathItems),
+        ...(hasPathQuery ? workspacePathItems : designMentionItems),
       ];
     }
     if (composerTrigger.kind === "slash-command") {

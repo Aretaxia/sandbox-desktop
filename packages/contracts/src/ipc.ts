@@ -1444,16 +1444,23 @@ export const DesktopPreviewDesignSetModeInputSchema = Schema.Struct({
 export const DesktopPreviewDesignSelectInputSchema = Schema.Struct({
   tabId: DesktopPreviewTabIdSchema,
   selector: Schema.String,
+  skipScroll: Schema.optional(Schema.Boolean),
 });
 
 export const DesktopPreviewDesignMutationSchema = Schema.Struct({
   selector: Schema.String,
-  kind: Schema.Literals(["css", "text", "reorder-sibling"]),
+  kind: Schema.Literals(["css", "text", "reorder-sibling", "insert"]),
   css: Schema.optional(Schema.Record(Schema.String, Schema.String)),
   text: Schema.optional(Schema.String),
   direction: Schema.optional(Schema.Literals(["up", "down"])),
   fromIndex: Schema.optional(Schema.Number),
   toIndex: Schema.optional(Schema.Number),
+  insertKind: Schema.optional(Schema.String),
+  insertHtml: Schema.optional(Schema.String),
+  dropX: Schema.optional(Schema.Number),
+  dropY: Schema.optional(Schema.Number),
+  imageSrc: Schema.optional(Schema.String),
+  place: Schema.optional(Schema.Literals(["before", "after", "inside"])),
 });
 export type DesktopPreviewDesignMutation = typeof DesktopPreviewDesignMutationSchema.Type;
 
@@ -1475,6 +1482,7 @@ export interface DesktopPreviewDesignBridge {
   selectElement: (
     tabId: string,
     selector: string,
+    options?: { readonly skipScroll?: boolean },
   ) => Promise<DesktopPreviewDesignElementPayload | null>;
   mutateElement: (
     tabId: string,
@@ -1482,6 +1490,9 @@ export interface DesktopPreviewDesignBridge {
   ) => Promise<{
     readonly ok: boolean;
     readonly selector?: string | null;
+    readonly label?: string | null;
+    readonly displayName?: string | null;
+    readonly tagName?: string | null;
     readonly computedStyles?: DesktopPreviewDesignComputedStyles | null;
     readonly textContent?: string | null;
   }>;

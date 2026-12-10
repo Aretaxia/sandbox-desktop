@@ -11,6 +11,9 @@ export interface VisualEditEntry {
 }
 
 const MAX_RECENT_EDITS = 10;
+const DEFAULT_SCOPE_KEY = "__default__";
+let currentScopeKey = DEFAULT_SCOPE_KEY;
+const editsByScope = new Map<string, ReadonlyArray<VisualEditEntry>>();
 let recentEdits: ReadonlyArray<VisualEditEntry> = [];
 const listeners = new Set<() => void>();
 
@@ -148,6 +151,7 @@ export function recordVisualEdit(
     timestamp: Date.now(),
   };
   recentEdits = [next, ...recentEdits].slice(0, MAX_RECENT_EDITS);
+  editsByScope.set(currentScopeKey, recentEdits);
   emit();
   return next;
 }
@@ -162,6 +166,16 @@ export function useRecentVisualEdits(): ReadonlyArray<VisualEditEntry> {
 
 export function clearRecentVisualEdits(): void {
   recentEdits = [];
+  editsByScope.set(currentScopeKey, recentEdits);
+  emit();
+}
+
+export function setRecentVisualEditsScope(scopeKey: string | null): void {
+  const nextKey = scopeKey?.trim() || DEFAULT_SCOPE_KEY;
+  if (nextKey === currentScopeKey) return;
+  editsByScope.set(currentScopeKey, recentEdits);
+  currentScopeKey = nextKey;
+  recentEdits = editsByScope.get(nextKey) ?? [];
   emit();
 }
 

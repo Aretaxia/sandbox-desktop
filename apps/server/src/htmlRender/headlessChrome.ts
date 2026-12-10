@@ -163,6 +163,32 @@ const MEASURE_EXPRESSION =
 const Ignored = Schema.Unknown;
 const Navigation = Schema.Struct({ errorText: Schema.optional(Schema.String) });
 const Measured = Schema.Struct({ result: Schema.Struct({ value: Schema.Finite }) });
+const EvaluatedValue = Schema.Struct({ result: Schema.Struct({ value: Schema.Unknown }) });
+
+export interface ImageCropBoxInput {
+  readonly id: string;
+  readonly x: number;
+  readonly y: number;
+  readonly width: number;
+  readonly height: number;
+  readonly normalized?: boolean | undefined;
+}
+
+export interface CroppedImageRegion {
+  readonly id: string;
+  readonly x: number;
+  readonly y: number;
+  readonly width: number;
+  readonly height: number;
+  readonly pngBase64: string;
+}
+
+export interface CropImageRegionsResult {
+  readonly width: number;
+  readonly height: number;
+  readonly crops: ReadonlyArray<CroppedImageRegion>;
+  readonly cleanPlateBase64?: string | undefined;
+}
 
 // Effect's spawner names the signal that ended a child only in its error message.
 const EXIT_SIGNAL = /signal: '(SIG[A-Z0-9]+)'/;
@@ -553,12 +579,20 @@ const launchBrowser = Effect.fnUntraced(function* (input: {
             },
           ];
 
+    const evaluateJson = (expression: string) =>
+      send(
+        "Runtime.evaluate",
+        { expression, awaitPromise: true, returnByValue: true },
+        EvaluatedValue,
+        sessionId,
+      ).pipe(Effect.map(({ result }) => result.value));
+
     const close = send("Target.closeTarget", { targetId }, Ignored).pipe(
       Effect.ensuring(Effect.sync(() => pages.delete(sessionId))),
       Effect.ignore,
     );
 
-    return { load, screenshot, printToPdf, consoleMessages, close };
+    return { load, screenshot, printToPdf, evaluateJson, consoleMessages, close };
   });
 
   // Each capture opens one page per browser, so this note belongs to that page alone.
@@ -671,6 +705,165 @@ export const captureHtmlExport = Effect.fn("headlessChrome.captureHtmlExport")(
       Effect.fail(
         new HtmlRenderBrowserError({
           reason: `the page did not finish loading within ${CAPTURE_TIMEOUT}`,
+        }),
+      ),
+  }),
+);
+
+/**
+ * Crop rectangular photo/illustration bounding boxes into PNG crops and optionally
+ * synthesize a clean-plate background by smoothly filling foreground regions from border pixels.
+ */
+const decodeCropImageRegionsResult = Schema.decodeUnknownEffect(
+  Schema.Struct({
+    width: Schema.Number,
+    height: Schema.Number,
+    crops: Schema.Array(
+      Schema.Struct({
+        id: Schema.String,
+        x: Schema.Number,
+        y: Schema.Number,
+        width: Schema.Number,
+        height: Schema.Number,
+        pngBase64: Schema.String,
+      }),
+    ),
+    cleanPlateBase64: Schema.optional(Schema.String),
+  }),
+);
+
+function serializeCropScriptPayload(input: {
+  readonly imageDataUrl: string;
+  readonly width: number;
+  readonly height: number;
+  readonly boxes: ReadonlyArray<ImageCropBoxInput>;
+  readonly cleanPlate?: boolean | undefined;
+}): string {
+  return JSON.stringify({
+    imageDataUrl: input.imageDataUrl,
+    targetWidth: Math.round(input.width),
+    targetHeight: Math.round(input.height),
+    boxes: input.boxes,
+    cleanPlate: input.cleanPlate === true,
+  });
+}
+
+export const cropImageRegionsViaChrome = Effect.fn("headlessChrome.cropImageRegionsViaChrome")(
+  function* (input: {
+    readonly executable: string;
+    readonly noSandbox: boolean;
+    readonly imageDataUrl: string;
+    readonly width: number;
+    readonly height: number;
+    readonly boxes: ReadonlyArray<ImageCropBoxInput>;
+    readonly cleanPlate?: boolean | undefined;
+  }) {
+    const path = yield* Path.Path;
+    const directory = yield* scratchDirectory;
+    const browser = yield* launchBrowser({
+      executable: input.executable,
+      noSandbox: input.noSandbox,
+      profileDirectory: path.join(directory, "profile"),
+    });
+    const page = yield* browser.openPage(Math.max(120, Math.round(input.width)), "light");
+    yield* page.load(pageBody("<!doctype html><html><body></body></html>"), "");
+    const payloadJson = serializeCropScriptPayload(input);
+    const expression = `(async () => {
+      const cfg = ${payloadJson};
+      const img = await new Promise((resolve, reject) => {
+        const image = new Image();
+        image.onload = () => resolve(image);
+        image.onerror = () => reject(new Error("Could not decode source image"));
+        image.src = cfg.imageDataUrl;
+      });
+      const natW = img.naturalWidth || cfg.targetWidth || 1080;
+      const natH = img.naturalHeight || cfg.targetHeight || 1080;
+      const outW = Math.max(120, cfg.targetWidth || natW);
+      const outH = Math.max(120, cfg.targetHeight || natH);
+      const sxScale = natW / outW;
+      const syScale = natH / outH;
+      const crops = [];
+      const resolvedBoxes = [];
+      for (const box of cfg.boxes) {
+        const isNorm = box.normalized === true || (box.x <= 1 && box.y <= 1 && box.width <= 1 && box.height <= 1 && outW > 20 && outH > 20);
+        const pxX = Math.max(0, Math.min(outW - 2, Math.round(isNorm ? box.x * outW : box.x)));
+        const pxY = Math.max(0, Math.min(outH - 2, Math.round(isNorm ? box.y * outH : box.y)));
+        const pxW = Math.max(4, Math.min(outW - pxX, Math.round(isNorm ? box.width * outW : box.width)));
+        const pxH = Math.max(4, Math.min(outH - pxY, Math.round(isNorm ? box.height * outH : box.height)));
+        resolvedBoxes.push({ pxX, pxY, pxW, pxH });
+        const sx = Math.max(0, Math.min(natW - 1, Math.round(pxX * sxScale)));
+        const sy = Math.max(0, Math.min(natH - 1, Math.round(pxY * syScale)));
+        const sw = Math.max(1, Math.min(natW - sx, Math.round(pxW * sxScale)));
+        const sh = Math.max(1, Math.min(natH - sy, Math.round(pxH * syScale)));
+        const canvas = document.createElement("canvas");
+        canvas.width = pxW;
+        canvas.height = pxH;
+        const ctx = canvas.getContext("2d");
+        if (!ctx) continue;
+        ctx.drawImage(img, sx, sy, sw, sh, 0, 0, pxW, pxH);
+        const pngData = canvas.toDataURL("image/png").split(",")[1] || "";
+        crops.push({ id: box.id, x: pxX, y: pxY, width: pxW, height: pxH, pngBase64: pngData });
+      }
+      let cleanPlateBase64 = undefined;
+      if (cfg.cleanPlate) {
+        const bg = document.createElement("canvas");
+        bg.width = outW;
+        bg.height = outH;
+        const bctx = bg.getContext("2d");
+        if (bctx) {
+          bctx.drawImage(img, 0, 0, natW, natH, 0, 0, outW, outH);
+          const imgData = bctx.getImageData(0, 0, outW, outH);
+          const data = imgData.data;
+          for (const rb of resolvedBoxes) {
+            const pad = 2;
+            const x0 = Math.max(0, rb.pxX - pad);
+            const y0 = Math.max(0, rb.pxY - pad);
+            const x1 = Math.min(outW - 1, rb.pxX + rb.pxW + pad);
+            const y1 = Math.min(outH - 1, rb.pxY + rb.pxH + pad);
+            const topRow = Math.max(0, y0 - 1);
+            const botRow = Math.min(outH - 1, y1 + 1);
+            const leftCol = Math.max(0, x0 - 1);
+            const rightCol = Math.min(outW - 1, x1 + 1);
+            for (let y = y0; y <= y1; y++) {
+              const vRatio = y1 === y0 ? 0.5 : (y - y0) / (y1 - y0);
+              const lIdx = (y * outW + leftCol) * 4;
+              const rIdx = (y * outW + rightCol) * 4;
+              for (let x = x0; x <= x1; x++) {
+                const hRatio = x1 === x0 ? 0.5 : (x - x0) / (x1 - x0);
+                const tIdx = (topRow * outW + x) * 4;
+                const bIdx = (botRow * outW + x) * 4;
+                const outIdx = (y * outW + x) * 4;
+                for (let c = 0; c < 3; c++) {
+                  const hMix = data[lIdx + c] * (1 - hRatio) + data[rIdx + c] * hRatio;
+                  const vMix = data[tIdx + c] * (1 - vRatio) + data[bIdx + c] * vRatio;
+                  data[outIdx + c] = Math.round((hMix + vMix) * 0.5);
+                }
+                data[outIdx + 3] = 255;
+              }
+            }
+          }
+          bctx.putImageData(imgData, 0, 0);
+          cleanPlateBase64 = bg.toDataURL("image/png").split(",")[1] || undefined;
+        }
+      }
+      return { width: outW, height: outH, crops, ...(cleanPlateBase64 ? { cleanPlateBase64 } : {}) };
+    })()`;
+    const evaluated = yield* page.evaluateJson(expression);
+    const decoded = yield* decodeCropImageRegionsResult(evaluated).pipe(
+      Effect.mapError(
+        (cause) =>
+          new HtmlRenderBrowserError({ reason: "could not crop image regions cleanly", cause }),
+      ),
+    );
+    return decoded satisfies CropImageRegionsResult;
+  },
+  Effect.scoped,
+  Effect.timeoutOrElse({
+    duration: CAPTURE_TIMEOUT,
+    orElse: () =>
+      Effect.fail(
+        new HtmlRenderBrowserError({
+          reason: `image decomposition timed out after ${CAPTURE_TIMEOUT}`,
         }),
       ),
   }),

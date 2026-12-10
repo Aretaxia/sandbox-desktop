@@ -2,7 +2,10 @@ import { useAtomValue } from "@effect/atom-react";
 import { useGT } from "gt-react";
 import * as Schema from "effect/Schema";
 import {
+  Suspense,
+  lazy,
   useEffect,
+  useEffectEvent,
   useState,
   useSyncExternalStore,
   type CSSProperties,
@@ -42,13 +45,22 @@ import {
 import { BackgroundThreadAnnouncer } from "./BackgroundThreadAnnouncer";
 import { HistorySwipeNavigation } from "./HistorySwipeNavigation";
 import {
+  getDesignWorkspaceState,
+  setDesignWorkspaceMode,
   useDesignFullPreview,
+  useDesignHasActiveCanvas,
   useDesignWorkspaceMode,
 } from "@sandbox/design/react/designWorkspaceStore";
-import { DesignLeftSidebar } from "./design/DesignLeftSidebar";
+const DesignLeftSidebar = lazy(() =>
+  import("./design/DesignLeftSidebar").then((mod) => ({ default: mod.DesignLeftSidebar })),
+);
 import ThreadSidebar from "./Sidebar";
 import { SidebarBrandWidthProbe } from "./sidebar/SidebarChrome";
-import { isAppModalPage } from "./sidebar/mainAppLocation";
+import {
+  isAppModalPage,
+  isSidebarUtilityPage,
+  useNavigateToMainApp,
+} from "./sidebar/mainAppLocation";
 import type { SidebarRouteReveal } from "./sidebar/routeReveal";
 import { useSidebarStageBackdropVariant } from "./SidebarStageBackdrop";
 import {
@@ -432,9 +444,76 @@ export function AppSidebarLayout({
   showSidebar?: boolean;
 }) {
   const gt = useGT();
+  const router = useRouter();
+  const navigateToMainApp = useNavigateToMainApp();
   const designMode = useDesignWorkspaceMode() === "design";
   const designFullPreview = useDesignFullPreview();
-  const effectiveShowSidebar = showSidebar && !(designMode && designFullPreview);
+  const designHasActiveCanvas = useDesignHasActiveCanvas();
+  const designEmptyHome = designMode && !designHasActiveCanvas;
+  const effectiveShowSidebar =
+    showSidebar && !(designMode && (designFullPreview || designEmptyHome));
+
+  const handleNavigateToMainApp = useEffectEvent(() => {
+    void navigateToMainApp().catch(() => router.navigate({ to: "/" }));
+  });
+
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- global keyboard shortcuts (Cmd+1/2/3, Cmd+Shift+D) to switch Build, Design, and Discover
+  useEffect(() => {
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (
+        event.defaultPrevented ||
+        event.repeat ||
+        event.isComposing ||
+        isCommandPaletteOpen() ||
+        isModelPickerOpen() ||
+        isKeybindingCaptureTarget(event) ||
+        isTerminalFocused()
+      ) {
+        return;
+      }
+      const isMac = isMacPlatform(navigator.platform);
+      const hasPrimaryMod = isMac
+        ? event.metaKey && !event.ctrlKey
+        : event.ctrlKey && !event.metaKey;
+      if (!hasPrimaryMod) return;
+
+      const pathname = router.state.location.pathname;
+      const inDiscover = pathname === "/discover";
+      const currentMode = getDesignWorkspaceState().mode;
+
+      const switchTo = (target: "build" | "design" | "discover") => {
+        event.preventDefault();
+        event.stopPropagation();
+        if (target === "discover") {
+          void router.navigate({ to: "/discover" });
+          return;
+        }
+        setDesignWorkspaceMode(target === "design" ? "design" : "code");
+        if (inDiscover || isSidebarUtilityPage(pathname) || isAppModalPage(pathname)) {
+          handleNavigateToMainApp();
+        }
+      };
+
+      if (event.shiftKey && !event.altKey && event.code === "KeyD") {
+        switchTo(currentMode === "design" && !inDiscover ? "build" : "design");
+        return;
+      }
+
+      if (!event.shiftKey && !isEditableFocused()) {
+        if (event.code === "Digit1") {
+          switchTo("build");
+        } else if (event.code === "Digit2") {
+          switchTo("design");
+        } else if (event.code === "Digit3") {
+          switchTo("discover");
+        }
+      }
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => {
+      window.removeEventListener("keydown", onKeyDown);
+    };
+  }, [router]);
   const sidebarArea = workspaceAreaProps("sidebar", 0, designMode ? gt`Design` : gt`Threads`);
   const [sidebarRouteReveal] = useState<SidebarRouteReveal>(() => ({
     observedKey: null,
@@ -512,7 +591,9 @@ export function AppSidebarLayout({
               style={windowControlsInsetStyle}
             >
               {designMode ? (
-                <DesignLeftSidebar />
+                <Suspense fallback={null}>
+                  <DesignLeftSidebar />
+                </Suspense>
               ) : (
                 <ThreadSidebar routeReveal={sidebarRouteReveal} />
               )}
