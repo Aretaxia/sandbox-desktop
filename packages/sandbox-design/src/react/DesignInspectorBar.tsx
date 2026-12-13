@@ -194,6 +194,51 @@ function isMediaElement(selectedLabel: string | null | undefined): boolean {
   return /^(img|video|picture|svg)$/i.test(selectedLabel.trim());
 }
 
+const CONTROL_FIELD_CLASS =
+  "h-7 rounded-md border border-transparent bg-muted/35 px-2 text-2xs text-foreground outline-none transition-colors hover:border-border/60 focus:border-ring/70";
+
+const CONTROL_SELECT_CLASS =
+  "h-7 w-full cursor-pointer rounded-md border border-transparent bg-muted/35 px-2 text-2xs text-foreground outline-none transition-colors hover:border-border/60 focus:border-ring/70";
+
+const SEGMENT_GROUP_CLASS = "rounded-md bg-muted/25 p-0.5";
+
+function segmentButtonClass(active: boolean, extra = ""): string {
+  return `cursor-pointer rounded-sm text-2xs font-medium transition-colors ${
+    active
+      ? "bg-accent text-foreground"
+      : "text-muted-foreground hover:bg-accent/50 hover:text-foreground"
+  } ${extra}`.trim();
+}
+
+function ghostButtonClass(active = false, extra = ""): string {
+  return `cursor-pointer rounded-md transition-colors ${
+    active
+      ? "bg-accent text-foreground"
+      : "text-muted-foreground hover:bg-accent/50 hover:text-foreground"
+  } ${extra}`.trim();
+}
+
+function ChevronIcon({ open }: { open: boolean }) {
+  return (
+    <svg
+      viewBox="0 0 12 12"
+      fill="none"
+      aria-hidden="true"
+      className={`size-3 shrink-0 text-muted-foreground/70 transition-transform ${
+        open ? "rotate-90" : ""
+      }`}
+    >
+      <path
+        d="M4.5 2.75L7.75 6L4.5 9.25"
+        stroke="currentColor"
+        strokeWidth="1.25"
+        strokeLinecap="round"
+        strokeLinejoin="round"
+      />
+    </svg>
+  );
+}
+
 interface AxisScrubberInputProps {
   axis: string;
   ariaLabel: string;
@@ -263,15 +308,15 @@ function AxisScrubberInput({
 
   return (
     <div
-      className={`flex h-7 items-center rounded border bg-background transition-colors ${
+      className={`flex h-7 items-center rounded-md border bg-muted/35 transition-colors ${
         scrubbing
-          ? "border-primary ring-1 ring-primary/30"
-          : "border-border focus-within:border-primary"
+          ? "border-ring/70 bg-muted/50"
+          : "border-transparent hover:border-border/60 focus-within:border-ring/70"
       }`}
     >
       <span
         onPointerDown={handleLabelPointerDown}
-        className="flex h-full shrink-0 cursor-ew-resize select-none items-center border-r border-border/60 bg-muted/35 px-1.5 font-mono text-[10px] font-medium text-muted-foreground hover:text-foreground"
+        className="flex h-full shrink-0 cursor-ew-resize select-none items-center pl-2 pr-1 font-mono text-3xs text-muted-foreground/80 transition-colors hover:text-foreground"
       >
         {axis}
       </span>
@@ -305,7 +350,7 @@ function AxisScrubberInput({
             onCommit(nextStr);
           }
         }}
-        className="h-full min-w-0 flex-1 bg-transparent px-1.5 font-mono text-[11px] text-foreground outline-none"
+        className="h-full min-w-0 flex-1 bg-transparent px-1 font-mono text-2xs text-foreground outline-none"
       />
       {keywords && keywords.length > 0 ? (
         <select
@@ -316,7 +361,7 @@ function AxisScrubberInput({
             setDraft(null);
             onCommit(e.target.value);
           }}
-          className="h-full w-4 shrink-0 cursor-pointer border-l border-border/50 bg-transparent text-[10px] text-muted-foreground outline-none"
+          className="h-full w-4 shrink-0 cursor-pointer bg-transparent pr-1 text-3xs text-muted-foreground/70 outline-none hover:text-foreground"
         >
           <option value="" disabled>
             ▾
@@ -343,21 +388,21 @@ interface SectionProps {
 function Section({ title, defaultOpen = true, active = false, rightSlot, children }: SectionProps) {
   const [open, setOpen] = useState(defaultOpen);
   return (
-    <section className="flex flex-col border-t border-border/50 pt-2.5">
-      <div className="flex items-center justify-between gap-1 pb-1.5">
+    <section className="flex flex-col border-b border-border/50">
+      <div className="flex items-center justify-between gap-2 px-3 py-2.5">
         <button
           type="button"
           aria-expanded={open}
           onClick={() => setOpen((prev) => !prev)}
-          className="inline-flex items-center gap-1.5 text-left text-[10px] font-semibold uppercase tracking-wider text-muted-foreground hover:text-foreground"
+          className="inline-flex min-w-0 flex-1 cursor-pointer items-center gap-1.5 text-left text-2xs font-medium text-muted-foreground transition-colors hover:text-foreground"
         >
-          <span className="inline-block w-2.5 font-mono text-[9px]">{open ? "▾" : "▸"}</span>
-          <span>{title}</span>
-          {active ? <span className="size-1.5 rounded-full bg-primary" /> : null}
+          <ChevronIcon open={open} />
+          <span className="truncate">{title}</span>
+          {active ? <span className="size-1.5 shrink-0 rounded-full bg-primary" /> : null}
         </button>
         {rightSlot}
       </div>
-      {open ? <div className="flex flex-col gap-2">{children}</div> : null}
+      {open ? <div className="flex flex-col gap-2 px-3 pb-3">{children}</div> : null}
     </section>
   );
 }
@@ -536,24 +581,19 @@ export function DesignInspectorBar({
     <aside
       data-sandbox-design-bar
       aria-label="Design inspector"
-      className="flex w-72 shrink-0 flex-col overflow-hidden border-l border-border/70 bg-background/95 text-xs"
+      className="flex w-full shrink-0 flex-col overflow-hidden bg-transparent text-xs"
     >
-      <div className="flex h-10 shrink-0 items-center justify-between gap-2 border-b border-border/60 px-3">
-        <div
-          role="tablist"
-          aria-label="Inspector tabs"
-          className="inline-flex rounded-md border border-border/70 bg-muted/40 p-0.5 text-[11px] font-medium"
-        >
+      <div className="flex h-9 shrink-0 items-center justify-between gap-2 border-b border-border/50 px-3">
+        <div role="tablist" aria-label="Inspector tabs" className="inline-flex items-center gap-1">
           <button
             type="button"
             role="tab"
             aria-selected={activeTab === "properties"}
             onClick={() => setActiveTab("properties")}
-            className={`rounded px-2.5 py-0.5 transition-colors ${
-              activeTab === "properties"
-                ? "bg-background text-foreground shadow-xs"
-                : "text-muted-foreground hover:text-foreground"
-            }`}
+            className={ghostButtonClass(
+              activeTab === "properties",
+              "inline-flex h-6 items-center px-2 text-2xs font-medium",
+            )}
           >
             Style
           </button>
@@ -562,15 +602,14 @@ export function DesignInspectorBar({
             role="tab"
             aria-selected={activeTab === "changes"}
             onClick={() => setActiveTab("changes")}
-            className={`inline-flex items-center gap-1 rounded px-2.5 py-0.5 transition-colors ${
-              activeTab === "changes"
-                ? "bg-background text-foreground shadow-xs"
-                : "text-muted-foreground hover:text-foreground"
-            }`}
+            className={ghostButtonClass(
+              activeTab === "changes",
+              "inline-flex h-6 items-center gap-1.5 px-2 text-2xs font-medium",
+            )}
           >
             <span>Changes</span>
             {recent.length > 0 ? (
-              <span className="rounded-full bg-primary/15 px-1 text-[10px] font-semibold text-primary">
+              <span className="rounded-full bg-primary/15 px-1.5 text-3xs font-medium tabular-nums text-primary">
                 {recent.length}
               </span>
             ) : null}
@@ -582,10 +621,10 @@ export function DesignInspectorBar({
           onClick={onPickElement}
           aria-pressed={pickActive}
           aria-label={pickActive ? "Picking element on canvas" : "Select element on canvas"}
-          className={`inline-flex h-6 items-center gap-1 rounded-md border px-2 text-[10px] font-medium transition-colors ${
+          className={`inline-flex h-6 cursor-pointer items-center gap-1 rounded-md px-2 text-2xs font-medium transition-colors ${
             pickActive
-              ? "border-primary bg-primary text-primary-foreground"
-              : "border-border/70 bg-muted/40 text-muted-foreground hover:text-foreground"
+              ? "bg-primary/15 text-primary"
+              : "text-muted-foreground hover:bg-accent/50 hover:text-foreground"
           }`}
         >
           <span>{pickActive ? "Picking…" : "Select"}</span>
@@ -596,7 +635,7 @@ export function DesignInspectorBar({
         <div
           role="alert"
           data-sandbox-design-save-error
-          className="flex items-start justify-between gap-2 border-b border-warning/40 bg-warning-surface px-3 py-2 text-[11px] leading-snug text-warning-foreground"
+          className="flex items-start justify-between gap-2 border-b border-warning/30 bg-warning-surface px-3 py-2 text-2xs leading-snug text-warning-foreground"
         >
           <span className="min-w-0 break-words">{saveError}</span>
           {onDismissSaveError ? (
@@ -604,7 +643,7 @@ export function DesignInspectorBar({
               type="button"
               onClick={onDismissSaveError}
               aria-label="Dismiss save warning"
-              className="shrink-0 rounded px-1 text-[10px] font-medium opacity-75 hover:opacity-100"
+              className="shrink-0 cursor-pointer rounded px-1 text-2xs font-medium opacity-75 transition-opacity hover:opacity-100"
             >
               ×
             </button>
@@ -612,46 +651,51 @@ export function DesignInspectorBar({
         </div>
       ) : null}
 
-      <div className="flex flex-1 flex-col gap-2.5 overflow-y-auto p-3">
+      <div className="flex flex-1 flex-col overflow-y-auto">
         {activeTab === "properties" ? (
           !hasElement ? (
             isArtboard ? (
-              <div className="flex flex-col gap-2 rounded-lg border border-border/70 bg-muted/20 p-3 text-left">
-                <div className="text-[11px] font-semibold text-foreground">Canvas Properties</div>
+              <div className="flex flex-col gap-1.5 px-3 py-4 text-left">
+                <div className="text-2xs font-medium text-foreground">Canvas Properties</div>
                 {artboardDimensions ? (
-                  <div className="font-mono text-[11px] text-muted-foreground">
+                  <div className="font-mono text-2xs text-muted-foreground">
                     {artboardDimensions.width} × {artboardDimensions.height} px
                   </div>
                 ) : null}
-                <p className="text-[11px] leading-relaxed text-muted-foreground">
+                <p className="text-2xs leading-relaxed text-muted-foreground/80">
                   Select a layer on the artboard, or press T, R, or I to add text, shapes, or
                   images.
                 </p>
               </div>
             ) : (
-              <div className="rounded-lg border border-dashed border-border/70 bg-muted/20 px-3 py-6 text-center text-[11px] text-muted-foreground">
+              <div className="px-3 py-6 text-center text-2xs leading-relaxed text-muted-foreground/80">
                 Click any block on the artboard or in Layers to customize layout, size, text, and
                 style.
               </div>
             )
           ) : (
             <>
-              <div className="flex flex-col gap-1.5 rounded-lg border border-border/70 bg-card/60 px-2.5 py-2">
+              <div className="flex flex-col gap-2 border-b border-border/50 px-3 py-2.5">
                 <div className="flex items-center justify-between gap-1.5">
-                  <span className="truncate text-[11px] font-semibold text-foreground">
-                    {selectedDisplayName || selectedLabel}
-                  </span>
-                  <div className="flex shrink-0 items-center gap-1">
+                  <div className="flex min-w-0 items-center gap-1.5">
+                    <span className="truncate text-2xs font-medium text-foreground">
+                      {selectedDisplayName || selectedLabel}
+                    </span>
                     {selectedComponentName ? (
-                      <span className="rounded bg-primary/12 px-1.5 py-0.5 font-mono text-[9px] text-primary">
+                      <span className="shrink-0 rounded bg-muted/50 px-1.5 py-0.5 font-mono text-3xs text-primary">
                         &lt;{selectedComponentName}&gt;
                       </span>
                     ) : null}
+                  </div>
+                  <div className="flex shrink-0 items-center gap-0.5">
                     <button
                       type="button"
                       onClick={() => onReorderSibling?.("up")}
                       aria-label="Move block up"
-                      className="flex size-5 items-center justify-center rounded border border-border bg-background text-[10px] hover:bg-muted"
+                      className={ghostButtonClass(
+                        false,
+                        "flex size-6 items-center justify-center text-2xs",
+                      )}
                     >
                       ↑
                     </button>
@@ -659,28 +703,30 @@ export function DesignInspectorBar({
                       type="button"
                       onClick={() => onReorderSibling?.("down")}
                       aria-label="Move block down"
-                      className="flex size-5 items-center justify-center rounded border border-border bg-background text-[10px] hover:bg-muted"
+                      className={ghostButtonClass(
+                        false,
+                        "flex size-6 items-center justify-center text-2xs",
+                      )}
                     >
                       ↓
                     </button>
                   </div>
                 </div>
                 {!isArtboard && selectedSource ? (
-                  <div className="truncate font-mono text-[10px] text-muted-foreground">
+                  <div className="truncate font-mono text-3xs text-muted-foreground/80">
                     {selectedSource.file.split("/").pop()}:{selectedSource.line}
                   </div>
                 ) : null}
                 {onLayerAction ? (
-                  <div className="flex items-center gap-1 pt-0.5">
+                  <div className="flex items-center gap-0.5">
                     <button
                       type="button"
                       aria-pressed={selectedLocked}
                       onClick={() => onLayerAction("lock")}
-                      className={`h-6 flex-1 rounded border px-1.5 text-[10px] font-medium transition-colors ${
-                        selectedLocked
-                          ? "border-primary/60 bg-primary/10 text-primary"
-                          : "border-border bg-background text-muted-foreground hover:text-foreground"
-                      }`}
+                      className={ghostButtonClass(
+                        selectedLocked,
+                        "h-6 flex-1 px-1.5 text-3xs font-medium",
+                      )}
                     >
                       {selectedLocked ? "Unlock" : "Lock"}
                     </button>
@@ -688,25 +734,24 @@ export function DesignInspectorBar({
                       type="button"
                       aria-pressed={selectedHidden}
                       onClick={() => onLayerAction("hide")}
-                      className={`h-6 flex-1 rounded border px-1.5 text-[10px] font-medium transition-colors ${
-                        selectedHidden
-                          ? "border-primary/60 bg-primary/10 text-primary"
-                          : "border-border bg-background text-muted-foreground hover:text-foreground"
-                      }`}
+                      className={ghostButtonClass(
+                        selectedHidden,
+                        "h-6 flex-1 px-1.5 text-3xs font-medium",
+                      )}
                     >
                       {selectedHidden ? "Show" : "Hide"}
                     </button>
                     <button
                       type="button"
                       onClick={() => onLayerAction("duplicate")}
-                      className="h-6 flex-1 rounded border border-border bg-background px-1.5 text-[10px] font-medium text-muted-foreground transition-colors hover:text-foreground"
+                      className={ghostButtonClass(false, "h-6 flex-1 px-1.5 text-3xs font-medium")}
                     >
                       Duplicate
                     </button>
                     <button
                       type="button"
                       onClick={() => onLayerAction("delete")}
-                      className="h-6 rounded border border-border bg-background px-2 text-[10px] font-medium text-destructive transition-colors hover:bg-destructive/10"
+                      className="h-6 cursor-pointer rounded-md px-1.5 text-3xs font-medium text-muted-foreground transition-colors hover:bg-destructive/10 hover:text-destructive"
                     >
                       Delete
                     </button>
@@ -731,7 +776,7 @@ export function DesignInspectorBar({
                     }}
                     placeholder="Edit text…"
                     aria-label="Inline text edit"
-                    className="mt-0.5 h-7 w-full rounded border border-border bg-background px-2 text-[11px] text-foreground outline-none focus:border-primary"
+                    className={`${CONTROL_FIELD_CLASS} w-full placeholder:text-muted-foreground/60`}
                   />
                 ) : null}
               </div>
@@ -756,12 +801,12 @@ export function DesignInspectorBar({
                       reader.readAsDataURL(file);
                     }}
                   />
-                  <div className="flex items-center gap-1.5">
+                  <div className="flex items-center gap-1">
                     {onReplaceImage ? (
                       <button
                         type="button"
                         onClick={() => imageInputRef.current?.click()}
-                        className="h-7 flex-1 rounded border border-border bg-background px-2 text-[11px] font-medium text-foreground transition-colors hover:bg-muted"
+                        className="h-7 flex-1 cursor-pointer rounded-md bg-muted/35 px-2 text-2xs font-medium text-foreground transition-colors hover:bg-accent/60"
                       >
                         Replace image
                       </button>
@@ -781,11 +826,7 @@ export function DesignInspectorBar({
                           nextFlipH ? "flip horizontal" : "reset flip horizontal",
                         );
                       }}
-                      className={`h-7 rounded border px-2 text-[11px] font-medium transition-colors ${
-                        flipH
-                          ? "border-primary/60 bg-primary/10 text-primary"
-                          : "border-border bg-background text-muted-foreground hover:text-foreground"
-                      }`}
+                      className={ghostButtonClass(flipH, "h-7 px-2 text-2xs font-medium")}
                     >
                       Flip H
                     </button>
@@ -804,28 +845,24 @@ export function DesignInspectorBar({
                           nextFlipV ? "flip vertical" : "reset flip vertical",
                         );
                       }}
-                      className={`h-7 rounded border px-2 text-[11px] font-medium transition-colors ${
-                        flipV
-                          ? "border-primary/60 bg-primary/10 text-primary"
-                          : "border-border bg-background text-muted-foreground hover:text-foreground"
-                      }`}
+                      className={ghostButtonClass(flipV, "h-7 px-2 text-2xs font-medium")}
                     >
                       Flip V
                     </button>
                   </div>
                   {isArtboard && onConvertToEditableLayers ? (
-                    <div className="mt-2 flex flex-col gap-1.5 rounded-md border border-primary/30 bg-primary/8 p-2">
+                    <div className="flex flex-col gap-2 pt-1">
                       <button
                         type="button"
                         data-sandbox-convert-editable-layers
                         onClick={() =>
                           onConvertToEditableLayers({ cleanPlate: decomposeCleanPlate })
                         }
-                        className="h-7 w-full rounded bg-primary px-2.5 text-[11px] font-medium text-primary-foreground transition-colors hover:bg-primary/90"
+                        className="h-7 w-full cursor-pointer rounded-md bg-primary px-2.5 text-2xs font-medium text-primary-foreground transition-colors hover:bg-primary/90"
                       >
                         Convert to Editable Layers
                       </button>
-                      <label className="flex cursor-pointer items-center gap-1.5 text-[10px] text-muted-foreground">
+                      <label className="flex cursor-pointer items-center gap-1.5 text-3xs text-muted-foreground/80 hover:text-foreground">
                         <input
                           type="checkbox"
                           checked={decomposeCleanPlate}
@@ -845,7 +882,7 @@ export function DesignInspectorBar({
                   defaultOpen
                   active={layoutDisplay !== "block"}
                   rightSlot={
-                    <span className="text-[10px] text-muted-foreground">
+                    <span className="text-3xs text-muted-foreground/80">
                       {dragMode === "blocks" ? "Blocks" : "Free"}
                     </span>
                   }
@@ -853,7 +890,7 @@ export function DesignInspectorBar({
                   <div
                     role="group"
                     aria-label="Display layout"
-                    className="grid grid-cols-3 rounded-md border border-border/70 bg-muted/40 p-0.5 text-[11px]"
+                    className={`grid grid-cols-3 ${SEGMENT_GROUP_CLASS}`}
                   >
                     {(["block", "flex", "grid"] as const).map((mode) => (
                       <button
@@ -874,11 +911,7 @@ export function DesignInspectorBar({
                             applyCssOrStyle({ display: mode }, `display -> ${mode}`);
                           }
                         }}
-                        className={`h-6 rounded capitalize transition-colors ${
-                          layoutDisplay === mode
-                            ? "bg-background font-medium text-foreground shadow-xs"
-                            : "text-muted-foreground hover:text-foreground"
-                        }`}
+                        className={segmentButtonClass(layoutDisplay === mode, "h-6 capitalize")}
                       >
                         {mode}
                       </button>
@@ -888,7 +921,7 @@ export function DesignInspectorBar({
                   {layoutDisplay === "flex" ? (
                     <div className="flex flex-col gap-1.5">
                       <div className="grid grid-cols-2 gap-1.5">
-                        <div className="inline-flex rounded border border-border/70 bg-muted/30 p-0.5 text-[10px]">
+                        <div className={`inline-flex h-7 items-center ${SEGMENT_GROUP_CLASS}`}>
                           {(
                             [
                               { value: "row", label: "Row →" },
@@ -906,11 +939,10 @@ export function DesignInspectorBar({
                                   `flex-direction -> ${dir.value}`,
                                 );
                               }}
-                              className={`flex-1 rounded py-1 transition-colors ${
-                                flexDirection === dir.value
-                                  ? "bg-background font-medium text-foreground shadow-xs"
-                                  : "text-muted-foreground hover:text-foreground"
-                              }`}
+                              className={segmentButtonClass(
+                                flexDirection === dir.value,
+                                "h-6 flex-1 text-3xs",
+                              )}
                             >
                               {dir.label}
                             </button>
@@ -938,7 +970,7 @@ export function DesignInspectorBar({
                             setAlignItems(next);
                             applyCssOrStyle({ "align-items": next }, `align -> ${next}`);
                           }}
-                          className="h-6 rounded border border-border bg-background px-1 text-[10px] text-foreground outline-none"
+                          className={`${CONTROL_SELECT_CLASS} px-1.5 text-3xs`}
                         >
                           <option value="flex-start">Align: Start</option>
                           <option value="center">Align: Center</option>
@@ -953,7 +985,7 @@ export function DesignInspectorBar({
                             setJustifyContent(next);
                             applyCssOrStyle({ "justify-content": next }, `justify -> ${next}`);
                           }}
-                          className="h-6 rounded border border-border bg-background px-1 text-[10px] text-foreground outline-none"
+                          className={`${CONTROL_SELECT_CLASS} px-1.5 text-3xs`}
                         >
                           <option value="flex-start">Pack: Start</option>
                           <option value="center">Pack: Center</option>
@@ -968,11 +1000,10 @@ export function DesignInspectorBar({
                             setFlexWrap(next);
                             applyCssOrStyle({ "flex-wrap": next }, `flex-wrap -> ${next}`);
                           }}
-                          className={`h-6 rounded border px-1.5 text-[10px] transition-colors ${
-                            flexWrap === "wrap"
-                              ? "border-primary/60 bg-primary/10 font-medium text-primary"
-                              : "border-border bg-background text-muted-foreground hover:text-foreground"
-                          }`}
+                          className={ghostButtonClass(
+                            flexWrap === "wrap",
+                            "h-7 px-1.5 text-3xs font-medium",
+                          )}
                         >
                           {flexWrap === "wrap" ? "Wrap: On" : "Wrap: Off"}
                         </button>
@@ -983,7 +1014,7 @@ export function DesignInspectorBar({
                       <div
                         role="group"
                         aria-label="Grid columns"
-                        className="inline-flex h-7 items-center rounded border border-border/70 bg-muted/35 p-0.5 text-[10px]"
+                        className={`inline-flex h-7 items-center ${SEGMENT_GROUP_CLASS}`}
                       >
                         {(["1", "2", "3", "4"] as const).map((cols) => (
                           <button
@@ -1000,11 +1031,7 @@ export function DesignInspectorBar({
                                 `grid-cols -> ${cols} cols`,
                               );
                             }}
-                            className={`flex-1 rounded py-1 transition-colors ${
-                              gridCols === cols
-                                ? "bg-background font-medium text-foreground shadow-xs"
-                                : "text-muted-foreground hover:text-foreground"
-                            }`}
+                            className={segmentButtonClass(gridCols === cols, "h-6 flex-1 text-3xs")}
                           >
                             {cols}c
                           </button>
@@ -1036,7 +1063,7 @@ export function DesignInspectorBar({
                     <button
                       type="button"
                       onClick={() => setSplitSpacing((prev) => !prev)}
-                      className="text-[10px] text-muted-foreground hover:text-foreground"
+                      className={ghostButtonClass(splitSpacing, "px-1.5 py-0.5 text-3xs")}
                     >
                       {splitSpacing ? "All sides" : "Split X/Y"}
                     </button>
@@ -1174,7 +1201,7 @@ export function DesignInspectorBar({
                         FONT_FAMILY_OPTIONS.find((f) => f.value === next)?.label ?? "Default";
                       applyCssOrStyle({ "font-family": next }, `font-family -> ${label}`);
                     }}
-                    className="h-7 w-full rounded border border-border bg-background px-2 text-[11px] text-foreground outline-none focus:border-primary"
+                    className={CONTROL_SELECT_CLASS}
                   >
                     {FONT_FAMILY_OPTIONS.map((f) => (
                       <option key={f.label} value={f.value}>
@@ -1205,7 +1232,7 @@ export function DesignInspectorBar({
                           onApplyStyle?.(LiveProp.FontWeight, `[${next}]`),
                         );
                       }}
-                      className="h-7 rounded border border-border bg-background px-1.5 text-[11px] text-foreground outline-none focus:border-primary"
+                      className={CONTROL_SELECT_CLASS}
                     >
                       {FONT_WEIGHT_OPTIONS.map((w) => (
                         <option key={w.value} value={w.value}>
@@ -1221,7 +1248,7 @@ export function DesignInspectorBar({
                         setLineHeight(next);
                         applyCssOrStyle({ "line-height": next }, `line-height -> ${next}`);
                       }}
-                      className="h-7 rounded border border-border bg-background px-1.5 text-[11px] text-foreground outline-none focus:border-primary"
+                      className={CONTROL_SELECT_CLASS}
                     >
                       {LINE_HEIGHT_OPTIONS.map((lh) => (
                         <option key={lh} value={lh}>
@@ -1237,7 +1264,7 @@ export function DesignInspectorBar({
                         setLetterSpacing(next);
                         applyCssOrStyle({ "letter-spacing": next }, `letter-spacing -> ${next}`);
                       }}
-                      className="h-7 rounded border border-border bg-background px-1.5 text-[11px] text-foreground outline-none focus:border-primary"
+                      className={CONTROL_SELECT_CLASS}
                     >
                       {TRACKING_OPTIONS.map((t) => (
                         <option key={t.value} value={t.value}>
@@ -1247,7 +1274,9 @@ export function DesignInspectorBar({
                     </select>
                   </div>
                   <div className="grid grid-cols-2 gap-1.5">
-                    <label className="flex h-7 cursor-pointer items-center gap-1.5 rounded border border-border bg-background px-1.5">
+                    <label
+                      className={`flex cursor-pointer items-center gap-1.5 ${CONTROL_FIELD_CLASS}`}
+                    >
                       <input
                         type="color"
                         aria-label="Text color"
@@ -1257,16 +1286,14 @@ export function DesignInspectorBar({
                           setColor(next);
                           applyCssOrStyle({ color: next }, `color -> ${next}`);
                         }}
-                        className="size-4 cursor-pointer border-0 bg-transparent p-0"
+                        className="size-3.5 shrink-0 cursor-pointer border-0 bg-transparent p-0"
                       />
-                      <span className="truncate font-mono text-[10px] text-foreground">
-                        {color}
-                      </span>
+                      <span className="truncate font-mono text-2xs text-foreground">{color}</span>
                     </label>
                     <div
                       role="group"
                       aria-label="Text alignment"
-                      className="grid h-7 grid-cols-3 rounded border border-border/70 bg-muted/35 p-0.5 text-[10px]"
+                      className={`grid h-7 grid-cols-3 ${SEGMENT_GROUP_CLASS}`}
                     >
                       {(["left", "center", "right"] as const).map((align) => (
                         <button
@@ -1277,11 +1304,7 @@ export function DesignInspectorBar({
                             setTextAlign(align);
                             applyCssOrStyle({ "text-align": align }, `text-align -> ${align}`);
                           }}
-                          className={`rounded uppercase transition-colors ${
-                            textAlign === align
-                              ? "bg-background font-medium text-foreground shadow-xs"
-                              : "text-muted-foreground hover:text-foreground"
-                          }`}
+                          className={segmentButtonClass(textAlign === align, "uppercase text-3xs")}
                         >
                           {align[0]}
                         </button>
@@ -1296,7 +1319,7 @@ export function DesignInspectorBar({
                   <div
                     role="group"
                     aria-label="Image object fit"
-                    className="grid grid-cols-3 rounded-md border border-border/70 bg-muted/35 p-0.5 text-[10px]"
+                    className={`grid grid-cols-3 ${SEGMENT_GROUP_CLASS}`}
                   >
                     {(["cover", "contain", "fill"] as const).map((fit) => (
                       <button
@@ -1307,11 +1330,7 @@ export function DesignInspectorBar({
                           setObjectFit(fit);
                           applyCssOrStyle({ "object-fit": fit }, `object-fit -> ${fit}`);
                         }}
-                        className={`h-6 rounded capitalize transition-colors ${
-                          objectFit === fit
-                            ? "bg-background font-medium text-foreground shadow-xs"
-                            : "text-muted-foreground hover:text-foreground"
-                        }`}
+                        className={segmentButtonClass(objectFit === fit, "h-6 capitalize")}
                       >
                         {fit}
                       </button>
@@ -1322,7 +1341,7 @@ export function DesignInspectorBar({
 
               <Section title="Surface & Border" defaultOpen active={hasSurfaceActive}>
                 <div className="grid grid-cols-2 gap-1.5">
-                  <div className="flex h-7 items-center justify-between gap-1 rounded border border-border bg-background px-1.5">
+                  <div className={`flex items-center justify-between gap-1 ${CONTROL_FIELD_CLASS}`}>
                     <label className="flex min-w-0 flex-1 cursor-pointer items-center gap-1.5">
                       <input
                         type="color"
@@ -1333,9 +1352,9 @@ export function DesignInspectorBar({
                           setFill(next);
                           applyCssOrStyle({ "background-color": next }, `fill -> ${next}`);
                         }}
-                        className="size-4 shrink-0 cursor-pointer border-0 bg-transparent p-0"
+                        className="size-3.5 shrink-0 cursor-pointer border-0 bg-transparent p-0"
                       />
-                      <span className="truncate font-mono text-[10px] text-foreground">
+                      <span className="truncate font-mono text-2xs text-foreground">
                         {fill === "transparent" ? "No fill" : fill}
                       </span>
                     </label>
@@ -1347,14 +1366,14 @@ export function DesignInspectorBar({
                           setFill("transparent");
                           applyCssOrStyle({ "background-color": "transparent" }, "clear fill");
                         }}
-                        className="text-[11px] text-muted-foreground hover:text-foreground"
+                        className="cursor-pointer text-2xs text-muted-foreground transition-colors hover:text-foreground"
                       >
                         ×
                       </button>
                     ) : null}
                   </div>
 
-                  <div className="flex h-7 items-center gap-1 rounded border border-border bg-background px-1.5">
+                  <div className={`flex items-center gap-1.5 ${CONTROL_FIELD_CLASS}`}>
                     <input
                       type="color"
                       aria-label="Border color"
@@ -1369,7 +1388,7 @@ export function DesignInspectorBar({
                           `border-color -> ${next}`,
                         );
                       }}
-                      className="size-4 shrink-0 cursor-pointer border-0 bg-transparent p-0"
+                      className="size-3.5 shrink-0 cursor-pointer border-0 bg-transparent p-0"
                     />
                     <select
                       aria-label="Border width"
@@ -1388,7 +1407,7 @@ export function DesignInspectorBar({
                           `border-width -> ${next}`,
                         );
                       }}
-                      className="min-w-0 flex-1 bg-transparent text-[10px] text-foreground outline-none"
+                      className="min-w-0 flex-1 cursor-pointer bg-transparent text-2xs text-foreground outline-none"
                     >
                       <option value="0px">Border: 0</option>
                       <option value="1px">Border: 1px</option>
@@ -1432,7 +1451,7 @@ export function DesignInspectorBar({
                 <div
                   role="group"
                   aria-label="Shadow preset"
-                  className="grid grid-cols-4 rounded-md border border-border/70 bg-muted/35 p-0.5 text-[10px]"
+                  className={`grid grid-cols-4 ${SEGMENT_GROUP_CLASS}`}
                 >
                   {(
                     [
@@ -1450,11 +1469,7 @@ export function DesignInspectorBar({
                         setShadowPreset(s.id);
                         applyCssOrStyle({ "box-shadow": SHADOW_VALUES[s.id] }, `shadow -> ${s.id}`);
                       }}
-                      className={`h-5 rounded transition-colors ${
-                        shadowPreset === s.id
-                          ? "bg-background font-medium text-foreground shadow-xs"
-                          : "text-muted-foreground hover:text-foreground"
-                      }`}
+                      className={segmentButtonClass(shadowPreset === s.id, "h-6 text-3xs")}
                     >
                       {s.label}
                     </button>
@@ -1482,7 +1497,7 @@ export function DesignInspectorBar({
                           );
                         }
                       }}
-                      className="rounded px-1.5 py-0.5 text-[10px] font-medium text-primary hover:bg-primary/10 hover:underline"
+                      className="cursor-pointer rounded-md px-1.5 py-0.5 text-3xs font-medium text-primary transition-colors hover:bg-primary/10"
                     >
                       Reset
                     </button>
@@ -1493,7 +1508,7 @@ export function DesignInspectorBar({
                   <div
                     role="group"
                     aria-label="Position mode"
-                    className="grid grid-cols-3 rounded-md border border-border/70 bg-muted/35 p-0.5 text-[10px]"
+                    className={`grid grid-cols-3 ${SEGMENT_GROUP_CLASS}`}
                   >
                     {(
                       [
@@ -1510,11 +1525,7 @@ export function DesignInspectorBar({
                           setPositionMode(mode.value);
                           applyCssOrStyle({ position: mode.value }, `position -> ${mode.value}`);
                         }}
-                        className={`h-5 rounded transition-colors ${
-                          positionMode === mode.value
-                            ? "bg-background font-medium text-foreground shadow-xs"
-                            : "text-muted-foreground hover:text-foreground"
-                        }`}
+                        className={segmentButtonClass(positionMode === mode.value, "h-6 text-3xs")}
                       >
                         {mode.label}
                       </button>
@@ -1582,8 +1593,8 @@ export function DesignInspectorBar({
                   />
                 </div>
                 {!isArtboard ? (
-                  <div className="flex items-center justify-between rounded border border-border/60 bg-background px-2 py-1 text-[10px]">
-                    <span className="text-muted-foreground">Clip overflow</span>
+                  <div className="flex h-7 items-center justify-between px-0.5 text-2xs">
+                    <span className="text-3xs text-muted-foreground/80">Clip overflow</span>
                     <button
                       type="button"
                       aria-pressed={overflowMode === "hidden"}
@@ -1592,11 +1603,10 @@ export function DesignInspectorBar({
                         setOverflowMode(next);
                         applyCssOrStyle({ overflow: next }, `overflow -> ${next}`);
                       }}
-                      className={`rounded px-2 py-0.5 font-medium transition-colors ${
-                        overflowMode === "hidden"
-                          ? "bg-primary/15 text-primary"
-                          : "bg-muted text-muted-foreground hover:text-foreground"
-                      }`}
+                      className={ghostButtonClass(
+                        overflowMode === "hidden",
+                        "h-6 px-2 text-3xs font-medium",
+                      )}
                     >
                       {overflowMode === "hidden" ? "Hidden" : "Visible"}
                     </button>
@@ -1606,17 +1616,17 @@ export function DesignInspectorBar({
             </>
           )
         ) : (
-          <div className="flex flex-col gap-3">
-            <div className="flex items-center justify-between gap-2">
-              <span className="text-[10px] font-semibold uppercase tracking-wider text-muted-foreground">
+          <div className="flex flex-col">
+            <div className="flex items-center justify-between gap-2 border-b border-border/50 px-3 py-2.5">
+              <span className="text-2xs font-medium text-muted-foreground">
                 Recent Changes ({recent.length})
               </span>
-              <div className="flex items-center gap-2">
+              <div className="flex items-center gap-1">
                 {onRefreshDiff ? (
                   <button
                     type="button"
                     onClick={onRefreshDiff}
-                    className="text-[11px] text-muted-foreground hover:text-foreground"
+                    className={ghostButtonClass(false, "px-1.5 py-0.5 text-3xs")}
                   >
                     Refresh
                   </button>
@@ -1625,7 +1635,7 @@ export function DesignInspectorBar({
                   <button
                     type="button"
                     onClick={() => clearRecentVisualEdits()}
-                    className="text-[11px] text-muted-foreground hover:text-foreground"
+                    className={ghostButtonClass(false, "px-1.5 py-0.5 text-3xs")}
                   >
                     Clear
                   </button>
@@ -1633,14 +1643,11 @@ export function DesignInspectorBar({
               </div>
             </div>
             {recent.length > 0 ? (
-              <ul className="space-y-1.5 text-[11px]">
+              <ul className="divide-y divide-border/40 text-2xs">
                 {recent.map((item) => (
-                  <li
-                    key={item.id}
-                    className="rounded-md border border-border/60 bg-muted/20 px-2.5 py-2"
-                  >
+                  <li key={item.id} className="px-3 py-2">
                     <div className="font-medium text-foreground">{item.summary}</div>
-                    <div className="mt-0.5 flex items-center justify-between gap-2 font-mono text-[10px] text-muted-foreground">
+                    <div className="mt-0.5 flex items-center justify-between gap-2 font-mono text-3xs text-muted-foreground/80">
                       <span className="truncate">
                         {item.file.split("/").pop()}:{item.line}
                       </span>
@@ -1652,27 +1659,25 @@ export function DesignInspectorBar({
                 ))}
               </ul>
             ) : (
-              <div className="rounded-md border border-dashed border-border/70 bg-muted/20 px-3 py-5 text-center text-[11px] text-muted-foreground">
+              <div className="px-3 py-6 text-center text-2xs leading-relaxed text-muted-foreground/80">
                 No changes recorded yet. Your edits save automatically and appear here in plain
                 English.
               </div>
             )}
             {!isArtboard && gitDiffSummary ? (
-              <div className="flex flex-col gap-1.5 border-t border-border/60 pt-2">
+              <div className="flex flex-col gap-2 border-t border-border/50 px-3 py-2.5">
                 <div className="flex items-center justify-between">
-                  <span className="text-[10px] font-semibold uppercase tracking-wider text-muted-foreground">
-                    Code Diff
-                  </span>
+                  <span className="text-2xs font-medium text-muted-foreground">Code Diff</span>
                   <button
                     type="button"
                     onClick={() => setShowCodeDiff((prev) => !prev)}
-                    className="text-[10px] font-medium text-primary hover:underline"
+                    className={ghostButtonClass(showCodeDiff, "px-1.5 py-0.5 text-3xs font-medium")}
                   >
                     {showCodeDiff ? "Hide code diff" : "Show code diff"}
                   </button>
                 </div>
                 {showCodeDiff ? (
-                  <pre className="max-h-64 overflow-auto rounded-md border border-border/60 bg-muted/30 p-2 font-mono text-[10px] leading-relaxed">
+                  <pre className="max-h-64 overflow-auto rounded-md bg-muted/35 p-2 font-mono text-3xs leading-relaxed">
                     {(() => {
                       let offset = 0;
                       return gitDiffSummary.split("\n").map((line) => {
@@ -1680,11 +1685,11 @@ export function DesignInspectorBar({
                         offset += line.length + 1;
                         const tone =
                           line.startsWith("+") && !line.startsWith("+++")
-                            ? "text-emerald-500"
+                            ? "text-success"
                             : line.startsWith("-") && !line.startsWith("---")
-                              ? "text-rose-500"
+                              ? "text-destructive"
                               : line.startsWith("@@") || line.startsWith("diff --git")
-                                ? "text-sky-500"
+                                ? "text-info"
                                 : "text-muted-foreground";
                         return (
                           <span key={lineKey} className={`block whitespace-pre ${tone}`}>

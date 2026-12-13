@@ -129,50 +129,49 @@ export function DesignFloatingComposer({
 
   if (variant === "panel") {
     return (
-      <div
-        data-sandbox-design-agent-panel
-        className="flex min-h-0 flex-1 flex-col justify-between gap-3 p-3"
-      >
-        <div className="flex min-h-0 flex-1 flex-col gap-3 overflow-y-auto">
-          <div className="rounded-xl border border-border/75 bg-muted/35 p-2.5">
-            <div className="flex items-center justify-between gap-2 text-2xs font-medium text-muted-foreground">
-              <span>{activeArtboard ? <T>Active Artboard</T> : <T>Active Target</T>}</span>
+      <div data-sandbox-design-agent-panel className="flex min-h-0 flex-1 flex-col justify-between">
+        <div className="flex min-h-0 flex-1 flex-col overflow-y-auto">
+          <section className="border-b border-border/50 px-3 py-2.5">
+            <div className="flex items-center justify-between gap-2">
+              <span className="text-3xs font-medium uppercase tracking-wider text-muted-foreground/80">
+                {activeArtboard ? <T>Active Artboard</T> : <T>Active Target</T>}
+              </span>
               {agentWorking ? (
-                <span className="inline-flex items-center gap-1 rounded-full bg-primary/15 px-2 py-0.5 text-3xs font-medium text-primary">
-                  <BotIcon className="size-2.5 animate-pulse" />
+                <span className="inline-flex items-center gap-1 rounded-md bg-accent/60 px-1.5 py-0.5 text-3xs font-medium text-foreground">
+                  <BotIcon className="size-2.5 text-primary" />
                   <T>Editing…</T>
                 </span>
               ) : null}
             </div>
-            <div className="mt-1.5 flex flex-wrap items-center gap-1.5">
+            <div className="mt-2 flex flex-wrap items-center gap-1.5">
               {activeArtboard ? (
-                <span className="inline-flex items-center gap-1 rounded-md border border-border/80 bg-background px-2 py-0.5 font-mono text-2xs text-foreground">
+                <span className="inline-flex items-center gap-1 rounded-md bg-accent/60 px-1.5 py-0.5 font-mono text-2xs text-foreground">
                   {activeArtboard.title} · {activeArtboard.width}×{activeArtboard.height}
                 </span>
               ) : null}
               {scopeLabel ? (
-                <span className="inline-flex max-w-full items-center gap-1 rounded-md border border-primary/35 bg-primary/10 px-2 py-0.5 font-mono text-2xs text-primary">
+                <span className="inline-flex max-w-full items-center gap-1 rounded-md bg-accent/60 px-1.5 py-0.5 font-mono text-2xs text-foreground">
                   <span className="truncate">{scopeLabel}</span>
                   <button
                     type="button"
                     onClick={() => setDesignSelectedElement(null)}
                     aria-label={gt`Clear selected element scope`}
-                    className="rounded-full p-0.5 hover:bg-primary/20"
+                    className="cursor-pointer rounded p-0.5 text-muted-foreground transition-colors hover:bg-accent hover:text-foreground"
                   >
                     <XIcon className="size-2.5" />
                   </button>
                 </span>
               ) : (
-                <span className="text-2xs text-muted-foreground">
+                <span className="text-2xs text-muted-foreground/80">
                   <T>Click any element on the canvas to attach it to your prompt.</T>
                 </span>
               )}
             </div>
-          </div>
+          </section>
 
           {recentEdits.length > 0 ? (
-            <div className="rounded-xl border border-border/65 bg-background/60 p-2.5">
-              <div className="mb-1.5 text-2xs font-medium text-muted-foreground">
+            <section className="border-b border-border/50 px-3 py-2.5">
+              <div className="mb-1.5 text-3xs font-medium uppercase tracking-wider text-muted-foreground/80">
                 <T>
                   Recent canvas changes (<Var>{recentEdits.length}</Var>)
                 </T>
@@ -181,21 +180,21 @@ export function DesignFloatingComposer({
                 {recentEdits.slice(0, 6).map((edit) => (
                   <li
                     key={`${edit.file}:${edit.line}:${edit.summary}`}
-                    className="truncate font-mono text-3xs text-foreground/85"
+                    className="truncate font-mono text-3xs text-muted-foreground"
                   >
-                    • {edit.summary}
+                    · {edit.summary}
                   </li>
                 ))}
               </ul>
-            </div>
+            </section>
           ) : null}
 
           {showQuickChips ? (
-            <div className="flex flex-col gap-1.5">
-              <div className="text-2xs font-medium text-muted-foreground">
+            <section className="border-b border-border/50 px-3 py-2.5">
+              <div className="mb-1.5 text-3xs font-medium uppercase tracking-wider text-muted-foreground/80">
                 <T>Quick actions</T>
               </div>
-              <div className="flex flex-wrap gap-1.5">
+              <div className="flex flex-col gap-0.5">
                 {quickChips.map((chip) => (
                   <button
                     key={chip.id}
@@ -210,62 +209,64 @@ export function DesignFloatingComposer({
                         inputRef.current?.focus();
                       }
                     }}
-                    className="inline-flex h-7 items-center gap-1.5 rounded-lg border border-border/80 bg-card px-2.5 text-2xs font-medium text-foreground transition-colors hover:border-primary/60 hover:bg-muted disabled:opacity-50"
+                    className="inline-flex h-7 w-full cursor-pointer items-center gap-2 rounded-md px-2 text-left text-xs font-medium text-muted-foreground transition-colors hover:bg-accent/60 hover:text-foreground disabled:pointer-events-none disabled:opacity-50"
                   >
                     {chip.id === "convert-layers" ? (
-                      <LayersIcon className="size-3 text-primary" />
+                      <LayersIcon className="size-3.5 shrink-0 text-muted-foreground" />
                     ) : (
-                      <BotIcon className="size-3 text-primary" />
+                      <BotIcon className="size-3.5 shrink-0 text-muted-foreground" />
                     )}
-                    <span>{m(chip.label)}</span>
+                    <span className="truncate">{m(chip.label)}</span>
                   </button>
                 ))}
               </div>
-            </div>
+            </section>
           ) : null}
         </div>
 
-        <form
-          onSubmit={handleSubmit}
-          className="flex flex-col gap-2 rounded-xl border border-border/80 bg-background p-2.5 shadow-xs focus-within:border-primary/70"
-        >
-          <input
-            ref={inputRef}
-            type="text"
-            value={draft}
-            onChange={(event) => setDraft(event.target.value)}
-            placeholder={
-              scopeLabel
-                ? gt`Ask Agent to edit ${{ scopeLabel }}…`
-                : activeArtboard
-                  ? gt`Ask Agent to edit this artboard…`
-                  : gt`Ask Agent to edit this page…`
-            }
-            aria-label={gt`Design AI prompt`}
-            className="h-8 w-full bg-transparent text-xs text-foreground placeholder:text-muted-foreground outline-none"
-          />
-          <div className="flex items-center justify-between gap-2">
-            <span className="text-3xs text-muted-foreground">
-              <T>Applies live to canvas</T>
-            </span>
-            <button
-              type="submit"
-              disabled={!draft.trim()}
-              aria-label={gt`Send design prompt`}
-              className={cn(
-                "inline-flex h-7 items-center gap-1 rounded-lg px-2.5 text-2xs font-medium transition-colors",
-                draft.trim()
-                  ? "bg-primary text-primary-foreground hover:bg-primary/90"
-                  : "bg-muted text-muted-foreground opacity-60",
-              )}
-            >
-              <span>
-                <T>Send</T>
+        <div className="shrink-0 border-t border-border/50 p-2.5">
+          <form
+            onSubmit={handleSubmit}
+            className="flex flex-col gap-1.5 rounded-lg border border-border/60 bg-background/80 p-2 transition-colors focus-within:border-border"
+          >
+            <input
+              ref={inputRef}
+              type="text"
+              value={draft}
+              onChange={(event) => setDraft(event.target.value)}
+              placeholder={
+                scopeLabel
+                  ? gt`Ask Agent to edit ${{ scopeLabel }}…`
+                  : activeArtboard
+                    ? gt`Ask Agent to edit this artboard…`
+                    : gt`Ask Agent to edit this page…`
+              }
+              aria-label={gt`Design AI prompt`}
+              className="h-7 w-full bg-transparent text-xs text-foreground placeholder:text-muted-foreground/70 outline-none"
+            />
+            <div className="flex items-center justify-between gap-2">
+              <span className="text-3xs text-muted-foreground/70">
+                <T>Applies live to canvas</T>
               </span>
-              <ArrowUpIcon className="size-3" />
-            </button>
-          </div>
-        </form>
+              <button
+                type="submit"
+                disabled={!draft.trim()}
+                aria-label={gt`Send design prompt`}
+                className={cn(
+                  "inline-flex h-6 cursor-pointer items-center gap-1 rounded-md px-2 text-3xs font-medium transition-colors",
+                  draft.trim()
+                    ? "bg-primary text-primary-foreground hover:bg-primary/90"
+                    : "bg-muted/70 text-muted-foreground/70 disabled:cursor-not-allowed",
+                )}
+              >
+                <span>
+                  <T>Send</T>
+                </span>
+                <ArrowUpIcon className="size-3" />
+              </button>
+            </div>
+          </form>
+        </div>
       </div>
     );
   }

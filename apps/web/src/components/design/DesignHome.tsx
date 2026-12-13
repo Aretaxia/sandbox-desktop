@@ -373,8 +373,8 @@ export function DesignHome({
         className="scrollbar-gutter-both relative flex min-h-0 flex-1 flex-col items-center overflow-y-auto px-6 pt-8 pb-12"
         style={{
           backgroundImage:
-            "radial-gradient(circle, color-mix(in oklab, var(--border) 60%, transparent) 1px, transparent 1px)",
-          backgroundSize: "20px 20px",
+            "radial-gradient(circle, color-mix(in oklab, var(--border) 45%, transparent) 1px, transparent 1px)",
+          backgroundSize: "18px 18px",
         }}
       >
         <input
@@ -385,7 +385,7 @@ export function DesignHome({
           onChange={handleOpenImageUpload}
         />
 
-        <div className="my-auto flex w-full max-w-3xl flex-col items-center gap-6">
+        <div className="my-auto flex w-full max-w-2xl flex-col items-center gap-5">
           <div className="flex flex-col items-center gap-1.5 text-center">
             <h1 className="text-xl font-medium tracking-tight text-foreground sm:text-2xl">
               {target.kind === "studio" ? (
@@ -398,7 +398,7 @@ export function DesignHome({
                 </T>
               )}
             </h1>
-            <p className="max-w-lg text-xs text-muted-foreground">
+            <p className="max-w-md text-xs text-muted-foreground/85">
               {target.kind === "studio" ? (
                 <T>
                   Start a blank artboard or drop an image to create an exact-fit editable canvas.
@@ -411,25 +411,25 @@ export function DesignHome({
 
           <div
             data-sandbox-design-starter-bar
-            className="flex flex-wrap items-center justify-center gap-2 rounded-2xl border border-border/80 bg-card/95 p-2 shadow-lg backdrop-blur-md"
+            className="flex flex-wrap items-center justify-center gap-1 rounded-xl border border-border/60 bg-popover/90 p-1.5 shadow-md backdrop-blur-md"
           >
             {target.kind === "project" ? (
               serverRunningUrl ? (
-                <Button size="sm" onClick={() => onOpenAppUrl(serverRunningUrl)}>
+                <Button size="compact" onClick={() => onOpenAppUrl(serverRunningUrl)}>
                   <GlobeIcon className="size-3.5" />
                   <span>
                     <T>Open Live Frame</T>
                   </span>
                 </Button>
               ) : managedServer?.status === "starting" ? (
-                <Button size="sm" disabled>
+                <Button size="compact" disabled>
                   <Loader2Icon className="size-3.5 animate-spin" />
                   <span>
                     <T>Starting dev server…</T>
                   </span>
                 </Button>
               ) : (
-                <Button size="sm" onClick={() => onServerAction("ensure")}>
+                <Button size="compact" onClick={() => onServerAction("ensure")}>
                   <PlayIcon className="size-3.5" />
                   <span>
                     {managedServer?.status === "error" ? (
@@ -444,7 +444,7 @@ export function DesignHome({
 
             <Button
               variant={target.kind === "studio" ? "default" : "secondary"}
-              size="sm"
+              size="compact"
               disabled={creatingArtboard}
               onClick={() =>
                 onCreateArtboard({
@@ -461,8 +461,8 @@ export function DesignHome({
             </Button>
 
             <Button
-              variant="outline"
-              size="sm"
+              variant="ghost"
+              size="compact"
               disabled={creatingArtboard}
               onClick={() => imageUploadRef.current?.click()}
             >
@@ -472,7 +472,7 @@ export function DesignHome({
               </span>
             </Button>
 
-            <div className="flex items-center gap-1 border-l border-border/60 pl-2">
+            <div className="flex items-center gap-0.5 border-l border-border/50 pl-1.5">
               {(
                 [
                   { preset: "1:1", label: "1:1", title: gt`Square 1:1` },
@@ -483,7 +483,7 @@ export function DesignHome({
               ).map((item) => (
                 <Button
                   key={item.preset}
-                  variant="ghost"
+                  variant="ghost-muted"
                   size="xs"
                   disabled={creatingArtboard}
                   onClick={() =>
@@ -503,9 +503,9 @@ export function DesignHome({
           {target.kind === "project" ? (
             <form
               onSubmit={handleOpenCustomUrl}
-              className="flex w-full max-w-md items-center gap-1.5 rounded-xl border border-border/70 bg-card/80 px-2.5 py-1.5 shadow-xs"
+              className="flex w-full max-w-md items-center gap-1.5 rounded-lg border border-border/50 bg-background/60 px-2.5 py-1 transition-colors focus-within:border-border"
             >
-              <GlobeIcon className="size-3.5 shrink-0 text-muted-foreground" />
+              <GlobeIcon className="size-3.5 shrink-0 text-muted-foreground/80" />
               <input
                 type="text"
                 value={urlDraft}
@@ -520,7 +520,7 @@ export function DesignHome({
                 </span>
               ) : null}
               <Button
-                variant="secondary"
+                variant="ghost"
                 size="xs"
                 type="submit"
                 disabled={urlDraft.trim().length === 0 && !lastAppUrl}
@@ -535,8 +535,8 @@ export function DesignHome({
               </Button>
               {serverRunningUrl ? (
                 <Button
-                  variant="ghost"
-                  size="xs"
+                  variant="ghost-muted"
+                  size="icon-xs"
                   type="button"
                   onClick={() => onServerAction("restart")}
                   aria-label={gt`Restart dev server`}
@@ -548,38 +548,38 @@ export function DesignHome({
           ) : null}
 
           {scopedArtboards.length > 0 || recentUrls.length > 0 ? (
-            <section className="flex w-full flex-col gap-2.5 rounded-2xl border border-border/65 bg-card/75 p-4 backdrop-blur-xs">
-              <div className="flex items-center gap-1.5 text-xs font-medium text-muted-foreground">
-                <HistoryIcon className="size-3.5" />
+            <section className="flex w-full flex-col gap-2 border-t border-border/50 pt-4">
+              <div className="flex items-center gap-1.5 text-3xs font-medium uppercase tracking-wider text-muted-foreground/80">
+                <HistoryIcon className="size-3" />
                 <span>
                   <T>Frames & Artboards</T>
                 </span>
               </div>
-              <div className="flex flex-wrap gap-2">
+              <div className="flex flex-wrap gap-1.5">
                 {recentUrls.map((recentUrl) => (
                   <button
                     key={recentUrl}
                     type="button"
                     onClick={() => onOpenAppUrl(recentUrl)}
-                    className="inline-flex max-w-xs cursor-pointer items-center gap-2 rounded-lg border border-border/75 bg-background/70 px-3 py-1.5 text-xs text-foreground transition-colors hover:border-border hover:bg-accent/50"
+                    className="inline-flex h-8 max-w-xs cursor-pointer items-center gap-2 rounded-lg border border-border/50 bg-background/60 px-2.5 text-xs text-foreground transition-colors hover:border-border/80 hover:bg-accent/50"
                   >
-                    <GlobeIcon className="size-3.5 shrink-0 text-primary" />
+                    <GlobeIcon className="size-3.5 shrink-0 text-muted-foreground" />
                     <span className="truncate font-mono">{formatRecentUrlLabel(recentUrl)}</span>
                   </button>
                 ))}
                 {scopedArtboards.map((artboard) => (
                   <div
                     key={artboard.id}
-                    className="inline-flex max-w-xs items-center overflow-hidden rounded-lg border border-border/75 bg-background/70 text-xs text-foreground transition-colors hover:border-border"
+                    className="inline-flex h-8 max-w-xs items-center overflow-hidden rounded-lg border border-border/50 bg-background/60 text-xs text-foreground transition-colors hover:border-border/80"
                   >
                     <button
                       type="button"
                       onClick={() => onOpenArtboard(artboard)}
-                      className="inline-flex min-w-0 cursor-pointer items-center gap-2 px-3 py-1.5 hover:bg-accent/50"
+                      className="inline-flex h-full min-w-0 cursor-pointer items-center gap-2 px-2.5 transition-colors hover:bg-accent/50"
                     >
-                      <FrameIcon className="size-3.5 shrink-0 text-muted-foreground" />
+                      <FrameIcon className="size-3.5 shrink-0 text-muted-foreground/80" />
                       <span className="truncate font-medium">{artboard.title}</span>
-                      <span className="shrink-0 font-mono text-2xs text-muted-foreground">
+                      <span className="shrink-0 font-mono text-3xs text-muted-foreground">
                         {artboard.width}×{artboard.height}
                       </span>
                     </button>
@@ -596,7 +596,7 @@ export function DesignHome({
                           title: gt`${artboard.title} Copy`,
                         })
                       }
-                      className="flex h-full cursor-pointer items-center border-l border-border/60 px-2 text-muted-foreground hover:bg-accent/50 hover:text-foreground disabled:opacity-50"
+                      className="flex h-full cursor-pointer items-center border-l border-border/50 px-2 text-muted-foreground/75 transition-colors hover:bg-accent/50 hover:text-foreground disabled:pointer-events-none disabled:opacity-50"
                     >
                       <CopyPlusIcon className="size-3" />
                     </button>
