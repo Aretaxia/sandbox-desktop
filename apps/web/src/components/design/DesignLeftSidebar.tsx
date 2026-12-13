@@ -46,6 +46,7 @@ import {
   requestDesignNavigate,
   requestDesignOpenArtboard,
   requestDesignSelectLayer,
+  setDesignInsertDrag,
   setDesignSelectedElement,
   setDesignStudioScope,
   useDesignActiveArtboard,
@@ -603,6 +604,41 @@ export function DesignLeftSidebar() {
 
       <SidebarContent>
         <div className="px-2.5 pb-3">
+          {!activeArtboard && activeTab === "layers" && hasProjectWorkspace && pages.length > 0 ? (
+            <div className="mb-2.5 flex flex-col gap-0.5 border-b border-border/50 pb-2">
+              <div className="flex items-center justify-between px-1 py-0.5 text-3xs font-semibold tracking-wider text-muted-foreground uppercase">
+                <span>
+                  <T>Pages</T>
+                </span>
+                <button
+                  type="button"
+                  onClick={() => setActiveTab("pages")}
+                  className="text-3xs font-medium normal-case text-muted-foreground hover:text-foreground"
+                >
+                  <T>All</T>
+                </button>
+              </div>
+              {pages.slice(0, 5).map((page) => {
+                const isActive = activePathname === page.path;
+                return (
+                  <button
+                    key={page.url ?? page.path}
+                    type="button"
+                    onClick={() => handleNavigateRoute(page.url ?? page.path)}
+                    className={cn(
+                      "flex h-6 w-full items-center gap-2 rounded-md px-2 text-left text-2xs transition-colors",
+                      isActive
+                        ? "bg-accent text-accent-foreground font-medium"
+                        : "text-muted-foreground hover:bg-muted/60 hover:text-foreground",
+                    )}
+                  >
+                    <GlobeIcon className="size-3 shrink-0 opacity-70" />
+                    <span className="truncate">{page.label}</span>
+                  </button>
+                );
+              })}
+            </div>
+          ) : null}
           {activeArtboard || activeTab === "layers" ? (
             <div className="flex flex-col gap-1">
               <div className="flex items-center justify-between gap-1 px-1 py-1 text-3xs font-semibold tracking-wider text-muted-foreground uppercase">
@@ -817,24 +853,48 @@ export function DesignLeftSidebar() {
                             : group === "Typography"
                               ? TypeIcon
                               : SquareIcon;
+                        const labelText = m(item.label);
                         return (
                           <button
                             key={item.id}
                             type="button"
-                            draggable
-                            onDragStart={(event) => {
-                              event.dataTransfer.setData(
-                                "application/x-sandbox-insert",
-                                JSON.stringify({ kind: item.id, promptHint: item.promptHint }),
-                              );
+                            onPointerDown={(event) => {
+                              if (event.button !== 0) return;
+                              const startX = event.clientX;
+                              const startY = event.clientY;
+                              let started = false;
+                              const handleMove = (moveEvent: PointerEvent) => {
+                                if (started) return;
+                                if (
+                                  Math.hypot(
+                                    moveEvent.clientX - startX,
+                                    moveEvent.clientY - startY,
+                                  ) > 5
+                                ) {
+                                  started = true;
+                                  setDesignInsertDrag({
+                                    kind: item.id,
+                                    promptHint: item.promptHint,
+                                    label: labelText,
+                                  });
+                                }
+                              };
+                              const handleUp = () => {
+                                window.removeEventListener("pointermove", handleMove);
+                                window.removeEventListener("pointerup", handleUp);
+                                window.removeEventListener("pointercancel", handleUp);
+                              };
+                              window.addEventListener("pointermove", handleMove);
+                              window.addEventListener("pointerup", handleUp);
+                              window.addEventListener("pointercancel", handleUp);
                             }}
                             onClick={() => requestDesignInsert(item.id, item.promptHint)}
-                            className="flex items-center gap-2 rounded-md px-2 py-1.5 text-left transition-colors hover:bg-muted/50"
+                            className="flex cursor-grab items-center gap-2 rounded-md px-2 py-1.5 text-left transition-colors hover:bg-muted/50 active:cursor-grabbing"
                           >
                             <Icon className="size-3.5 shrink-0 text-muted-foreground" />
                             <span className="min-w-0 flex-1">
                               <span className="block truncate text-2xs font-medium text-foreground">
-                                {m(item.label)}
+                                {labelText}
                               </span>
                               <span className="block truncate text-3xs text-muted-foreground">
                                 {m(item.description)}

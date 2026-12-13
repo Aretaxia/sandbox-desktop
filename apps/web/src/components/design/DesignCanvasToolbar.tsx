@@ -26,11 +26,13 @@ import { useState } from "react";
 import {
   requestDesignCreateArtboard,
   requestDesignOpenArtboard,
+  setDesignDragMode,
   setDesignInteractionMode,
   setDesignWorkspaceMode,
   toggleDesignFullPreview,
   useDesignActiveArtboard,
   useDesignArtboards,
+  useDesignDragMode,
   useDesignFullPreview,
   useDesignHasProjectWorkspace,
   useDesignInteractionMode,
@@ -129,6 +131,7 @@ export function DesignCanvasToolbar({
 }: DesignCanvasToolbarProps) {
   const gt = useGT();
   const interactionMode = useDesignInteractionMode();
+  const dragMode = useDesignDragMode();
   const fullPreview = useDesignFullPreview();
   const activeArtboard = useDesignActiveArtboard();
   const artboards = useDesignArtboards();
@@ -515,6 +518,40 @@ export function DesignCanvasToolbar({
                 <T>Interact</T>
               </button>
             </div>
+            {interactionMode === "design" ? (
+              <div
+                role="group"
+                aria-label={gt`Drag mode`}
+                className="inline-flex items-center rounded-md border border-border/60 bg-muted/40 p-0.5 text-3xs font-medium"
+              >
+                <button
+                  type="button"
+                  aria-pressed={dragMode === "blocks"}
+                  onClick={() => setDesignDragMode("blocks")}
+                  className={cn(
+                    "rounded px-1.5 py-0.5 transition-colors",
+                    dragMode === "blocks"
+                      ? "bg-background text-foreground shadow-xs"
+                      : "text-muted-foreground hover:text-foreground",
+                  )}
+                >
+                  <T>Blocks</T>
+                </button>
+                <button
+                  type="button"
+                  aria-pressed={dragMode === "freeform"}
+                  onClick={() => setDesignDragMode("freeform")}
+                  className={cn(
+                    "rounded px-1.5 py-0.5 transition-colors",
+                    dragMode === "freeform"
+                      ? "bg-background text-foreground shadow-xs"
+                      : "text-muted-foreground hover:text-foreground",
+                  )}
+                >
+                  <T>Freeform</T>
+                </button>
+              </div>
+            ) : null}
           </>
         ) : null}
       </div>

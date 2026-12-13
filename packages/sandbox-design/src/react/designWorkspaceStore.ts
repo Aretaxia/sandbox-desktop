@@ -959,6 +959,35 @@ export function useDesignCanRedo(): boolean {
   );
 }
 
+export interface DesignInsertDragState {
+  readonly kind: string;
+  readonly promptHint: string;
+  readonly label: string;
+}
+
+let activeInsertDrag: DesignInsertDragState | null = null;
+const insertDragListeners = new Set<() => void>();
+
+export function setDesignInsertDrag(next: DesignInsertDragState | null): void {
+  activeInsertDrag = next;
+  for (const listener of insertDragListeners) {
+    listener();
+  }
+}
+
+export function useDesignInsertDrag(): DesignInsertDragState | null {
+  return useSyncExternalStore(
+    (listener) => {
+      insertDragListeners.add(listener);
+      return () => {
+        insertDragListeners.delete(listener);
+      };
+    },
+    () => activeInsertDrag,
+    () => null,
+  );
+}
+
 export function useDesignIsLayerSelected(
   selector: string | null | undefined,
   label: string,

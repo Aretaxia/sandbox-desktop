@@ -1430,6 +1430,8 @@ export const DesktopPreviewDesignDragCommitEventSchema = Schema.Struct({
   fromIndex: Schema.optional(Schema.Number),
   toIndex: Schema.optional(Schema.Number),
   blockedReason: Schema.optional(Schema.String),
+  previousHtml: Schema.optional(Schema.String),
+  documentHtml: Schema.optional(Schema.String),
   element: DesktopPreviewDesignElementPayloadSchema,
 });
 export type DesktopPreviewDesignDragCommitEvent =
@@ -1449,7 +1451,14 @@ export const DesktopPreviewDesignSelectInputSchema = Schema.Struct({
 
 export const DesktopPreviewDesignMutationSchema = Schema.Struct({
   selector: Schema.String,
-  kind: Schema.Literals(["css", "text", "reorder-sibling", "insert"]),
+  kind: Schema.Literals([
+    "css",
+    "text",
+    "reorder-sibling",
+    "insert",
+    "preview-drop",
+    "clear-drop-preview",
+  ]),
   css: Schema.optional(Schema.Record(Schema.String, Schema.String)),
   text: Schema.optional(Schema.String),
   direction: Schema.optional(Schema.Literals(["up", "down"])),
@@ -1495,6 +1504,8 @@ export interface DesktopPreviewDesignBridge {
     readonly tagName?: string | null;
     readonly computedStyles?: DesktopPreviewDesignComputedStyles | null;
     readonly textContent?: string | null;
+    readonly previousHtml?: string;
+    readonly documentHtml?: string;
   }>;
   onElementSelected: (
     listener: (tabId: string, element: DesktopPreviewDesignElementPayload) => void,

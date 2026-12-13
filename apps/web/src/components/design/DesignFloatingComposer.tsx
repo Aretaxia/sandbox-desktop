@@ -1,4 +1,4 @@
-import { ArrowUpIcon, BotIcon, LayersIcon, XIcon } from "lucide-react";
+import { ArrowUpIcon, BotIcon, LayersIcon, Loader2Icon, XIcon } from "lucide-react";
 import { msg, T, useGT, useMessages, Var } from "gt-react";
 import { useRef, useState } from "react";
 import {
@@ -20,7 +20,7 @@ import { cn } from "~/lib/utils";
 export function DesignFloatingComposer({
   variant = "floating",
 }: {
-  readonly variant?: "floating" | "panel";
+  readonly variant?: "floating" | "panel" | "docked";
 } = {}) {
   const gt = useGT();
   const m = useMessages();
@@ -271,13 +271,25 @@ export function DesignFloatingComposer({
     );
   }
 
+  const isDocked = variant === "docked";
+
   return (
     <div
       data-sandbox-design-floating-composer
-      className="pointer-events-none absolute inset-x-0 bottom-4 z-30 flex flex-col items-center gap-1.5 px-4"
+      className={cn(
+        "flex flex-col gap-1.5",
+        isDocked
+          ? "mt-2 shrink-0 items-stretch"
+          : "pointer-events-none absolute inset-x-0 bottom-4 z-30 items-center px-4",
+      )}
     >
       {showQuickChips ? (
-        <div className="pointer-events-auto flex flex-wrap items-center justify-center gap-1">
+        <div
+          className={cn(
+            "flex flex-wrap items-center gap-1",
+            isDocked ? "justify-start" : "pointer-events-auto justify-center",
+          )}
+        >
           {quickChips.map((chip) => (
             <button
               key={chip.id}
@@ -307,8 +319,10 @@ export function DesignFloatingComposer({
       <form
         onSubmit={handleSubmit}
         className={cn(
-          "pointer-events-auto flex w-full max-w-xl items-center gap-2 rounded-2xl border border-border/80 bg-card/95 px-3 py-1.5 shadow-lg",
-          "focus-within:border-primary/70",
+          "flex items-center gap-2 border border-border/80 bg-card/95 px-3 py-1.5 focus-within:border-primary/70",
+          isDocked
+            ? "w-full rounded-xl shadow-sm"
+            : "pointer-events-auto w-full max-w-xl rounded-2xl shadow-lg",
         )}
       >
         <span className="flex size-6 shrink-0 items-center justify-center rounded-full bg-primary/10 text-primary">
@@ -339,10 +353,10 @@ export function DesignFloatingComposer({
           onChange={(event) => setDraft(event.target.value)}
           placeholder={
             activeArtboard
-              ? gt`Ask AI...`
+              ? gt`Tell the agent what to edit or create on this artboard…`
               : scopeLabel
                 ? gt`Ask AI to edit ${{ scopeLabel }}…`
-                : gt`Ask AI to edit this page…`
+                : gt`Tell the agent what to edit on this page…`
           }
           aria-label={gt`Design AI prompt`}
           className="h-7 min-w-0 flex-1 bg-transparent text-xs text-foreground placeholder:text-muted-foreground outline-none"
@@ -355,8 +369,9 @@ export function DesignFloatingComposer({
         ) : null}
 
         {agentWorking ? (
-          <span className="shrink-0 rounded-full bg-muted px-2 py-0.5 text-2xs font-medium text-muted-foreground">
-            <T>Editing…</T>
+          <span className="inline-flex shrink-0 items-center gap-1 rounded-full bg-primary/10 px-2 py-0.5 text-2xs font-medium text-primary">
+            <Loader2Icon className="size-3 animate-spin" />
+            <T>Applying…</T>
           </span>
         ) : null}
 

@@ -442,6 +442,7 @@ let dragState:
       dragging: boolean;
       lastTx: number;
       lastTy: number;
+      readonly previousHtml?: string | undefined;
     }
   | {
       readonly kind: "blocks";
@@ -457,8 +458,16 @@ let dragState:
       dragging: boolean;
       targetSlot: number;
       toIndex: number;
+      readonly previousHtml?: string | undefined;
     }
   | null = null;
+
+function serializeArtboardDocumentHtml(): string | undefined {
+  if (!document.querySelector('[data-sandbox-artboard="true"]')) return undefined;
+  const clone = document.documentElement.cloneNode(true) as HTMLElement;
+  clone.querySelectorAll(`[${OVERLAY_ATTR}]`).forEach((node) => node.remove());
+  return `<!doctype html>\n${clone.outerHTML}`;
+}
 
 function ensureOverlayHost(): void {
   if (overlayHost && overlayHost.isConnected) return;
@@ -819,6 +828,7 @@ function onPointerDown(event: PointerEvent): void {
             dragging: false,
             targetSlot: fromIndex,
             toIndex: fromIndex,
+            previousHtml: serializeArtboardDocumentHtml(),
           };
           return;
         }
@@ -835,6 +845,7 @@ function onPointerDown(event: PointerEvent): void {
       dragging: false,
       lastTx: current.x,
       lastTy: current.y,
+      previousHtml: serializeArtboardDocumentHtml(),
     };
     return;
   }
@@ -891,6 +902,7 @@ function onPointerUp(event: PointerEvent): void {
         const preMovePayload = buildElementPayload(finished.el);
         reorderVisualChild(finished.parent, finished.el, finished.toIndex);
         scheduleOverlaySync();
+        const documentHtml = serializeArtboardDocumentHtml();
         ipcRenderer.send(DESIGN_DRAG_COMMIT_CHANNEL, {
           kind: "reorder",
           selector: preMovePayload.selector,
@@ -898,6 +910,8 @@ function onPointerUp(event: PointerEvent): void {
           translateY: 0,
           fromIndex: finished.fromIndex,
           toIndex: finished.toIndex,
+          ...(finished.previousHtml ? { previousHtml: finished.previousHtml } : {}),
+          ...(documentHtml ? { documentHtml } : {}),
           element: {
             ...preMovePayload,
             selector: buildSelector(finished.el),
@@ -908,11 +922,14 @@ function onPointerUp(event: PointerEvent): void {
     }
     scheduleOverlaySync();
     if (finished.lastTx !== finished.baseTx || finished.lastTy !== finished.baseTy) {
+      const documentHtml = serializeArtboardDocumentHtml();
       ipcRenderer.send(DESIGN_DRAG_COMMIT_CHANNEL, {
         kind: "translate",
         selector: buildSelector(finished.el),
         translateX: finished.lastTx,
         translateY: finished.lastTy,
+        ...(finished.previousHtml ? { previousHtml: finished.previousHtml } : {}),
+        ...(documentHtml ? { documentHtml } : {}),
         element: buildElementPayload(finished.el),
       });
     }
@@ -1052,6 +1069,124 @@ function setDesignModeActive(active: boolean): void {
   }
 }
 
+const LEGO_CONTAINER_TAGS = new Set([
+  "BODY",
+  "MAIN",
+  "SECTION",
+  "ARTICLE",
+  "DIV",
+  "HEADER",
+  "FOOTER",
+  "ASIDE",
+  "NAV",
+  "UL",
+  "OL",
+  "FORM",
+]);
+
+function resolveLegoDropTarget(
+  dropX: number,
+  dropY: number,
+): {
+  readonly anchor: Element;
+  readonly place: "before" | "after" | "inside";
+  readonly axis: "x" | "y";
+} | null {
+  const clientX = Math.max(0, Math.min(window.innerWidth - 1, dropX * window.innerWidth));
+  const clientY = Math.max(0, Math.min(window.innerHeight - 1, dropY * window.innerHeight));
+  const hits = document.elementsFromPoint(clientX, clientY);
+  const hit = hits.find(
+    (node) =>
+      node instanceof Element &&
+      !node.closest(`[${OVERLAY_ATTR}]`) &&
+      node.tagName !== "HTML" &&
+      !SKIP_TAGS.has(node.tagName),
+  );
+  if (!hit) return null;
+
+  const rect = hit.getBoundingClientRect();
+  const parent = hit.parentElement;
+  const parentCs = parent ? window.getComputedStyle(parent) : null;
+  const isHorizontalParent = Boolean(
+    parentCs &&
+    (parentCs.display.includes("flex") || parentCs.display.includes("inline-flex")) &&
+    (parentCs.flexDirection === "row" || parentCs.flexDirection === "row-reverse"),
+  );
+  const axis: "x" | "y" = isHorizontalParent ? "x" : "y";
+
+  if (LEGO_CONTAINER_TAGS.has(hit.tagName)) {
+    const visualChildren = [...hit.children].filter(
+      (child) => !SKIP_TAGS.has(child.tagName) && !child.hasAttribute(OVERLAY_ATTR),
+    );
+    if (hit === document.body || visualChildren.length === 0) {
+      return { anchor: hit, place: "inside", axis };
+    }
+    const padY = Math.min(16, rect.height * 0.2);
+    if (clientY >= rect.top + padY && clientY <= rect.bottom - padY) {
+      return { anchor: hit, place: "inside", axis };
+    }
+  }
+
+  const place: "before" | "after" =
+    axis === "x"
+      ? clientX < rect.left + rect.width / 2
+        ? "before"
+        : "after"
+      : clientY < rect.top + rect.height / 2
+        ? "before"
+        : "after";
+
+  return { anchor: hit, place, axis };
+}
+
+function renderLegoDropIndicator(dropX: number, dropY: number): string | null {
+  ensureOverlayHost();
+  const resolved = resolveLegoDropTarget(dropX, dropY);
+  if (!resolved || !parentBoundsEl || !dropLineEl) {
+    hideBlockDragOverlays();
+    return null;
+  }
+  syncOverlayHostZoom();
+  const hostZoom = readCssZoom(overlayHost);
+  const { anchor, place, axis } = resolved;
+  const rect = anchor.getBoundingClientRect();
+
+  if (place === "inside") {
+    parentBoundsEl.style.display = "block";
+    parentBoundsEl.style.left = `${rect.left / hostZoom}px`;
+    parentBoundsEl.style.top = `${rect.top / hostZoom}px`;
+    parentBoundsEl.style.width = `${Math.max(2, rect.width / hostZoom)}px`;
+    parentBoundsEl.style.height = `${Math.max(2, rect.height / hostZoom)}px`;
+    dropLineEl.style.display = "none";
+  } else {
+    const parentRect = anchor.parentElement?.getBoundingClientRect();
+    if (parentRect) {
+      parentBoundsEl.style.display = "block";
+      parentBoundsEl.style.left = `${parentRect.left / hostZoom}px`;
+      parentBoundsEl.style.top = `${parentRect.top / hostZoom}px`;
+      parentBoundsEl.style.width = `${Math.max(2, parentRect.width / hostZoom)}px`;
+      parentBoundsEl.style.height = `${Math.max(2, parentRect.height / hostZoom)}px`;
+    } else {
+      parentBoundsEl.style.display = "none";
+    }
+    dropLineEl.style.display = "block";
+    if (axis === "x") {
+      const x = place === "before" ? rect.left - 1 : rect.right + 1;
+      dropLineEl.style.left = `${x / hostZoom}px`;
+      dropLineEl.style.top = `${rect.top / hostZoom}px`;
+      dropLineEl.style.width = "2px";
+      dropLineEl.style.height = `${Math.max(4, rect.height / hostZoom)}px`;
+    } else {
+      const y = place === "before" ? rect.top - 1 : rect.bottom + 1;
+      dropLineEl.style.left = `${rect.left / hostZoom}px`;
+      dropLineEl.style.top = `${y / hostZoom}px`;
+      dropLineEl.style.width = `${Math.max(4, rect.width / hostZoom)}px`;
+      dropLineEl.style.height = "2px";
+    }
+  }
+  return buildSelector(anchor);
+}
+
 function insertIntoDesignDom(
   mutation: DesktopPreviewDesignMutation,
   el: Element | null,
@@ -1112,37 +1247,26 @@ function insertIntoDesignDom(
   }
 
   let anchor: Element | null = el;
+  let resolvedPlace = mutation.place;
   if (typeof mutation.dropX === "number" && typeof mutation.dropY === "number") {
-    const clientX = Math.max(
-      0,
-      Math.min(window.innerWidth - 1, mutation.dropX * window.innerWidth),
-    );
-    const clientY = Math.max(
-      0,
-      Math.min(window.innerHeight - 1, mutation.dropY * window.innerHeight),
-    );
-    const hits = document.elementsFromPoint(clientX, clientY);
-    const hit = hits.find(
-      (node) =>
-        !(node instanceof Element && node.closest(`[${OVERLAY_ATTR}]`)) && node.tagName !== "HTML",
-    );
-    if (hit) anchor = hit;
+    const resolved = resolveLegoDropTarget(mutation.dropX, mutation.dropY);
+    if (resolved) {
+      anchor = resolved.anchor;
+      if (!resolvedPlace) {
+        resolvedPlace = resolved.place;
+      }
+    }
   }
   if (!anchor) {
     anchor = document.querySelector("main") ?? document.body;
   }
   if (!anchor) return { inserted: null, anchor: null };
 
-  const place = mutation.place ?? "after";
-  const containerTags = new Set(["BODY", "MAIN", "SECTION", "ARTICLE", "DIV", "HEADER", "FOOTER"]);
+  const place = resolvedPlace ?? "after";
   candidate.setAttribute("data-sandbox-inserted", "true");
   if (place === "before" && anchor.parentElement && anchor !== document.body) {
     anchor.parentElement.insertBefore(candidate, anchor);
-  } else if (
-    place === "inside" ||
-    anchor === document.body ||
-    (typeof mutation.dropX === "number" && containerTags.has(anchor.tagName))
-  ) {
+  } else if (place === "inside" || anchor === document.body) {
     anchor.appendChild(candidate);
   } else if (anchor.parentElement) {
     anchor.parentElement.insertBefore(candidate, anchor.nextElementSibling);
@@ -1160,6 +1284,8 @@ function applyMutation(mutation: DesktopPreviewDesignMutation): {
   readonly tagName?: string | null;
   readonly computedStyles?: DesktopPreviewDesignComputedStyles | null;
   readonly textContent?: string | null;
+  readonly previousHtml?: string;
+  readonly documentHtml?: string;
 } {
   let el: Element | null = null;
   if (mutation.selector) {
@@ -1169,13 +1295,27 @@ function applyMutation(mutation: DesktopPreviewDesignMutation): {
       el = null;
     }
   }
+  if (mutation.kind === "preview-drop") {
+    if (typeof mutation.dropX !== "number" || typeof mutation.dropY !== "number") {
+      hideBlockDragOverlays();
+      return { ok: false };
+    }
+    const selector = renderLegoDropIndicator(mutation.dropX, mutation.dropY);
+    return { ok: Boolean(selector), selector };
+  }
+  if (mutation.kind === "clear-drop-preview") {
+    hideBlockDragOverlays();
+    return { ok: true };
+  }
   if (mutation.kind === "insert") {
+    const previousHtml = serializeArtboardDocumentHtml();
     const { inserted } = insertIntoDesignDom(mutation, el);
     if (!inserted) return { ok: false };
     const nextSelector = buildSelector(inserted);
     setSelectedElement(inserted, nextSelector);
     scheduleOverlaySync();
     const payload = buildElementPayload(inserted);
+    const documentHtml = serializeArtboardDocumentHtml();
     return {
       ok: true,
       selector: nextSelector,
@@ -1184,10 +1324,13 @@ function applyMutation(mutation: DesktopPreviewDesignMutation): {
       tagName: payload.tagName,
       computedStyles: payload.computedStyles,
       textContent: payload.textContent,
+      ...(previousHtml ? { previousHtml } : {}),
+      ...(documentHtml ? { documentHtml } : {}),
     };
   }
   if (!el) return { ok: false };
 
+  const previousHtml = serializeArtboardDocumentHtml();
   if (mutation.kind === "css" && mutation.css && el instanceof HTMLElement) {
     if (mutation.css.transform !== undefined && window.getComputedStyle(el).display === "inline") {
       el.style.display = "inline-block";
@@ -1216,11 +1359,14 @@ function applyMutation(mutation: DesktopPreviewDesignMutation): {
   setSelectedElement(el, nextSelector);
   scheduleOverlaySync();
   const nextText = (el.textContent || "").replace(/\s+/g, " ").trim().slice(0, 240);
+  const documentHtml = serializeArtboardDocumentHtml();
   return {
     ok: true,
     selector: nextSelector,
     computedStyles: readComputedStyles(el),
     textContent: nextText || null,
+    ...(previousHtml ? { previousHtml } : {}),
+    ...(documentHtml ? { documentHtml } : {}),
   };
 }
 

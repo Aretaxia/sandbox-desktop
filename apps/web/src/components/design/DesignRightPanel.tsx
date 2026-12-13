@@ -1,48 +1,24 @@
 import { lazy, Suspense, useState } from "react";
 import { T, useGT, Var } from "gt-react";
-import {
-  AlertTriangleIcon,
-  BotIcon,
-  CopyIcon,
-  SlidersHorizontalIcon,
-  Trash2Icon,
-} from "lucide-react";
+import { AlertTriangleIcon, CopyIcon, SlidersHorizontalIcon, Trash2Icon } from "lucide-react";
 import type { DesignInspectorBarProps } from "@sandbox/design/react/DesignInspectorBar";
 import {
   clearDesignDiagnostics,
-  useDesignAgentWorking,
   useDesignDiagnostics,
 } from "@sandbox/design/react/designWorkspaceStore";
 import { cn } from "~/lib/utils";
-import { DesignFloatingComposer } from "./DesignFloatingComposer";
 
 const DesignInspectorBar = lazy(() => import("@sandbox/design/react/DesignInspectorBar"));
 
-export type DesignRightPanelTab = "design" | "agent";
-
 interface DesignRightPanelProps {
   readonly inspectorProps: DesignInspectorBarProps;
-  readonly activeTab?: DesignRightPanelTab;
-  readonly onTabChange?: (tab: DesignRightPanelTab) => void;
 }
 
-export function DesignRightPanel({
-  inspectorProps,
-  activeTab: controlledTab,
-  onTabChange,
-}: DesignRightPanelProps) {
+export function DesignRightPanel({ inspectorProps }: DesignRightPanelProps) {
   const gt = useGT();
-  const [internalTab, setInternalTab] = useState<DesignRightPanelTab>("design");
   const [diagnosticsOpen, setDiagnosticsOpen] = useState(false);
   const [copiedDiagnostics, setCopiedDiagnostics] = useState(false);
-  const agentWorking = useDesignAgentWorking();
   const diagnostics = useDesignDiagnostics();
-
-  const activeTab = controlledTab ?? internalTab;
-  const setTab = (next: DesignRightPanelTab) => {
-    setInternalTab(next);
-    onTabChange?.(next);
-  };
 
   const handleCopyDiagnostics = () => {
     const text = diagnostics
@@ -62,49 +38,14 @@ export function DesignRightPanel({
       data-sandbox-design-right-panel
       className="flex h-full w-64 shrink-0 flex-col border-l border-border/50 bg-sidebar/95"
     >
-      <div className="flex h-9 shrink-0 items-center justify-between gap-2 border-b border-border/50 px-3">
-        <div
-          role="tablist"
-          aria-label={gt`Design inspector mode`}
-          className="flex h-full items-center gap-4"
-        >
-          <button
-            type="button"
-            role="tab"
-            aria-selected={activeTab === "design"}
-            onClick={() => setTab("design")}
-            className={cn(
-              "inline-flex h-full cursor-pointer items-center gap-1.5 border-b-2 text-xs font-medium transition-colors",
-              activeTab === "design"
-                ? "border-foreground text-foreground"
-                : "border-transparent text-muted-foreground hover:text-foreground",
-            )}
-          >
-            <SlidersHorizontalIcon className="size-3.5" />
+      {diagnostics.length > 0 ? (
+        <div className="flex h-8 shrink-0 items-center justify-between gap-2 border-b border-border/50 px-3">
+          <div className="flex items-center gap-1.5 text-2xs font-medium text-muted-foreground">
+            <SlidersHorizontalIcon className="size-3" />
             <span>
               <T>Design</T>
             </span>
-          </button>
-          <button
-            type="button"
-            role="tab"
-            aria-selected={activeTab === "agent"}
-            onClick={() => setTab("agent")}
-            className={cn(
-              "inline-flex h-full cursor-pointer items-center gap-1.5 border-b-2 text-xs font-medium transition-colors",
-              activeTab === "agent"
-                ? "border-foreground text-foreground"
-                : "border-transparent text-muted-foreground hover:text-foreground",
-            )}
-          >
-            <BotIcon className={cn("size-3.5", agentWorking && "text-primary")} />
-            <span>
-              <T>Agent</T>
-            </span>
-          </button>
-        </div>
-
-        {diagnostics.length > 0 ? (
+          </div>
           <button
             type="button"
             onClick={() => setDiagnosticsOpen((prev) => !prev)}
@@ -119,19 +60,15 @@ export function DesignRightPanel({
             <AlertTriangleIcon className="size-3" />
             <span>{diagnostics.length}</span>
           </button>
-        ) : null}
-      </div>
+        </div>
+      ) : null}
 
       <div className="flex min-h-0 flex-1 flex-col overflow-hidden">
-        {activeTab === "design" ? (
-          <div className="min-h-0 flex-1 overflow-y-auto [&>aside]:w-full [&>aside]:border-l-0">
-            <Suspense fallback={null}>
-              <DesignInspectorBar {...inspectorProps} />
-            </Suspense>
-          </div>
-        ) : (
-          <DesignFloatingComposer variant="panel" />
-        )}
+        <div className="min-h-0 flex-1 overflow-y-auto [&>aside]:w-full [&>aside]:border-l-0">
+          <Suspense fallback={null}>
+            <DesignInspectorBar {...inspectorProps} />
+          </Suspense>
+        </div>
       </div>
 
       {diagnosticsOpen && diagnostics.length > 0 ? (
