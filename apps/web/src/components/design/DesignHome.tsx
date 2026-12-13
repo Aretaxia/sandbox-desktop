@@ -501,50 +501,52 @@ export function DesignHome({
           </div>
 
           {target.kind === "project" ? (
-            <form
-              onSubmit={handleOpenCustomUrl}
-              className="flex w-full max-w-md items-center gap-1.5 rounded-lg border border-border/50 bg-background/60 px-2.5 py-1 transition-colors focus-within:border-border"
-            >
-              <GlobeIcon className="size-3.5 shrink-0 text-muted-foreground/80" />
-              <input
-                type="text"
-                value={urlDraft}
-                onChange={(event) => setUrlDraft(event.target.value)}
-                placeholder={serverRunningUrl ?? lastAppUrl ?? gt`http://localhost:3000`}
-                aria-label={gt`Local app URL`}
-                className="h-6 min-w-0 flex-1 bg-transparent font-mono text-xs text-foreground outline-none placeholder:text-muted-foreground/65"
-              />
-              {managedServer?.error ? (
-                <span className="max-w-36 truncate text-3xs text-destructive">
-                  {managedServer.error}
-                </span>
-              ) : null}
-              <Button
-                variant="ghost"
-                size="xs"
-                type="submit"
-                disabled={urlDraft.trim().length === 0 && !lastAppUrl}
-                onClick={(event) => {
-                  if (urlDraft.trim().length === 0 && lastAppUrl) {
-                    event.preventDefault();
-                    onOpenAppUrl(lastAppUrl);
-                  }
-                }}
+            <div className="flex w-full max-w-md flex-col items-center gap-1.5">
+              <form
+                onSubmit={handleOpenCustomUrl}
+                className="flex w-full items-center gap-1.5 rounded-lg border border-border/50 bg-background/60 px-2.5 py-1 transition-colors focus-within:border-border"
               >
-                <T>Open</T>
-              </Button>
-              {serverRunningUrl ? (
+                <GlobeIcon className="size-3.5 shrink-0 text-muted-foreground/80" />
+                <input
+                  type="text"
+                  value={urlDraft}
+                  onChange={(event) => setUrlDraft(event.target.value)}
+                  placeholder={serverRunningUrl ?? lastAppUrl ?? gt`http://localhost:3000`}
+                  aria-label={gt`Local app URL`}
+                  className="h-6 min-w-0 flex-1 bg-transparent font-mono text-xs text-foreground outline-none placeholder:text-muted-foreground/65"
+                />
                 <Button
-                  variant="ghost-muted"
-                  size="icon-xs"
-                  type="button"
-                  onClick={() => onServerAction("restart")}
-                  aria-label={gt`Restart dev server`}
+                  variant="ghost"
+                  size="xs"
+                  type="submit"
+                  disabled={urlDraft.trim().length === 0 && !lastAppUrl}
+                  onClick={(event) => {
+                    if (urlDraft.trim().length === 0 && lastAppUrl) {
+                      event.preventDefault();
+                      onOpenAppUrl(lastAppUrl);
+                    }
+                  }}
                 >
-                  <RotateCwIcon className="size-3" />
+                  <T>Open</T>
                 </Button>
+                {serverRunningUrl ? (
+                  <Button
+                    variant="ghost-muted"
+                    size="icon-xs"
+                    type="button"
+                    onClick={() => onServerAction("restart")}
+                    aria-label={gt`Restart dev server`}
+                  >
+                    <RotateCwIcon className="size-3" />
+                  </Button>
+                ) : null}
+              </form>
+              {managedServer?.error ? (
+                <p role="alert" className="max-w-md text-center text-2xs text-destructive">
+                  {managedServer.error}
+                </p>
               ) : null}
-            </form>
+            </div>
           ) : null}
 
           {scopedArtboards.length > 0 || recentUrls.length > 0 ? (

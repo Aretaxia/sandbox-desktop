@@ -85,7 +85,7 @@ function splitShellWords(command: string): string[] {
 
 function portFlagsForScript(scriptBody: string, port: number): ReadonlyArray<string> {
   const lower = scriptBody.toLowerCase();
-  if (/\b--port\b|\s-p\b/.test(lower)) {
+  if (/(?:^|\s)(?:--port(?:=|\s|$)|-p(?:\s|$))/.test(lower)) {
     return [];
   }
   if (/\bnext\b/.test(lower)) {
@@ -254,6 +254,19 @@ export function spawnPreviewDevProcess(input: {
 
   const stop = () => {
     if (child.killed || child.exitCode !== null) return;
+    if (isWindows && child.pid) {
+      try {
+        const killer = NodeChildProcess.spawn("taskkill", ["/pid", String(child.pid), "/T", "/F"], {
+          stdio: "ignore",
+          windowsHide: true,
+        });
+        killer.on("error", () => {});
+        killer.unref();
+        return;
+      } catch {
+        // fallback to direct kill
+      }
+    }
     if (!isWindows && child.pid) {
       try {
         process.kill(-child.pid, "SIGTERM");

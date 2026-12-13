@@ -194,7 +194,7 @@ function buildStarterArtboardHtml(input: {
       margin: 0;
       padding: 0;
       min-height: 100%;
-      background: #e5e7eb;
+      background: #141416;
       display: flex;
       align-items: center;
       justify-content: center;

@@ -43,6 +43,27 @@ describe("SandboxDesignPreviewServer helpers", () => {
       port: 5180,
     });
     expect(nextCmd?.args).toEqual(["run", "dev", "--", "-p", "5180"]);
+
+    const strictPortViteCmd = buildDevCommandFromPackageJson({
+      packageJsonRaw: JSON.stringify({ scripts: { dev: "vite --port=3000 --strictPort" } }),
+      packageManager: "pnpm",
+      port: 5173,
+    });
+    expect(strictPortViteCmd?.args).toEqual(["run", "dev"]);
+
+    const explicitPortViteCmd = buildDevCommandFromPackageJson({
+      packageJsonRaw: JSON.stringify({ scripts: { dev: "vite --port 4000" } }),
+      packageManager: "pnpm",
+      port: 5173,
+    });
+    expect(explicitPortViteCmd?.args).toEqual(["run", "dev"]);
+
+    const explicitNextCmd = buildDevCommandFromPackageJson({
+      packageJsonRaw: JSON.stringify({ scripts: { dev: "next dev -p 4000" } }),
+      packageManager: "npm",
+      port: 5180,
+    });
+    expect(explicitNextCmd?.args).toEqual(["run", "dev"]);
   });
 
   it("extracts localhost preview URLs even when ANSI codes are present", () => {
@@ -110,6 +131,7 @@ describe("SandboxDesignService artboards", () => {
         });
         expect(readDoc.servedContent).toContain("data-sandbox-artboard-reload");
         expect(readDoc.content).not.toContain("data-sandbox-artboard-reload");
+        expect(readDoc.content).toContain("background: #141416;");
 
         yield* service.saveArtboardHtml({
           scope: "project",

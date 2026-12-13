@@ -700,7 +700,11 @@ export function PreviewView({
   const canGoForward = desktopOverlay?.canGoForward ?? snapshot?.canGoForward ?? false;
   const refreshDisabled = navStatus._tag === "Idle";
   const isUnreachable = navStatus._tag === "LoadFailed";
-  const showEmptyState = navStatus._tag === "Idle";
+  const [forceDesignHome, setForceDesignHome] = useState(false);
+  if (!designMode && forceDesignHome) {
+    setForceDesignHome(false);
+  }
+  const showEmptyState = navStatus._tag === "Idle" || (designMode && forceDesignHome);
   const serverStreamPending =
     isServerTab && !showEmptyState && !isUnreachable && serverStreamSettledTabId !== runtimeTabId;
   const controller = desktopOverlay?.controller ?? "none";
@@ -797,6 +801,7 @@ export function PreviewView({
   };
 
   const handleOpenServerUrl = async (next: string) => {
+    setForceDesignHome(false);
     try {
       const resolved =
         isServerTab || !previewBridge
@@ -1555,6 +1560,7 @@ export function PreviewView({
 
   const openArtboard = useEffectEvent((artboard: DesignArtboardSummary) => {
     if (!environmentHttpBaseUrl) return;
+    setForceDesignHome(false);
     writeDesignTargetState(designTargetScopeKey, {
       lastTarget: "artboard",
       lastArtboardId: artboard.id,
@@ -1797,6 +1803,7 @@ export function PreviewView({
   });
 
   const openManagedServerUrl = useEffectEvent((targetUrl: string) => {
+    setForceDesignHome(false);
     setUserRequestedServerStartRoot(null);
     writeDesignTargetState(designTargetScopeKey, {
       lastTarget: "app",
@@ -1906,7 +1913,8 @@ export function PreviewView({
 
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- connects immediately if a project dev server is already running and user did not prefer artboards
   useEffect(() => {
-    if (!designMode || managedServer?.status !== "running" || !managedServer.url) return;
+    if (!designMode || forceDesignHome || managedServer?.status !== "running" || !managedServer.url)
+      return;
     if (!showEmptyState && navStatus._tag !== "LoadFailed") return;
     if (readDesignTargetState(designTargetScopeKey).lastTarget === "artboard") return;
     if (designHomeTargetOverride !== null && userRequestedServerStartRoot !== activeWorkspaceRoot) {
@@ -1919,6 +1927,7 @@ export function PreviewView({
     activeWorkspaceRoot,
     designMode,
     designHomeTargetOverride,
+    forceDesignHome,
     managedServer?.status,
     managedServer?.url,
     showEmptyState,
@@ -2032,7 +2041,10 @@ export function PreviewView({
   const [designSelectedSiblingLayout, setDesignSelectedSiblingLayout] =
     useState<DesignSiblingLayout | null>(null);
 
+  const pickRequestSeqRef = useRef(0);
+
   const clearDesignSelection = useEffectEvent(() => {
+    pickRequestSeqRef.current += 1;
     setInlineTextEdit(null);
     setSelectedDesignSource(null);
     setDesignHoverBox(null);
@@ -2128,6 +2140,7 @@ export function PreviewView({
   const handleServerDesignClick = useEffectEvent(
     (point: { readonly x: number; readonly y: number; readonly drillDown?: boolean }) => {
       if (!environmentHttpBaseUrl || !snapshot) return;
+      const seq = ++pickRequestSeqRef.current;
       void fetch(
         designEndpointUrl(environmentHttpBaseUrl, "/api/sandbox-design/pick"),
         designFetchInit(
@@ -2142,11 +2155,13 @@ export function PreviewView({
         ),
       )
         .then(async (res) => {
+          if (seq !== pickRequestSeqRef.current) return;
           if (!res.ok) return;
           const data = (await res.json().catch(() => null)) as {
             ok?: boolean;
             element?: ServerPickedDesignElement | null;
           } | null;
+          if (seq !== pickRequestSeqRef.current) return;
           if (!data?.ok || !data.element) {
             clearDesignSelection();
             return;
@@ -2212,6 +2227,7 @@ export function PreviewView({
 
   const handleServerDesignDoubleClick = useEffectEvent(
     (point: { readonly x: number; readonly y: number }) => {
+      const seq = ++pickRequestSeqRef.current;
       const el = getDesignWorkspaceState().selectedElement ?? selectedDesignElement;
       const inSelectedBox = Boolean(
         designSelectedBox &&
@@ -2242,11 +2258,13 @@ export function PreviewView({
         ),
       )
         .then(async (res) => {
+          if (seq !== pickRequestSeqRef.current) return;
           if (!res.ok) return;
           const data = (await res.json().catch(() => null)) as {
             ok?: boolean;
             element?: ServerPickedDesignElement | null;
           } | null;
+          if (seq !== pickRequestSeqRef.current) return;
           if (!data?.ok || !data.element) {
             clearDesignSelection();
             return;
@@ -2282,12 +2300,8 @@ export function PreviewView({
     setDesignFullPreview(false);
     setDesignActiveArtboard(null);
     clearDesignCanvasDocumentState();
-    if (managedServer?.url) {
-      autoNavigatedServerUrlRef.current = managedServer.url;
-    }
-    if (tabId) {
-      void closePreviewSession({ closePreview, snapshot, tabId, threadRef }).catch(() => undefined);
-    }
+    autoNavigatedServerUrlRef.current = managedServer?.url ?? "__home__";
+    setForceDesignHome(true);
   });
 
   const handleServerDesignSelectLayer = useEffectEvent((selector: string) => {
@@ -3946,7 +3960,7 @@ export function PreviewView({
               <ZoomIndicator zoomFactor={desktopOverlay.zoomFactor} />
             ) : null}
             {desktopSlotShown ? null : pageOverlays}
-            {navStatus._tag === "LoadFailed" && navStatus.download ? (
+            {!showEmptyState && navStatus._tag === "LoadFailed" && navStatus.download ? (
               <div className="absolute inset-0 z-10 bg-background">
                 <ServerTabFileNotShown
                   threadRef={threadRef}
@@ -3955,7 +3969,7 @@ export function PreviewView({
                   download={navStatus.download}
                 />
               </div>
-            ) : navStatus._tag === "LoadFailed" ? (
+            ) : !showEmptyState && navStatus._tag === "LoadFailed" ? (
               <div className="absolute inset-0 z-10 bg-background">
                 {designMode ? (
                   <div className="flex h-full flex-col items-center justify-center gap-3 p-8 text-center">

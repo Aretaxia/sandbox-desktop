@@ -984,15 +984,17 @@ export function ServerBrowserSurface(props: {
         if (canDrag) {
           event.currentTarget.setPointerCapture(event.pointerId);
         }
-        if (drillDown && point) {
+        if (drillDown) {
           designDragRef.current = null;
           setDesignPendingDrop(null);
           setDesignBlockDrop(null);
-          if (onDesignDoubleClick) {
-            lastDesignDoubleClickAtRef.current = performance.now();
-            onDesignDoubleClick(point);
-          } else {
-            onDesignClick({ ...point, drillDown: true });
+          if (point) {
+            if (onDesignDoubleClick) {
+              lastDesignDoubleClickAtRef.current = performance.now();
+              onDesignDoubleClick(point);
+            } else {
+              onDesignClick({ ...point, drillDown: true });
+            }
           }
         }
         return;
@@ -1467,6 +1469,7 @@ export function ServerBrowserSurface(props: {
           onPointerLeave={() => onDesignHover?.(null)}
           onDoubleClick={(event) => {
             if (!onDesignDoubleClick || designInlineTextEdit) return;
+            designDragRef.current = null;
             if (performance.now() - lastDesignDoubleClickAtRef.current < 350) return;
             const point = normalizedPagePoint(event.clientX, event.clientY);
             if (!point) return;
@@ -1565,17 +1568,17 @@ export function ServerBrowserSurface(props: {
                   {showResizeHandles
                     ? (
                         [
-                          { id: "nw", cls: "-top-1.5 -left-1.5 cursor-nwse-resize" },
-                          { id: "n", cls: "-top-1.5 left-1/2 -translate-x-1/2 cursor-ns-resize" },
-                          { id: "ne", cls: "-top-1.5 -right-1.5 cursor-nesw-resize" },
-                          { id: "e", cls: "top-1/2 -right-1.5 -translate-y-1/2 cursor-ew-resize" },
-                          { id: "se", cls: "-bottom-1.5 -right-1.5 cursor-nwse-resize" },
+                          { id: "nw", cls: "-top-1 -left-1 cursor-nwse-resize" },
+                          { id: "n", cls: "-top-1 left-1/2 -translate-x-1/2 cursor-ns-resize" },
+                          { id: "ne", cls: "-top-1 -right-1 cursor-nesw-resize" },
+                          { id: "e", cls: "top-1/2 -right-1 -translate-y-1/2 cursor-ew-resize" },
+                          { id: "se", cls: "-bottom-1 -right-1 cursor-nwse-resize" },
                           {
                             id: "s",
-                            cls: "-bottom-1.5 left-1/2 -translate-x-1/2 cursor-ns-resize",
+                            cls: "-bottom-1 left-1/2 -translate-x-1/2 cursor-ns-resize",
                           },
-                          { id: "sw", cls: "-bottom-1.5 -left-1.5 cursor-nesw-resize" },
-                          { id: "w", cls: "top-1/2 -left-1.5 -translate-y-1/2 cursor-ew-resize" },
+                          { id: "sw", cls: "-bottom-1 -left-1 cursor-nesw-resize" },
+                          { id: "w", cls: "top-1/2 -left-1 -translate-y-1/2 cursor-ew-resize" },
                         ] as const
                       ).map((handle) => (
                         <span
@@ -1675,7 +1678,7 @@ export function ServerBrowserSurface(props: {
                             setDesignResizePreview(null);
                           }}
                           className={cn(
-                            "pointer-events-auto absolute size-3 rounded-xs border border-primary bg-background shadow-xs",
+                            "pointer-events-auto absolute size-2 rounded-xs border border-primary bg-primary-foreground shadow-xs",
                             handle.cls,
                           )}
                         />
