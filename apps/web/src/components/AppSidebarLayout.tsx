@@ -490,7 +490,7 @@ export function AppSidebarLayout({
         }
       };
 
-      if (event.shiftKey && !event.altKey && event.code === "KeyD") {
+      if (event.shiftKey && !event.altKey && event.code === "KeyD" && !isEditableFocused()) {
         switchTo(currentMode === "design" && !inDiscover ? "build" : "design");
         return;
       }
@@ -505,9 +505,9 @@ export function AppSidebarLayout({
         }
       }
     };
-    window.addEventListener("keydown", onKeyDown);
+    window.addEventListener("keydown", onKeyDown, true);
     return () => {
-      window.removeEventListener("keydown", onKeyDown);
+      window.removeEventListener("keydown", onKeyDown, true);
     };
   }, [router]);
   const sidebarArea = workspaceAreaProps("sidebar", 0, designMode ? gt`Design` : gt`Threads`);

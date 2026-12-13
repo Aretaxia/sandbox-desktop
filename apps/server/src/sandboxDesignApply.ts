@@ -9,18 +9,21 @@ import * as ChildProcessSpawner from "effect/process/ChildProcessSpawner";
 import {
   offsetOf,
   openTagEnd,
+  removeClassToken,
   stylePatch,
+  stylePatchCss,
   type LiveAt,
   type LiveChange,
 } from "@sandbox/design/live-edit/class-patch";
 import { literalText } from "@sandbox/design/live-edit/literal-text";
+import { moveAcross } from "@sandbox/design/live-edit/move-into";
 import {
   insertSnippetAt,
-  moveNode,
   reorderSibling,
   reorderSiblingToIndex,
   type Place,
 } from "@sandbox/design/live-edit/move-node";
+import { deleteNode, duplicateNode } from "@sandbox/design/live-edit/structure";
 import { buildInsertSnippet } from "@sandbox/design/live-edit/insert-presets";
 import { styleAttr } from "@sandbox/design/live-edit/style-attr";
 import type { FileChange, ReadFile } from "@sandbox/design/live-edit/files";
@@ -101,8 +104,11 @@ export const SandboxDesignApplyRequestSchema = Schema.Union([
   Schema.Struct({
     kind: Schema.Literal("move"),
     workspaceRoot: Schema.String,
-    from: LiveAtSchema,
-    to: LiveAtSchema,
+    previewUrl: Schema.optional(Schema.String),
+    from: Schema.optional(LiveAtSchema),
+    fromTarget: Schema.optional(LiveTargetSchema),
+    to: Schema.optional(LiveAtSchema),
+    toTarget: Schema.optional(LiveTargetSchema),
     place: Schema.Literals(["before", "after", "inside"]),
   }),
   Schema.Struct({
@@ -125,6 +131,28 @@ export const SandboxDesignApplyRequestSchema = Schema.Union([
     place: Schema.optional(Schema.Literals(["before", "after", "inside"])),
     text: Schema.optional(Schema.String),
     imageSrc: Schema.optional(Schema.String),
+  }),
+  Schema.Struct({
+    kind: Schema.Literal("duplicate"),
+    workspaceRoot: Schema.String,
+    previewUrl: Schema.optional(Schema.String),
+    at: Schema.optional(LiveAtSchema),
+    target: Schema.optional(LiveTargetSchema),
+  }),
+  Schema.Struct({
+    kind: Schema.Literal("delete"),
+    workspaceRoot: Schema.String,
+    previewUrl: Schema.optional(Schema.String),
+    at: Schema.optional(LiveAtSchema),
+    target: Schema.optional(LiveTargetSchema),
+  }),
+  Schema.Struct({
+    kind: Schema.Literal("remove-class"),
+    workspaceRoot: Schema.String,
+    previewUrl: Schema.optional(Schema.String),
+    at: Schema.optional(LiveAtSchema),
+    target: Schema.optional(LiveTargetSchema),
+    className: Schema.String,
   }),
   Schema.Struct({
     kind: Schema.Literal("restore"),
@@ -438,9 +466,121 @@ interface ResolvedJsxTarget {
   readonly offset: number;
 }
 
-const JSX_EXTENSIONS = new Set([".tsx", ".jsx"]);
-const TEXT_FALLBACK_EXTENSIONS = new Set([".tsx", ".jsx", ".ts", ".js"]);
+const JSX_EXTENSIONS = new Set([".tsx", ".jsx", ".vue", ".svelte"]);
+const TEXT_FALLBACK_EXTENSIONS = new Set([".tsx", ".jsx", ".ts", ".js", ".vue", ".svelte"]);
 const CSS_EXTENSIONS = new Set([".css"]);
+
+const TAILWIND_PACKAGES = [
+  "tailwindcss",
+  "@tailwindcss/vite",
+  "@tailwindcss/postcss",
+  "@tailwindcss/cli",
+  "@tailwindcss/webpack",
+  "tailwind-merge",
+] as const;
+
+const TAILWIND_CONFIG_FILES = [
+  "tailwind.config.ts",
+  "tailwind.config.js",
+  "tailwind.config.mjs",
+  "tailwind.config.cjs",
+] as const;
+
+const TAILWIND_CSS_DIRECTIVE_RE =
+  /@import\s+(?:url\(\s*)?["']tailwindcss["']|@tailwind\s+(?:base|components|utilities)\b/;
+
+const tailwindWorkspaceCache = new Map<
+  string,
+  { readonly expiresAt: number; readonly isTailwind: boolean }
+>();
+
+function packageJsonHasTailwind(raw: string): boolean {
+  try {
+    const parsed = JSON.parse(raw) as {
+      readonly dependencies?: Record<string, unknown>;
+      readonly devDependencies?: Record<string, unknown>;
+      readonly peerDependencies?: Record<string, unknown>;
+    };
+    const allDeps = {
+      ...parsed.dependencies,
+      ...parsed.devDependencies,
+      ...parsed.peerDependencies,
+    };
+    return TAILWIND_PACKAGES.some((pkg) => Object.prototype.hasOwnProperty.call(allDeps, pkg));
+  } catch {
+    return false;
+  }
+}
+
+const isTailwindWorkspace = Effect.fnUntraced(function* (realRoot: string, targetRelFile?: string) {
+  const fs = yield* FileSystem.FileSystem;
+  const pathSvc = yield* Path.Path;
+  const platform = yield* HostProcess.Platform;
+  const targetDir = targetRelFile
+    ? pathSvc.dirname(pathSvc.resolve(realRoot, targetRelFile))
+    : realRoot;
+  const cacheKey = `${realRoot}|${targetDir}`;
+  const now = yield* Clock.currentTimeMillis;
+  const cached = tailwindWorkspaceCache.get(cacheKey);
+  if (cached && cached.expiresAt > now) {
+    return cached.isTailwind;
+  }
+
+  const dirsToCheck: string[] = [];
+  let cursor = isWithinRoot(pathSvc, realRoot, targetDir, platform) ? targetDir : realRoot;
+  while (isWithinRoot(pathSvc, realRoot, cursor, platform)) {
+    dirsToCheck.push(cursor);
+    if (normalizePathForCompare(cursor, platform) === normalizePathForCompare(realRoot, platform)) {
+      break;
+    }
+    const parent = pathSvc.dirname(cursor);
+    if (parent === cursor) break;
+    cursor = parent;
+  }
+
+  let detected = false;
+  for (const dir of dirsToCheck) {
+    for (const cfg of TAILWIND_CONFIG_FILES) {
+      const exists = yield* fs
+        .exists(pathSvc.join(dir, cfg))
+        .pipe(Effect.orElseSucceed(() => false));
+      if (exists) {
+        detected = true;
+        break;
+      }
+    }
+    if (detected) break;
+    const pkgRaw = yield* fs
+      .readFileString(pathSvc.join(dir, "package.json"))
+      .pipe(Effect.orElseSucceed(() => ""));
+    if (pkgRaw && packageJsonHasTailwind(pkgRaw)) {
+      detected = true;
+      break;
+    }
+  }
+
+  if (!detected) {
+    for (const sheet of PREFERRED_GLOBAL_SHEETS) {
+      const candidate = pathSvc.resolve(realRoot, sheet);
+      const cssRaw = yield* fs.readFileString(candidate).pipe(Effect.orElseSucceed(() => ""));
+      if (cssRaw && TAILWIND_CSS_DIRECTIVE_RE.test(cssRaw)) {
+        detected = true;
+        break;
+      }
+    }
+  }
+
+  tailwindWorkspaceCache.set(cacheKey, {
+    expiresAt: now + WORKSPACE_FILE_CACHE_TTL_MS,
+    isTailwind: detected,
+  });
+  return detected;
+});
+
+function normalizePathForCompare(value: string, platform: string): string {
+  const normalized = value.replaceAll("\\", "/").replace(/\/+$/, "");
+  return platform === "win32" ? normalized.toLowerCase() : normalized;
+}
 
 const resolveTargetInWorkspace = Effect.fnUntraced(function* (
   realRoot: string,
@@ -619,7 +759,7 @@ const resolveTargetInWorkspace = Effect.fnUntraced(function* (
         score += 20;
       }
 
-      if (classTokens.length === 0 && /\bclassName\s*=/.test(openTag)) {
+      if (classTokens.length === 0 && /\b(?:class|className)\s*=/.test(openTag)) {
         score -= 30;
       }
 
@@ -1457,8 +1597,16 @@ export const applySandboxDesignEdit = Effect.fnUntraced(function* (
   const read: ReadFile = (file) =>
     runWithServices(
       Effect.gen(function* () {
-        const targetPath = yield* resolveContainedSourceFile(realRoot, file);
-        return yield* fs.readFileString(targetPath);
+        const targetPath = yield* resolveContainedSourceFile(realRoot, file).pipe(
+          Effect.catchIf(
+            (err) =>
+              err.message === "Source file not found" ||
+              err.message.startsWith("Unsupported source file extension"),
+            () => Effect.succeed(""),
+          ),
+        );
+        if (!targetPath) return null;
+        return yield* fs.readFileString(targetPath).pipe(Effect.orElseSucceed(() => null));
       }),
     );
 
@@ -1466,8 +1614,9 @@ export const applySandboxDesignEdit = Effect.fnUntraced(function* (
     explicitAt: LiveAt | undefined,
     target: SandboxDesignTarget | undefined,
     previewUrl?: string,
+    preferredFileHint?: string,
   ) {
-    let preferredFile: string | undefined;
+    let preferredFile: string | undefined = preferredFileHint;
     if (explicitAt) {
       const normalizedFile = normalizeExplicitAtFile(explicitAt.file);
       const isNodeModules = /(?:^|[\\/])node_modules(?:[\\/]|$)/.test(normalizedFile);
@@ -1618,21 +1767,43 @@ export const applySandboxDesignEdit = Effect.fnUntraced(function* (
       return { ok: false as const, status: "unmatched" as const, reason: UNRESOLVED_SOURCE_REASON };
     }
 
-    const propToCheck = payload.css && Object.keys(payload.css).length > 0 ? "style" : "className";
+    const tailwindProject = yield* isTailwindWorkspace(realRoot, resolved.at.file);
+    const hasCssPayload = Boolean(payload.css && Object.keys(payload.css).length > 0);
     let unsafeJsxReason: string | null = null;
 
     if (resolved.fileSource && isInsideMapCallback(resolved.fileSource, resolved.offset)) {
       unsafeJsxReason = "Element is rendered inside a .map() loop";
     } else if (resolved.isCustomComponent && resolved.fileSource) {
-      const forwards = yield* componentAcceptsProp(
-        realRoot,
-        resolved.at.file,
-        resolved.fileSource,
-        resolved.tagName,
-        propToCheck,
-      );
-      if (!forwards) {
-        unsafeJsxReason = `<${resolved.tagName}> does not forward ${propToCheck}`;
+      if (hasCssPayload && tailwindProject) {
+        const forwardsClassName = yield* componentAcceptsProp(
+          realRoot,
+          resolved.at.file,
+          resolved.fileSource,
+          resolved.tagName,
+          "className",
+        );
+        const forwardsStyle = yield* componentAcceptsProp(
+          realRoot,
+          resolved.at.file,
+          resolved.fileSource,
+          resolved.tagName,
+          "style",
+        );
+        if (!forwardsClassName && !forwardsStyle) {
+          unsafeJsxReason = `<${resolved.tagName}> does not forward className or style`;
+        }
+      } else {
+        const propToCheck = hasCssPayload ? "style" : "className";
+        const forwards = yield* componentAcceptsProp(
+          realRoot,
+          resolved.at.file,
+          resolved.fileSource,
+          resolved.tagName,
+          propToCheck,
+        );
+        if (!forwards) {
+          unsafeJsxReason = `<${resolved.tagName}> does not forward ${propToCheck}`;
+        }
       }
     }
 
@@ -1648,6 +1819,142 @@ export const applySandboxDesignEdit = Effect.fnUntraced(function* (
 
     if (payload.css && Object.keys(payload.css).length > 0) {
       const css = { ...payload.css };
+
+      if (tailwindProject) {
+        const acceptsClassName =
+          !resolved.isCustomComponent ||
+          !resolved.fileSource ||
+          (yield* componentAcceptsProp(
+            realRoot,
+            resolved.at.file,
+            resolved.fileSource,
+            resolved.tagName,
+            "className",
+          ));
+
+        if (acceptsClassName) {
+          const originalSource =
+            resolved.fileSource || (yield* Effect.promise(() => read(resolved.at.file))) || "";
+          const openTagSnippet = (() => {
+            const start = offsetOf(originalSource, resolved.at);
+            const end = start >= 0 ? openTagEnd(originalSource, start) : -1;
+            return end >= 0 ? originalSource.slice(start, end + 1) : "";
+          })();
+          const tailwindCss: Record<string, string> = { ...css };
+          let preserveLayoutHide = false;
+          // Preserve existing flex/grid/inline display classes when hiding so unhiding restores layout.
+          if (
+            tailwindCss.display === "none" &&
+            /\b(?:flex|inline-flex|grid|inline-grid|inline-block|inline|contents|flow-root)\b/.test(
+              openTagSnippet,
+            )
+          ) {
+            delete tailwindCss.display;
+            preserveLayoutHide = true;
+          }
+          const twResult = yield* Effect.tryPromise({
+            try: () => stylePatchCss(read, resolved.at, tailwindCss),
+            catch: (cause) =>
+              new SandboxDesignApplyError({
+                message: cause instanceof Error ? cause.message : String(cause),
+                cause,
+              }),
+          });
+          if (preserveLayoutHide) {
+            twResult.remainingCss.display = "none";
+          }
+
+          if (twResult.patchedProps.length > 0) {
+            let currentAfter = twResult.files[0]?.after ?? originalSource;
+            const clearInline: Record<string, string> = {};
+            for (const patchedProp of twResult.patchedProps) {
+              clearInline[patchedProp] = "";
+            }
+            const remainingKeys = Object.keys(twResult.remainingCss);
+            const hasStyleLiteral = /\sstyle=/.test(
+              (() => {
+                const start = offsetOf(currentAfter, resolved.at);
+                const end = start >= 0 ? openTagEnd(currentAfter, start) : -1;
+                return end >= 0 ? currentAfter.slice(start, end + 1) : "";
+              })(),
+            );
+
+            if (hasStyleLiteral || remainingKeys.length > 0) {
+              const acceptsStyle =
+                !resolved.isCustomComponent ||
+                !resolved.fileSource ||
+                (yield* componentAcceptsProp(
+                  realRoot,
+                  resolved.at.file,
+                  resolved.fileSource,
+                  resolved.tagName,
+                  "style",
+                ));
+              const inlineUpdates: Record<string, string> = {
+                ...(hasStyleLiteral ? clearInline : {}),
+                ...(acceptsStyle ? twResult.remainingCss : {}),
+              };
+              if (Object.keys(inlineUpdates).length > 0) {
+                const memRead: ReadFile = async (file) =>
+                  file === resolved.at.file ? currentAfter : read(file);
+                const inlineRes = yield* Effect.tryPromise({
+                  try: () => styleAttr(memRead, resolved.at, inlineUpdates),
+                  catch: (cause) =>
+                    new SandboxDesignApplyError({
+                      message: cause instanceof Error ? cause.message : String(cause),
+                      cause,
+                    }),
+                });
+                if (inlineRes.ok) {
+                  currentAfter = inlineRes.change.after;
+                }
+              }
+            }
+
+            if (currentAfter === originalSource) {
+              return {
+                ok: true as const,
+                status: "saved" as const,
+                mode: "jsx" as const,
+                written: [] as ReadonlyArray<string>,
+                snapshots: [] as ReadonlyArray<SandboxDesignFileSnapshot>,
+                resolvedAt: resolved.at,
+              };
+            }
+            const { written, snapshots } = yield* writeChanges(realRoot, [
+              { path: resolved.at.file, before: originalSource, after: currentAfter },
+            ]);
+            return {
+              ok: true as const,
+              status: "saved" as const,
+              mode: "jsx" as const,
+              written,
+              snapshots,
+              resolvedAt: resolved.at,
+            };
+          }
+        }
+      }
+
+      if (resolved.isCustomComponent && resolved.fileSource) {
+        const acceptsStyle = yield* componentAcceptsProp(
+          realRoot,
+          resolved.at.file,
+          resolved.fileSource,
+          resolved.tagName,
+          "style",
+        );
+        if (!acceptsStyle) {
+          return yield* applyCssFallback(
+            realRoot,
+            payload.target,
+            payload.css,
+            resolved.at.file,
+            `<${resolved.tagName}> does not forward style`,
+          );
+        }
+      }
+
       const result = yield* Effect.tryPromise({
         try: () => styleAttr(read, resolved.at, css),
         catch: (cause) =>
@@ -1690,6 +1997,27 @@ export const applySandboxDesignEdit = Effect.fnUntraced(function* (
     });
     if (result.files.length === 0) {
       if (change.prop && change.prop !== "class" && change.value.trim().length > 0) {
+        if (tailwindProject) {
+          const twFallback = yield* Effect.tryPromise({
+            try: () => stylePatchCss(read, resolved.at, { [change.prop]: change.value }),
+            catch: (cause) =>
+              new SandboxDesignApplyError({
+                message: cause instanceof Error ? cause.message : String(cause),
+                cause,
+              }),
+          });
+          if (twFallback.files.length > 0) {
+            const { written, snapshots } = yield* writeChanges(realRoot, twFallback.files);
+            return {
+              ok: true as const,
+              status: "saved" as const,
+              mode: "jsx" as const,
+              written,
+              snapshots,
+              resolvedAt: resolved.at,
+            };
+          }
+        }
         const inlineFallback = yield* Effect.tryPromise({
           try: () => styleAttr(read, resolved.at, { [change.prop]: change.value }),
           catch: (cause) =>
@@ -1823,6 +2151,105 @@ export const applySandboxDesignEdit = Effect.fnUntraced(function* (
     };
   }
 
+  if (payload.kind === "duplicate" || payload.kind === "delete") {
+    const resolution = yield* resolveExplicitOrWorkspaceTarget(
+      payload.at,
+      payload.target,
+      payload.previewUrl,
+    );
+    if (resolution?.kind === "mismatch") {
+      return {
+        ok: false as const,
+        status: "unmatched" as const,
+        reason: formatWorkspaceMismatchReason(resolution.reportedFile),
+      };
+    }
+    const resolved = resolution?.target ?? null;
+    if (!resolved) {
+      return { ok: false as const, status: "unmatched" as const, reason: UNRESOLVED_SOURCE_REASON };
+    }
+    const DYNAMIC_LIST_REASON =
+      "Dynamic list item: style freely here, or ask AI to change structure";
+    if (resolved.fileSource && isInsideMapCallback(resolved.fileSource, resolved.offset)) {
+      return {
+        ok: false as const,
+        status: "skipped" as const,
+        reason: DYNAMIC_LIST_REASON,
+      };
+    }
+    const result = yield* Effect.tryPromise({
+      try: () =>
+        payload.kind === "duplicate"
+          ? duplicateNode(read, resolved.at)
+          : deleteNode(read, resolved.at),
+      catch: (cause) =>
+        new SandboxDesignApplyError({
+          message: cause instanceof Error ? cause.message : String(cause),
+          cause,
+        }),
+    });
+    if (!result.ok) {
+      const isDynamic = result.reason.includes(".map()") || result.reason.includes("{#each}");
+      return {
+        ok: false as const,
+        status: "skipped" as const,
+        reason: isDynamic ? DYNAMIC_LIST_REASON : result.reason,
+      };
+    }
+    const { written, snapshots } = yield* writeChanges(realRoot, [result.change]);
+    return {
+      ok: true as const,
+      status: "saved" as const,
+      mode: "jsx" as const,
+      written,
+      snapshots,
+      resolvedAt: resolved.at,
+    };
+  }
+
+  if (payload.kind === "remove-class") {
+    const resolution = yield* resolveExplicitOrWorkspaceTarget(
+      payload.at,
+      payload.target,
+      payload.previewUrl,
+    );
+    if (resolution?.kind === "mismatch") {
+      return {
+        ok: false as const,
+        status: "unmatched" as const,
+        reason: formatWorkspaceMismatchReason(resolution.reportedFile),
+      };
+    }
+    const resolved = resolution?.target ?? null;
+    if (!resolved) {
+      return { ok: false as const, status: "unmatched" as const, reason: UNRESOLVED_SOURCE_REASON };
+    }
+    const result = yield* Effect.tryPromise({
+      try: () => removeClassToken(read, resolved.at, payload.className),
+      catch: (cause) =>
+        new SandboxDesignApplyError({
+          message: cause instanceof Error ? cause.message : String(cause),
+          cause,
+        }),
+    });
+    if (result.files.length === 0) {
+      return {
+        ok: false as const,
+        status: "skipped" as const,
+        reason: result.skipped[0] ?? `Class "${payload.className}" was not found on this element.`,
+      };
+    }
+    const { written, snapshots } = yield* writeChanges(realRoot, result.files);
+    return {
+      ok: true as const,
+      status: "saved" as const,
+      mode: "jsx" as const,
+      written,
+      snapshots,
+      resolvedAt: resolved.at,
+    };
+  }
+
   if (payload.kind === "restore") {
     const changes: FileChange[] = [];
     for (const file of payload.files) {
@@ -1909,8 +2336,55 @@ export const applySandboxDesignEdit = Effect.fnUntraced(function* (
     };
   }
 
+  const fromResolution = yield* resolveExplicitOrWorkspaceTarget(
+    payload.from,
+    payload.fromTarget,
+    payload.previewUrl,
+  );
+  if (fromResolution?.kind === "mismatch") {
+    return {
+      ok: false as const,
+      status: "unmatched" as const,
+      reason: formatWorkspaceMismatchReason(fromResolution.reportedFile),
+    };
+  }
+  const fromResolved = fromResolution?.target ?? null;
+  if (!fromResolved) {
+    return { ok: false as const, status: "unmatched" as const, reason: UNRESOLVED_SOURCE_REASON };
+  }
+
+  const toResolution = yield* resolveExplicitOrWorkspaceTarget(
+    payload.to,
+    payload.toTarget,
+    payload.previewUrl,
+    fromResolved.at.file,
+  );
+  if (toResolution?.kind === "mismatch") {
+    return {
+      ok: false as const,
+      status: "unmatched" as const,
+      reason: formatWorkspaceMismatchReason(toResolution.reportedFile),
+    };
+  }
+  const toResolved = toResolution?.target ?? null;
+  if (!toResolved) {
+    return { ok: false as const, status: "unmatched" as const, reason: UNRESOLVED_SOURCE_REASON };
+  }
+
+  const DYNAMIC_MOVE_REASON = "Dynamic list item: style freely here, or ask AI to change structure";
+  if (
+    fromResolved.fileSource &&
+    isInsideMapCallback(fromResolved.fileSource, fromResolved.offset)
+  ) {
+    return {
+      ok: false as const,
+      status: "skipped" as const,
+      reason: DYNAMIC_MOVE_REASON,
+    };
+  }
+
   const result = yield* Effect.tryPromise({
-    try: () => moveNode(read, payload.from, payload.to, payload.place as Place),
+    try: () => moveAcross(read, fromResolved.at, toResolved.at, payload.place as Place),
     catch: (cause) =>
       new SandboxDesignApplyError({
         message: cause instanceof Error ? cause.message : String(cause),
@@ -1918,16 +2392,21 @@ export const applySandboxDesignEdit = Effect.fnUntraced(function* (
       }),
   });
   if (!result.ok) {
-    return { ok: false as const, status: "skipped" as const, reason: result.reason };
+    const isDynamic = result.reason.includes(".map()") || result.reason.includes("{#each}");
+    return {
+      ok: false as const,
+      status: "skipped" as const,
+      reason: isDynamic ? DYNAMIC_MOVE_REASON : result.reason,
+    };
   }
-  const { written, snapshots } = yield* writeChanges(realRoot, [result.change]);
+  const { written, snapshots } = yield* writeChanges(realRoot, result.changes);
   return {
     ok: true as const,
     status: "saved" as const,
     mode: "jsx" as const,
     written,
     snapshots,
-    resolvedAt: undefined,
+    resolvedAt: fromResolved.at,
   };
 });
 

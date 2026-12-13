@@ -145,7 +145,7 @@ type ResolvedSpan =
   | { readonly ok: true; readonly span: Span }
   | { readonly ok: false; readonly reason: string };
 
-function resolveMovableSpan(text: string, parent: number, span: Span): ResolvedSpan {
+export function resolveMovableSpan(text: string, parent: number, span: Span): ResolvedSpan {
   const expr = findEnclosingExpression(text, parent, span);
   if (!expr) {
     return { ok: true, span };

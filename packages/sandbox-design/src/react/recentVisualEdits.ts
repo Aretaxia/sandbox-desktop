@@ -29,6 +29,10 @@ function formatReadableDesignPhrase(rawSummary: string): string {
   if (lower === "reset transform" || lower === "reset position") {
     return "reset position and rotation";
   }
+  if (lower === "duplicate element") return "duplicated element";
+  if (lower === "delete element") return "deleted element";
+  if (lower === "hide element") return "hid element";
+  if (lower === "show element") return "made element visible";
   if (lower === "reorder sibling up") return "moved earlier in its section";
   if (lower === "reorder sibling down") return "moved later in its section";
   if (lower.startsWith("reorder block ")) return "reordered inside its container";
@@ -118,6 +122,8 @@ function formatReadableDesignPhrase(rawSummary: string): string {
       return `set positioning to ${val}`;
     case "transform":
       return `adjusted position/scale (${val})`;
+    case "remove-class":
+      return `removed class ${val}`;
     default:
       return trimmed;
   }

@@ -8,6 +8,20 @@ export type DesignArtboardScope = "project" | "studio";
 export type DesignArtboardPresetId = "1:1" | "4:5" | "16:9" | "og" | "a4" | "custom";
 export type DesignArtboardExportFormat = "png" | "svg" | "pdf";
 export type DesignLayerActionKind = "lock" | "hide" | "duplicate" | "delete";
+export type DesignAlignDirection = "left" | "center-h" | "right" | "top" | "center-v" | "bottom";
+
+export interface DesignArtboardAiContext {
+  readonly fabricSummaryJson: string;
+  readonly selectedLayerId: string | null;
+  readonly selectedLayerKind: string | null;
+  readonly selectedLayerBounds?: {
+    readonly left: number;
+    readonly top: number;
+    readonly width: number;
+    readonly height: number;
+  } | null;
+  readonly canvasSnapshotDataUrl?: string | null;
+}
 
 export interface DesignArtboardSummary {
   readonly id: string;
@@ -38,19 +52,49 @@ export type DesignLayerKind =
   | "container";
 
 export interface DesignElementComputedStyles {
+  readonly display?: string;
+  readonly flexDirection?: string;
+  readonly flexWrap?: string;
+  readonly alignItems?: string;
+  readonly justifyContent?: string;
+  readonly gridColumns?: number;
+  readonly fontFamily?: string;
   readonly fontSize?: string;
   readonly fontWeight?: string;
+  readonly lineHeight?: string;
+  readonly letterSpacing?: string;
+  readonly textAlign?: string;
   readonly color?: string;
   readonly backgroundColor?: string;
   readonly padding?: string;
+  readonly paddingX?: string;
+  readonly paddingY?: string;
   readonly margin?: string;
+  readonly marginX?: string;
+  readonly marginY?: string;
   readonly gap?: string;
   readonly borderRadius?: string;
+  readonly borderWidth?: string;
+  readonly borderStyle?: string;
+  readonly borderColor?: string;
+  readonly mixBlendMode?: string;
+  readonly boxShadow?: string;
   readonly opacity?: string;
   readonly width?: string;
   readonly height?: string;
+  readonly position?: string;
+  readonly overflow?: string;
+  readonly objectFit?: string;
   readonly translateX?: number;
   readonly translateY?: number;
+  readonly scale?: number;
+  readonly rotate?: number;
+  readonly flipX?: boolean;
+  readonly flipY?: boolean;
+  readonly filterBrightness?: number;
+  readonly filterContrast?: number;
+  readonly filterSaturation?: number;
+  readonly filterBlur?: number;
   readonly cssZoom?: number;
 }
 
@@ -68,6 +112,9 @@ export interface DesignSelectedElement {
   readonly locked?: boolean;
   readonly hidden?: boolean;
   readonly imageSrc?: string | null;
+  readonly isMultiSelect?: boolean;
+  readonly isGroup?: boolean;
+  readonly selectedCount?: number;
   readonly breadcrumb?: ReadonlyArray<string>;
 }
 
@@ -111,11 +158,33 @@ export interface DesignAiReviewState {
   readonly baselineDiff: string;
 }
 
+export type DesignDiagnosticStatus = "failed" | "preview-only" | "blocked" | "css-fallback";
+
 export interface DesignDiagnosticEntry {
   readonly id: string;
   readonly timestamp: number;
   readonly source: "persist" | "artboard" | "preview" | "inspector";
+  readonly status: DesignDiagnosticStatus;
+  readonly action: string;
+  readonly targetLabel?: string | undefined;
+  readonly selector?: string | undefined;
+  readonly file?: string | undefined;
+  readonly line?: number | undefined;
+  readonly reason: string;
   readonly message: string;
+  readonly detail?: string | undefined;
+}
+
+export interface DesignDiagnosticInput {
+  readonly source: DesignDiagnosticEntry["source"];
+  readonly status?: DesignDiagnosticStatus | undefined;
+  readonly action?: string | undefined;
+  readonly targetLabel?: string | null | undefined;
+  readonly selector?: string | null | undefined;
+  readonly file?: string | null | undefined;
+  readonly line?: number | null | undefined;
+  readonly reason?: string | undefined;
+  readonly message?: string | undefined;
   readonly detail?: string | undefined;
 }
 
@@ -218,22 +287,65 @@ let state: DesignWorkspaceState = {
 
 let selectedSummaryCache: DesignSelectedSummary | null = null;
 const MAX_DIAGNOSTICS = 30;
-let diagnosticsLog: ReadonlyArray<DesignDiagnosticEntry> = [];
+const DIAGNOSTICS_STORAGE_KEY = "sandbox.design.diagnostics.v1";
+
+function loadPersistedDiagnostics(): ReadonlyArray<DesignDiagnosticEntry> {
+  if (typeof window === "undefined") return [];
+  try {
+    const raw = window.sessionStorage.getItem(DIAGNOSTICS_STORAGE_KEY);
+    if (!raw) return [];
+    const parsed = JSON.parse(raw);
+    if (!Array.isArray(parsed)) return [];
+    return parsed
+      .filter((item): item is DesignDiagnosticEntry => Boolean(item && typeof item === "object"))
+      .slice(0, MAX_DIAGNOSTICS);
+  } catch {
+    return [];
+  }
+}
+
+function persistDiagnostics(entries: ReadonlyArray<DesignDiagnosticEntry>): void {
+  if (typeof window === "undefined") return;
+  try {
+    if (entries.length === 0) {
+      window.sessionStorage.removeItem(DIAGNOSTICS_STORAGE_KEY);
+    } else {
+      window.sessionStorage.setItem(DIAGNOSTICS_STORAGE_KEY, JSON.stringify(entries));
+    }
+  } catch {
+    // Ignore storage quota or private-mode errors.
+  }
+}
+
+let diagnosticsLog: ReadonlyArray<DesignDiagnosticEntry> = loadPersistedDiagnostics();
 const diagnosticsListeners = new Set<() => void>();
 
-export function recordDesignDiagnostic(entry: {
-  readonly source: DesignDiagnosticEntry["source"];
-  readonly message: string;
-  readonly detail?: string | undefined;
-}): void {
+export function recordDesignDiagnostic(entry: DesignDiagnosticInput): void {
+  const reason = entry.reason?.trim() || entry.message?.trim() || "Operation did not complete.";
+  const action = entry.action?.trim() || "Design edit";
+  const status: DesignDiagnosticStatus = entry.status ?? "failed";
+  const targetLabel = entry.targetLabel?.trim() || undefined;
+  const selector = entry.selector?.trim() || undefined;
+  const file = entry.file?.trim() || undefined;
+  const line =
+    typeof entry.line === "number" && Number.isFinite(entry.line) ? entry.line : undefined;
+  const message = entry.message?.trim() || `${action}: ${reason}`;
   const next: DesignDiagnosticEntry = {
     id: `${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
     timestamp: Date.now(),
     source: entry.source,
-    message: entry.message,
+    status,
+    action,
+    ...(targetLabel ? { targetLabel } : {}),
+    ...(selector ? { selector } : {}),
+    ...(file ? { file } : {}),
+    ...(line !== undefined ? { line } : {}),
+    reason,
+    message,
     ...(entry.detail ? { detail: entry.detail } : {}),
   };
   diagnosticsLog = [next, ...diagnosticsLog].slice(0, MAX_DIAGNOSTICS);
+  persistDiagnostics(diagnosticsLog);
   for (const listener of diagnosticsListeners) {
     listener();
   }
@@ -242,6 +354,7 @@ export function recordDesignDiagnostic(entry: {
 export function clearDesignDiagnostics(): void {
   if (diagnosticsLog.length === 0) return;
   diagnosticsLog = [];
+  persistDiagnostics(diagnosticsLog);
   for (const listener of diagnosticsListeners) {
     listener();
   }
@@ -258,6 +371,90 @@ export function useDesignDiagnostics(): ReadonlyArray<DesignDiagnosticEntry> {
     () => diagnosticsLog,
     () => diagnosticsLog,
   );
+}
+
+export function formatDesignDiagnosticsReport(input: {
+  readonly diagnostics: ReadonlyArray<DesignDiagnosticEntry>;
+  readonly recentEdits: ReadonlyArray<{
+    readonly summary: string;
+    readonly file: string;
+    readonly line: number;
+    readonly technicalSummary?: string | undefined;
+  }>;
+  readonly surface: "Artboard" | "Live Site";
+  readonly activeUrl?: string | null | undefined;
+  readonly workspaceRoot?: string | null | undefined;
+}): string {
+  const statusLabel = (status: DesignDiagnosticStatus): string => {
+    switch (status) {
+      case "failed":
+        return "Failed";
+      case "preview-only":
+        return "Preview only";
+      case "blocked":
+        return "Blocked";
+      case "css-fallback":
+        return "CSS fallback";
+    }
+  };
+  const lines: string[] = [
+    "## Design Mode Diagnostics Report",
+    `- **Surface:** ${input.surface}`,
+    ...(input.activeUrl ? [`- **URL:** \`${input.activeUrl}\``] : []),
+    ...(input.workspaceRoot ? [`- **Workspace:** \`${input.workspaceRoot}\``] : []),
+    `- **Working (recent saved edits):** ${input.recentEdits.length}`,
+    `- **Failing / Issues recorded:** ${input.diagnostics.length}`,
+    "",
+    "### Working",
+  ];
+  if (input.recentEdits.length === 0) {
+    lines.push("- None recorded in this session.");
+  } else {
+    for (const edit of input.recentEdits.slice(0, 10)) {
+      const fileLabel = edit.file.split(/[\\/]/).pop() || edit.file;
+      lines.push(`- ${edit.summary} (\`${fileLabel}:${edit.line}\`)`);
+    }
+  }
+  lines.push("", "### Failing / Preview-only / Blocked");
+  if (input.diagnostics.length === 0) {
+    lines.push("- No issues recorded.");
+  } else {
+    input.diagnostics.forEach((entry, index) => {
+      const targetParts = [
+        entry.targetLabel,
+        entry.selector ? `\`${entry.selector}\`` : undefined,
+      ].filter(Boolean);
+      const targetLine = targetParts.length > 0 ? targetParts.join(" ") : "Not specified";
+      const fileLine = entry.file
+        ? `\`${entry.file}${entry.line !== undefined ? `:${entry.line}` : ""}\``
+        : "Unresolved";
+      lines.push(
+        `${index + 1}. **[${statusLabel(entry.status)}] ${entry.action}**`,
+        `   - **Target:** ${targetLine}`,
+        `   - **File:** ${fileLine}`,
+        `   - **Reason:** ${entry.reason}`,
+      );
+    });
+  }
+  return lines.join("\n");
+}
+
+export type DesignInspectorTabTarget = "properties" | "changes";
+const inspectorTabListeners = new Set<(tab: DesignInspectorTabTarget) => void>();
+
+export function requestDesignInspectorTab(tab: DesignInspectorTabTarget): void {
+  for (const listener of inspectorTabListeners) {
+    listener(tab);
+  }
+}
+
+export function subscribeDesignInspectorTab(
+  listener: (tab: DesignInspectorTabTarget) => void,
+): () => void {
+  inspectorTabListeners.add(listener);
+  return () => {
+    inspectorTabListeners.delete(listener);
+  };
 }
 
 let returnThreadRef: DesignReturnThreadRef | null = null;
@@ -421,6 +618,8 @@ const deleteArtboardListeners = new Set<(artboard: DesignArtboardSummary) => voi
 const exportArtboardListeners = new Set<(format: DesignArtboardExportFormat) => void>();
 const decomposeLayersListeners = new Set<(options: { readonly cleanPlate: boolean }) => void>();
 const layerActionListeners = new Set<(selector: string, action: DesignLayerActionKind) => void>();
+const replaceImageListeners = new Set<(imageSrc: string, selector?: string) => void>();
+let artboardAiContextProvider: (() => DesignArtboardAiContext | null) | null = null;
 
 function emit(): void {
   for (const listener of listeners) {
@@ -838,6 +1037,36 @@ export function subscribeDesignLayerAction(
   return () => {
     layerActionListeners.delete(listener);
   };
+}
+
+export function requestDesignReplaceImage(imageSrc: string, selector?: string): void {
+  for (const listener of replaceImageListeners) {
+    listener(imageSrc, selector);
+  }
+}
+
+export function subscribeDesignReplaceImage(
+  listener: (imageSrc: string, selector?: string) => void,
+): () => void {
+  replaceImageListeners.add(listener);
+  return () => {
+    replaceImageListeners.delete(listener);
+  };
+}
+
+export function registerDesignArtboardAiContextProvider(
+  provider: (() => DesignArtboardAiContext | null) | null,
+): () => void {
+  artboardAiContextProvider = provider;
+  return () => {
+    if (artboardAiContextProvider === provider) {
+      artboardAiContextProvider = null;
+    }
+  };
+}
+
+export function getDesignArtboardAiContext(): DesignArtboardAiContext | null {
+  return artboardAiContextProvider?.() ?? null;
 }
 
 export function useDesignWorkspaceState(): DesignWorkspaceState {

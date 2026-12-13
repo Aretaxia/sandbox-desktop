@@ -199,6 +199,13 @@ export interface DesignNormalizedRect {
   readonly height: number;
 }
 
+export interface DesignCrossContainerDropPreview {
+  readonly containerRect: DesignNormalizedRect;
+  readonly lineRect?: DesignNormalizedRect | null | undefined;
+  readonly place: "before" | "after" | "inside";
+  readonly label?: string | null | undefined;
+}
+
 export interface DesignSiblingLayout {
   readonly parentRect: DesignNormalizedRect;
   readonly axis: "x" | "y";
@@ -211,7 +218,7 @@ export interface DesignSiblingLayout {
 }
 
 const DYNAMIC_LIST_BLOCKED_REASON =
-  "Dynamic list item: style freely here, or ask AI to change structure";
+  "This element is rendered inside a repeated list (.map()), so reordering it in JSX cannot be saved automatically. You can still restyle it here, or ask AI to reorder the list data.";
 
 function computeNormalizedDropSlot(
   layout: DesignSiblingLayout,
@@ -258,6 +265,10 @@ export function ServerBrowserSurface(props: {
     readonly fromIndex: number;
     readonly toIndex: number;
   }) => void;
+  readonly onDesignBlockDragMove?: (
+    point: { readonly x: number; readonly y: number } | null,
+  ) => void;
+  readonly onDesignBlockMove?: (move: { readonly dropX: number; readonly dropY: number }) => void;
   readonly onDesignReorderBlocked?: (reason: string) => void;
   readonly onDesignDrop?: (payload: {
     readonly kind: string;
@@ -269,6 +280,7 @@ export function ServerBrowserSurface(props: {
   readonly designDragMode?: "blocks" | "freeform";
   readonly designElementLocked?: boolean;
   readonly designSiblingLayout?: DesignSiblingLayout | null;
+  readonly designCrossContainerDrop?: DesignCrossContainerDropPreview | null;
   readonly designHoverBox?: {
     readonly left: number;
     readonly top: number;
@@ -308,12 +320,15 @@ export function ServerBrowserSurface(props: {
     onDesignResizeEnd,
     designInlineTextEdit = null,
     onDesignBlockReorder,
+    onDesignBlockDragMove,
+    onDesignBlockMove,
     onDesignReorderBlocked,
     onDesignDrop,
     onDesignViewportChange,
     designDragMode = "blocks",
     designElementLocked = false,
     designSiblingLayout = null,
+    designCrossContainerDrop = null,
     designHoverBox,
     designSelectedBox,
     className,
@@ -389,6 +404,7 @@ export function ServerBrowserSurface(props: {
     dragging: boolean;
     siblingLayout: DesignSiblingLayout | null;
     toIndex: number;
+    crossContainerActive: boolean;
   } | null>(null);
   const [designDragOffset, setDesignDragOffset] = useState<{
     readonly x: number;
@@ -438,6 +454,10 @@ export function ServerBrowserSurface(props: {
   const [designBlockDrop, setDesignBlockDrop] = useState<{
     readonly layout: DesignSiblingLayout;
     readonly slot: number;
+  } | null>(null);
+  const [designBlockDragCursor, setDesignBlockDragCursor] = useState<{
+    readonly x: number;
+    readonly y: number;
   } | null>(null);
   const [designPendingDrop, setDesignPendingDrop] = useState<{
     readonly anchorBox: typeof designSelectedBox;
@@ -964,8 +984,8 @@ export function ServerBrowserSurface(props: {
         const isBlocksDrag =
           !wantsAltNudge &&
           designDragMode === "blocks" &&
-          Boolean(onDesignBlockReorder) &&
-          Boolean(designSiblingLayout);
+          (Boolean(onDesignBlockReorder) || Boolean(onDesignBlockMove)) &&
+          (Boolean(designSiblingLayout) || Boolean(onDesignBlockMove));
         const canDrag =
           !drillDown &&
           !designElementLocked &&
@@ -980,6 +1000,7 @@ export function ServerBrowserSurface(props: {
           dragging: false,
           siblingLayout: isBlocksDrag ? designSiblingLayout : null,
           toIndex: isBlocksDrag && designSiblingLayout ? designSiblingLayout.fromIndex : 0,
+          crossContainerActive: false,
         };
         if (canDrag) {
           event.currentTarget.setPointerCapture(event.pointerId);
@@ -1007,15 +1028,38 @@ export function ServerBrowserSurface(props: {
           if (drag.dragging || Math.hypot(dx, dy) > 5) {
             drag.dragging = true;
             if (drag.kind === "blocks") {
+              const canvasRect = canvasRef.current?.getBoundingClientRect();
+              if (canvasRect) {
+                setDesignBlockDragCursor({
+                  x: event.clientX - canvasRect.left,
+                  y: event.clientY - canvasRect.top,
+                });
+              }
               const layout = drag.siblingLayout;
-              if (layout && !layout.isDynamic && layout.siblings.length > 1) {
-                const pt = normalizedPagePoint(event.clientX, event.clientY);
-                if (pt) {
+              const pt = normalizedPagePoint(event.clientX, event.clientY);
+              if (pt && !layout?.isDynamic) {
+                const insideParent = Boolean(
+                  layout &&
+                  layout.siblings.length > 1 &&
+                  pt.x >= layout.parentRect.left - 0.005 &&
+                  pt.x <= layout.parentRect.left + layout.parentRect.width + 0.005 &&
+                  pt.y >= layout.parentRect.top - 0.005 &&
+                  pt.y <= layout.parentRect.top + layout.parentRect.height + 0.005,
+                );
+                if (insideParent && layout) {
+                  if (drag.crossContainerActive) {
+                    drag.crossContainerActive = false;
+                    onDesignBlockDragMove?.(null);
+                  }
                   const slot = computeNormalizedDropSlot(layout, pt);
                   drag.toIndex = slot > layout.fromIndex ? slot - 1 : slot;
                   setDesignBlockDrop((prev) =>
                     prev && prev.layout === layout && prev.slot === slot ? prev : { layout, slot },
                   );
+                } else if (onDesignBlockMove) {
+                  drag.crossContainerActive = true;
+                  setDesignBlockDrop(null);
+                  onDesignBlockDragMove?.(pt);
                 }
               }
               return;
@@ -1109,15 +1153,24 @@ export function ServerBrowserSurface(props: {
         setDesignDragOffset(null);
         setDesignSnapGuides([]);
         setDesignBlockDrop(null);
+        setDesignBlockDragCursor(null);
         if (event.currentTarget.hasPointerCapture?.(event.pointerId)) {
           event.currentTarget.releasePointerCapture(event.pointerId);
         }
         if (drag) {
+          if (drag.kind === "blocks") {
+            onDesignBlockDragMove?.(null);
+          }
           if (drag.dragging && event.type === "pointerup") {
-            if (drag.kind === "blocks" && drag.siblingLayout) {
-              if (drag.siblingLayout.isDynamic) {
+            if (drag.kind === "blocks") {
+              if (drag.siblingLayout?.isDynamic) {
                 onDesignReorderBlocked?.(DYNAMIC_LIST_BLOCKED_REASON);
-              } else if (drag.toIndex !== drag.siblingLayout.fromIndex) {
+              } else if (drag.crossContainerActive && onDesignBlockMove) {
+                const pt = normalizedPagePoint(event.clientX, event.clientY);
+                if (pt) {
+                  onDesignBlockMove({ dropX: pt.x, dropY: pt.y });
+                }
+              } else if (drag.siblingLayout && drag.toIndex !== drag.siblingLayout.fromIndex) {
                 onDesignBlockReorder?.({
                   fromIndex: drag.siblingLayout.fromIndex,
                   toIndex: drag.toIndex,
@@ -1460,7 +1513,9 @@ export function ServerBrowserSurface(props: {
           ref={canvasRef}
           className={cn(
             "block size-full touch-none object-contain",
-            designDragOffset ? "cursor-grabbing" : onDesignClick && "cursor-crosshair",
+            designDragOffset || designBlockDragCursor
+              ? "cursor-grabbing"
+              : onDesignClick && "cursor-crosshair",
           )}
           onPointerDown={handlePointer}
           onPointerMove={handlePointer}
@@ -1534,9 +1589,11 @@ export function ServerBrowserSurface(props: {
                 <div
                   key={kind}
                   className={cn(
-                    "pointer-events-none absolute rounded-xs",
+                    "pointer-events-none absolute rounded-xs transition-opacity",
                     kind === "selected"
-                      ? "z-20 border-2 border-primary bg-primary/10"
+                      ? designBlockDragCursor
+                        ? "z-20 border-2 border-dashed border-primary/70 bg-primary/5 opacity-40"
+                        : "z-20 border-2 border-primary bg-primary/10"
                       : "z-10 border border-dashed border-info bg-info/10",
                   )}
                   style={{
@@ -1799,9 +1856,69 @@ export function ServerBrowserSurface(props: {
                 </>
               );
             };
+            const renderCrossContainerDropOverlay = () => {
+              if (!designCrossContainerDrop) return null;
+              const { containerRect, lineRect, place, label } = designCrossContainerDrop;
+              const isInside = place === "inside";
+              return (
+                <>
+                  <div
+                    data-design-cross-container-bounds
+                    className={cn(
+                      "pointer-events-none absolute z-15 rounded border-dashed",
+                      isInside
+                        ? "border-2 border-primary bg-primary/12"
+                        : "border border-primary/55 bg-primary/[0.04]",
+                    )}
+                    style={{
+                      left: bounds.offsetX + containerRect.left * bounds.width,
+                      top: bounds.offsetY + containerRect.top * bounds.height,
+                      width: Math.max(2, containerRect.width * bounds.width),
+                      height: Math.max(2, containerRect.height * bounds.height),
+                    }}
+                  >
+                    {label ? (
+                      <span
+                        className="absolute left-0 max-w-52 truncate rounded-xs bg-primary px-1.5 py-0.5 font-mono text-3xs leading-none font-medium text-primary-foreground shadow-xs"
+                        style={{
+                          top: containerRect.top * bounds.height < 20 ? 2 : -18,
+                        }}
+                      >
+                        {label}
+                      </span>
+                    ) : null}
+                  </div>
+                  {lineRect ? (
+                    <div
+                      data-design-cross-drop-line
+                      className="pointer-events-none absolute z-30 rounded-full bg-primary shadow-xs"
+                      style={{
+                        left: bounds.offsetX + lineRect.left * bounds.width,
+                        top: bounds.offsetY + lineRect.top * bounds.height,
+                        width: Math.max(2, lineRect.width * bounds.width),
+                        height: Math.max(2, lineRect.height * bounds.height),
+                      }}
+                    />
+                  ) : null}
+                </>
+              );
+            };
             return (
               <>
                 {renderBlockDropOverlay()}
+                {renderCrossContainerDropOverlay()}
+                {designBlockDragCursor ? (
+                  <div
+                    data-design-drag-ghost
+                    className="pointer-events-none absolute z-30 max-w-44 truncate rounded-full bg-primary px-2 py-0.5 font-mono text-3xs font-medium text-primary-foreground shadow-sm"
+                    style={{
+                      left: designBlockDragCursor.x + 12,
+                      top: designBlockDragCursor.y + 12,
+                    }}
+                  >
+                    {gt`Moving ${{ label: designSelectedBox?.label || gt`Block` }}`}
+                  </div>
+                ) : null}
                 {renderSnapGuides()}
                 {designHoverBox ? renderBox(designHoverBox, "hover") : null}
                 {designSelectedBox ? renderBox(designSelectedBox, "selected") : null}
