@@ -651,25 +651,101 @@ const DESIGN_PAGE_HELPERS = `
     return parts.join(" > ");
   };
 
+  let colorProbeCtx = null;
   const toHexColor = (raw) => {
     if (!raw || typeof raw !== "string") return "";
     if (raw === "transparent") return "transparent";
     const m = raw.match(/rgba?\\(\\s*(\\d+),\\s*(\\d+),\\s*(\\d+)(?:,\\s*([\\d.]+))?\\s*\\)/i);
-    if (!m) return "";
-    if (m[4] !== undefined && Number.parseFloat(m[4]) === 0) return "transparent";
-    const hex = (n) => Number.parseInt(n, 10).toString(16).padStart(2, "0");
-    return "#" + hex(m[1]) + hex(m[2]) + hex(m[3]);
+    if (m) {
+      if (m[4] !== undefined && Number.parseFloat(m[4]) === 0) return "transparent";
+      const hex = (n) => Number.parseInt(n, 10).toString(16).padStart(2, "0");
+      return "#" + hex(m[1]) + hex(m[2]) + hex(m[3]);
+    }
+    try {
+      if (!colorProbeCtx) {
+        const c = document.createElement("canvas");
+        c.width = 1;
+        c.height = 1;
+        colorProbeCtx = c.getContext("2d", { willReadFrequently: true });
+      }
+      if (colorProbeCtx) {
+        colorProbeCtx.clearRect(0, 0, 1, 1);
+        colorProbeCtx.fillStyle = "rgba(0, 0, 0, 0)";
+        colorProbeCtx.fillStyle = raw;
+        colorProbeCtx.fillRect(0, 0, 1, 1);
+        const d = colorProbeCtx.getImageData(0, 0, 1, 1).data;
+        if (d[3] === 0) return "transparent";
+        const hex = (n) => (n || 0).toString(16).padStart(2, "0");
+        return "#" + hex(d[0]) + hex(d[1]) + hex(d[2]);
+      }
+    } catch {}
+    return "";
   };
+
+  const isElementHidden = (el) =>
+    el.getAttribute("data-sandbox-hidden") === "true" ||
+    (el instanceof HTMLElement && el.style.display === "none") ||
+    Boolean(el.classList && el.classList.contains("hidden")) ||
+    window.getComputedStyle(el).display === "none";
 
   const readComputedStyles = (el) => {
     const cs = window.getComputedStyle(el);
+    const roundPx = (v) => {
+      const n = Number.parseFloat(v);
+      return Number.isFinite(n) ? Math.round(n) + "px" : v;
+    };
     let translateX = 0;
     let translateY = 0;
+    let scale = 100;
+    let rotate = 0;
     const inlineTransform = el.style && el.style.transform ? el.style.transform : "";
-    const tm = inlineTransform.match(/translate\\(\\s*([-\\d.]+)px(?:,\\s*([-\\d.]+)px)?\\s*\\)/i);
-    if (tm) {
-      translateX = Math.round(Number.parseFloat(tm[1] || "0")) || 0;
-      translateY = Math.round(Number.parseFloat(tm[2] || "0")) || 0;
+    if (inlineTransform && inlineTransform !== "none") {
+      const tm = inlineTransform.match(/translate\\(\\s*([-\\d.]+)px(?:,\\s*([-\\d.]+)px)?\\s*\\)/i);
+      if (tm) {
+        translateX = Math.round(Number.parseFloat(tm[1] || "0")) || 0;
+        translateY = Math.round(Number.parseFloat(tm[2] || "0")) || 0;
+      }
+      const sm = inlineTransform.match(/scale\\(\\s*([-\\d.]+)\\s*\\)/i);
+      if (sm) {
+        const s = Number.parseFloat(sm[1] || "1");
+        if (Number.isFinite(s)) scale = Math.round(s * 100);
+      }
+      const rm = inlineTransform.match(/rotate\\(\\s*([-\\d.]+)deg\\s*\\)/i);
+      if (rm) {
+        const r = Number.parseFloat(rm[1] || "0");
+        if (Number.isFinite(r)) rotate = Math.round(r);
+      }
+    } else if (cs.transform && cs.transform !== "none") {
+      const m2d = cs.transform.match(/^matrix\\(([^)]+)\\)$/);
+      if (m2d) {
+        const nums = m2d[1].split(",").map((v) => Number(v.trim()));
+        if (nums.length >= 6) {
+          translateX = Math.round(nums[4] || 0);
+          translateY = Math.round(nums[5] || 0);
+          scale = Math.round(Math.hypot(nums[0] || 0, nums[1] || 0) * 100) || 100;
+          rotate = Math.round((Math.atan2(nums[1] || 0, nums[0] || 1) * 180) / Math.PI) || 0;
+        }
+      }
+    }
+    const fontSizePx = Number.parseFloat(cs.fontSize || "16") || 16;
+    let lineHeight = "normal";
+    if (cs.lineHeight && cs.lineHeight !== "normal") {
+      const lhPx = Number.parseFloat(cs.lineHeight);
+      if (Number.isFinite(lhPx) && fontSizePx > 0) {
+        lineHeight = String(Number((lhPx / fontSizePx).toFixed(2)));
+      }
+    }
+    let letterSpacing = "0em";
+    if (cs.letterSpacing && cs.letterSpacing !== "normal") {
+      const lsPx = Number.parseFloat(cs.letterSpacing);
+      if (Number.isFinite(lsPx) && fontSizePx > 0) {
+        letterSpacing = Number((lsPx / fontSizePx).toFixed(3)) + "em";
+      }
+    }
+    let gridColumns = undefined;
+    if (cs.display && cs.display.includes("grid") && cs.gridTemplateColumns && cs.gridTemplateColumns !== "none") {
+      const cols = cs.gridTemplateColumns.trim().split(/\\s+/).filter(Boolean).length;
+      if (cols >= 1) gridColumns = cols;
     }
     const rawCssZoom =
       typeof el.currentCSSZoom === "number" && Number.isFinite(el.currentCSSZoom) && el.currentCSSZoom > 0
@@ -685,25 +761,47 @@ const DESIGN_PAGE_HELPERS = `
           artboard.currentCSSZoom > 0
             ? artboard.currentCSSZoom
             : Number.parseFloat(window.getComputedStyle(artboard).zoom || "1") || 1;
-        const scale = artboard.getBoundingClientRect().width / (artboard.offsetWidth * abZoom);
-        if (Number.isFinite(scale) && scale > 0.05 && scale < 10) artboardScale = scale;
+        const abScale = artboard.getBoundingClientRect().width / (artboard.offsetWidth * abZoom);
+        if (Number.isFinite(abScale) && abScale > 0.05 && abScale < 10) artboardScale = abScale;
       }
     } catch {}
     const rawZoom = rawCssZoom * artboardScale;
     return {
-      fontSize: cs.fontSize || "16px",
+      display: cs.display || "block",
+      flexDirection: cs.flexDirection || "row",
+      flexWrap: cs.flexWrap || "nowrap",
+      alignItems: cs.alignItems || "stretch",
+      justifyContent: cs.justifyContent || "flex-start",
+      ...(gridColumns !== undefined ? { gridColumns } : {}),
+      fontFamily: cs.fontFamily || "",
+      fontSize: roundPx(cs.fontSize || "16px"),
       fontWeight: cs.fontWeight || "400",
+      lineHeight,
+      letterSpacing,
+      textAlign: cs.textAlign || "left",
       color: toHexColor(cs.color) || "#ffffff",
       backgroundColor: toHexColor(cs.backgroundColor) || "transparent",
-      padding: cs.paddingTop || "0px",
-      margin: cs.marginTop || "0px",
-      gap: cs.gap === "normal" || !cs.gap ? "0px" : cs.gap,
-      borderRadius: cs.borderTopLeftRadius || "0px",
+      padding: roundPx(cs.paddingTop || "0px"),
+      paddingX: roundPx(cs.paddingLeft || "0px"),
+      paddingY: roundPx(cs.paddingTop || "0px"),
+      margin: roundPx(cs.marginTop || "0px"),
+      marginX: roundPx(cs.marginLeft || "0px"),
+      marginY: roundPx(cs.marginTop || "0px"),
+      gap: cs.gap === "normal" || !cs.gap ? "0px" : roundPx(cs.gap),
+      borderRadius: roundPx(cs.borderTopLeftRadius || "0px"),
+      borderWidth: cs.borderTopStyle === "none" ? "0px" : roundPx(cs.borderTopWidth || "0px"),
+      borderColor: toHexColor(cs.borderTopColor) || "#27272a",
+      boxShadow: cs.boxShadow || "none",
       opacity: cs.opacity || "1",
       width: (el.style && el.style.width) || "auto",
       height: (el.style && el.style.height) || "auto",
+      position: cs.position || "static",
+      overflow: cs.overflow || "visible",
+      objectFit: cs.objectFit || "fill",
       translateX,
       translateY,
+      scale,
+      rotate,
       cssZoom: rawZoom > 0 ? rawZoom : 1,
     };
   };
@@ -831,7 +929,7 @@ const DESIGN_PAGE_HELPERS = `
       rect: normRect,
       siblingLayout,
       locked: target.getAttribute("data-sandbox-locked") === "true",
-      hidden: target.getAttribute("data-sandbox-hidden") === "true",
+      hidden: isElementHidden(target),
       imageSrc: target.tagName === "IMG" ? target.getAttribute("src") : null,
       viewportWidth: vw,
       viewportHeight: vh,
@@ -860,19 +958,41 @@ export type ServerBrowserDesignLayerKind =
   | "container";
 
 export interface ServerBrowserDesignComputedStyles {
+  readonly display?: string;
+  readonly flexDirection?: string;
+  readonly flexWrap?: string;
+  readonly alignItems?: string;
+  readonly justifyContent?: string;
+  readonly gridColumns?: number;
+  readonly fontFamily?: string;
   readonly fontSize?: string;
   readonly fontWeight?: string;
+  readonly lineHeight?: string;
+  readonly letterSpacing?: string;
+  readonly textAlign?: string;
   readonly color?: string;
   readonly backgroundColor?: string;
   readonly padding?: string;
+  readonly paddingX?: string;
+  readonly paddingY?: string;
   readonly margin?: string;
+  readonly marginX?: string;
+  readonly marginY?: string;
   readonly gap?: string;
   readonly borderRadius?: string;
+  readonly borderWidth?: string;
+  readonly borderColor?: string;
+  readonly boxShadow?: string;
   readonly opacity?: string;
   readonly width?: string;
   readonly height?: string;
+  readonly position?: string;
+  readonly overflow?: string;
+  readonly objectFit?: string;
   readonly translateX?: number;
   readonly translateY?: number;
+  readonly scale?: number;
+  readonly rotate?: number;
   readonly cssZoom?: number;
 }
 
@@ -948,13 +1068,23 @@ export interface ServerBrowserDesignPageContext {
   readonly theme: "light" | "dark";
 }
 
+export interface ServerBrowserDesignDropPreview {
+  readonly containerRect: ServerBrowserDesignRect;
+  readonly lineRect?: ServerBrowserDesignRect | null | undefined;
+  readonly place: "before" | "after" | "inside";
+  readonly label?: string | null | undefined;
+}
+
 export interface ServerBrowserDesignMutateResult {
   readonly ok: boolean;
+  readonly reason?: string | undefined;
   readonly deleted?: boolean | undefined;
   readonly selector?: string | null | undefined;
+  readonly breadcrumb?: ReadonlyArray<string> | null | undefined;
   readonly label?: string | null | undefined;
   readonly displayName?: string | null | undefined;
   readonly tagName?: string | null | undefined;
+  readonly className?: string | null | undefined;
   readonly rect?: ServerBrowserDesignRect | null | undefined;
   readonly siblingLayout?: ServerBrowserDesignSiblingLayout | null | undefined;
   readonly computedStyles?: ServerBrowserDesignComputedStyles | null | undefined;
@@ -964,12 +1094,16 @@ export interface ServerBrowserDesignMutateResult {
   readonly imageSrc?: string | null | undefined;
   readonly anchorSelector?: string | null | undefined;
   readonly anchorTagName?: string | null | undefined;
+  readonly anchorComponentName?: string | null | undefined;
   readonly anchorClassName?: string | null | undefined;
   readonly anchorText?: string | null | undefined;
   readonly anchorSource?:
     | { readonly file: string; readonly line: number; readonly col: number }
     | null
     | undefined;
+  readonly resolvedPlace?: "before" | "after" | "inside" | undefined;
+  readonly previousParentSelector?: string | null | undefined;
+  readonly dropPreview?: ServerBrowserDesignDropPreview | null | undefined;
   readonly previousHtml?: string | undefined;
   readonly documentHtml?: string | undefined;
 }
@@ -1046,16 +1180,21 @@ export class ServerBrowser extends Context.Service<
         | "css"
         | "text"
         | "reorder-sibling"
+        | "move-element"
+        | "preview-move-drop"
         | "lock"
         | "hide"
         | "duplicate"
         | "delete"
+        | "remove-class"
         | "image"
         | "insert";
       readonly css?: Readonly<Record<string, string>> | undefined;
       readonly text?: string | undefined;
+      readonly className?: string | undefined;
       readonly direction?: "up" | "down" | undefined;
       readonly toIndex?: number | undefined;
+      readonly targetSelector?: string | undefined;
       readonly locked?: boolean | undefined;
       readonly hidden?: boolean | undefined;
       readonly imageSrc?: string | undefined;
@@ -4959,7 +5098,7 @@ const make = Effect.gen(function* () {
               }
             }
             const locked = el.getAttribute("data-sandbox-locked") === "true";
-            const hidden = el.getAttribute("data-sandbox-hidden") === "true";
+            const hidden = isElementHidden(el);
             return {
               id,
               tag,
@@ -5127,16 +5266,21 @@ const make = Effect.gen(function* () {
       | "css"
       | "text"
       | "reorder-sibling"
+      | "move-element"
+      | "preview-move-drop"
       | "lock"
       | "hide"
       | "duplicate"
       | "delete"
+      | "remove-class"
       | "image"
       | "insert";
     readonly css?: Readonly<Record<string, string>> | undefined;
     readonly text?: string | undefined;
+    readonly className?: string | undefined;
     readonly direction?: "up" | "down" | undefined;
     readonly toIndex?: number | undefined;
+    readonly targetSelector?: string | undefined;
     readonly locked?: boolean | undefined;
     readonly hidden?: boolean | undefined;
     readonly imageSrc?: string | undefined;
@@ -5149,28 +5293,39 @@ const make = Effect.gen(function* () {
     Effect.tryPromise({
       try: async () => {
         const tab = tabs.get(tabKey(input.threadId, input.tabId));
-        if (!tab || tab.page.isClosed()) return { ok: false };
-        if (input.kind !== "insert" && !input.selector) return { ok: false };
+        if (!tab || tab.page.isClosed()) {
+          return { ok: false, reason: "The preview browser tab is closed or unavailable." };
+        }
+        if (input.kind !== "insert" && !input.selector) {
+          return {
+            ok: false,
+            reason: "No target element selector was provided for the preview update.",
+          };
+        }
         const cssLiteral = encodeJsStringRecord(input.css);
         const textLiteral = input.text !== undefined ? `"${escapeJsString(input.text)}"` : "null";
+        const classNameLiteral =
+          input.className !== undefined ? `"${escapeJsString(input.className)}"` : "null";
         const dirLiteral = input.direction === "up" ? '"up"' : '"down"';
         const toIndexLiteral =
           typeof input.toIndex === "number" && Number.isInteger(input.toIndex)
             ? String(input.toIndex)
             : "null";
-        const kindLiteral = JSON.stringify(input.kind);
+        const targetSelectorLiteral =
+          input.targetSelector !== undefined ? `"${escapeJsString(input.targetSelector)}"` : "null";
+        const kindLiteral = `"${escapeJsString(input.kind)}"`;
         const lockedLiteral = typeof input.locked === "boolean" ? String(input.locked) : "null";
         const hiddenLiteral = typeof input.hidden === "boolean" ? String(input.hidden) : "null";
         const imageSrcLiteral =
           input.imageSrc !== undefined ? `"${escapeJsString(input.imageSrc)}"` : "null";
         const insertHtmlLiteral =
           input.kind === "insert"
-            ? JSON.stringify(
+            ? `"${escapeJsString(
                 buildInsertSnippet(input.insertKind ?? "card", "html", {
                   text: input.text,
                   imageSrc: input.imageSrc,
                 }),
-              )
+              )}"`
             : "null";
         const dropXLiteral =
           typeof input.dropX === "number" && Number.isFinite(input.dropX)
@@ -5180,11 +5335,71 @@ const make = Effect.gen(function* () {
           typeof input.dropY === "number" && Number.isFinite(input.dropY)
             ? String(input.dropY)
             : "null";
-        const placeLiteral = JSON.stringify(input.place ?? "after");
+        const placeLiteral =
+          input.place !== undefined ? `"${escapeJsString(input.place)}"` : "null";
         const captureHtmlLiteral = input.captureHtml ? "true" : "false";
         return await tab.page.evaluate<ServerBrowserDesignMutateResult>(
-          `(async (selector, kind, css, text, direction, toIndex, locked, hidden, imageSrc, insertHtml, dropX, dropY, place, captureHtml) => {
+          `(async (selector, kind, css, text, className, direction, toIndex, targetSelector, locked, hidden, imageSrc, insertHtml, dropX, dropY, place, captureHtml) => {
             ${DESIGN_PAGE_HELPERS}
+            const LEGO_CONTAINERS = new Set(["BODY", "MAIN", "SECTION", "ARTICLE", "DIV", "HEADER", "FOOTER", "ASIDE", "NAV", "UL", "OL", "FORM"]);
+            const SKIP_DROP_TAGS = new Set(["SCRIPT", "STYLE", "LINK", "META", "NOSCRIPT", "HEAD", "BR", "HR", "TEMPLATE"]);
+            const resolveMoveDrop = (dx, dy, draggedEl) => {
+              const vw = Math.max(1, window.innerWidth || document.documentElement.clientWidth || 1);
+              const vh = Math.max(1, window.innerHeight || document.documentElement.clientHeight || 1);
+              const cx = Math.max(0, Math.min(vw - 1, dx * vw));
+              const cy = Math.max(0, Math.min(vh - 1, dy * vh));
+              const hits = document.elementsFromPoint(cx, cy);
+              const hit = hits.find(
+                (node) =>
+                  node instanceof HTMLElement &&
+                  node.id !== "__sandbox_design_highlight__" &&
+                  node.id !== "__sandbox_design_hover__" &&
+                  node.tagName !== "HTML" &&
+                  !SKIP_DROP_TAGS.has(node.tagName) &&
+                  node !== draggedEl &&
+                  !draggedEl.contains(node),
+              );
+              if (!hit) return null;
+              const isVis = (n) => n instanceof Element && !SKIP_DROP_TAGS.has(n.tagName) && n !== draggedEl;
+              const axisOf = (container) => {
+                if (!(container instanceof HTMLElement)) return "y";
+                const cs = window.getComputedStyle(container);
+                if (cs.display.includes("flex")) return cs.flexDirection.startsWith("row") ? "x" : "y";
+                const kids = Array.from(container.children).filter(isVis);
+                if (kids.length >= 2) {
+                  const a = kids[0].getBoundingClientRect();
+                  const b = kids[1].getBoundingClientRect();
+                  return Math.abs(b.left + b.width / 2 - (a.left + a.width / 2)) > Math.abs(b.top + b.height / 2 - (a.top + a.height / 2)) ? "x" : "y";
+                }
+                return "y";
+              };
+              const rect = hit.getBoundingClientRect();
+              if (hit === document.body) {
+                return { anchor: document.body, place: "inside", axis: "y" };
+              }
+              const parentAxis = axisOf(hit.parentElement);
+              if (LEGO_CONTAINERS.has(hit.tagName)) {
+                const kids = Array.from(hit.children).filter(isVis);
+                if (kids.length === 0) {
+                  return { anchor: hit, place: "inside", axis: axisOf(hit) };
+                }
+                const dim = parentAxis === "x" ? rect.width : rect.height;
+                const pad = Math.min(16, dim * 0.22);
+                const insideInterior =
+                  dim >= 24 &&
+                  (parentAxis === "x"
+                    ? cx >= rect.left + pad && cx <= rect.right - pad
+                    : cy >= rect.top + pad && cy <= rect.bottom - pad);
+                if (insideInterior) {
+                  return { anchor: hit, place: "inside", axis: axisOf(hit) };
+                }
+              }
+              const resolvedPlace =
+                parentAxis === "x"
+                  ? cx < rect.left + rect.width / 2 ? "before" : "after"
+                  : cy < rect.top + rect.height / 2 ? "before" : "after";
+              return { anchor: hit, place: resolvedPlace, axis: parentAxis };
+            };
             const serializeCleanHtml = () => {
               if (!captureHtml) return undefined;
               const clone = document.documentElement.cloneNode(true);
@@ -5221,8 +5436,54 @@ const make = Effect.gen(function* () {
             if (kind !== "insert" && (!el || !(el instanceof HTMLElement || el instanceof SVGElement))) {
               return { ok: false };
             }
+            if (kind === "preview-move-drop") {
+              if (typeof dropX !== "number" || typeof dropY !== "number") return { ok: false };
+              const resolved = resolveMoveDrop(dropX, dropY, el);
+              if (!resolved) return { ok: false, dropPreview: null };
+              const vw = Math.max(1, window.innerWidth || document.documentElement.clientWidth || 1);
+              const vh = Math.max(1, window.innerHeight || document.documentElement.clientHeight || 1);
+              const toNorm = (r) => ({ left: r.left / vw, top: r.top / vh, width: r.width / vw, height: r.height / vh });
+              const anchorPicked = buildPickedPayload(resolved.anchor);
+              const anchorLabel = anchorPicked.displayName || anchorPicked.label || resolved.anchor.tagName.toLowerCase();
+              const anchorRect = resolved.anchor.getBoundingClientRect();
+              if (resolved.place === "inside") {
+                const kids = Array.from(resolved.anchor.children).filter((n) => n instanceof Element && !SKIP_DROP_TAGS.has(n.tagName) && n !== el);
+                const last = kids.length > 0 ? kids[kids.length - 1] : null;
+                let lineRect = null;
+                if (last) {
+                  const lr = last.getBoundingClientRect();
+                  lineRect = resolved.axis === "x"
+                    ? { left: (lr.right + 2) / vw, top: lr.top / vh, width: 2.5 / vw, height: Math.max(12, lr.height) / vh }
+                    : { left: lr.left / vw, top: (lr.bottom + 2) / vh, width: Math.max(12, lr.width) / vw, height: 2.5 / vh };
+                }
+                return {
+                  ok: true,
+                  dropPreview: {
+                    containerRect: toNorm(anchorRect),
+                    lineRect,
+                    place: "inside",
+                    label: "Inside " + anchorLabel,
+                  },
+                };
+              }
+              const containerEl = resolved.anchor.parentElement || resolved.anchor;
+              const lineRect = resolved.axis === "x"
+                ? { left: ((resolved.place === "before" ? anchorRect.left - 1 : anchorRect.right + 1)) / vw, top: anchorRect.top / vh, width: 2.5 / vw, height: Math.max(12, anchorRect.height) / vh }
+                : { left: anchorRect.left / vw, top: ((resolved.place === "before" ? anchorRect.top - 1 : anchorRect.bottom + 1)) / vh, width: Math.max(12, anchorRect.width) / vw, height: 2.5 / vh };
+              return {
+                ok: true,
+                dropPreview: {
+                  containerRect: toNorm(containerEl.getBoundingClientRect()),
+                  lineRect,
+                  place: resolved.place,
+                  label: (resolved.place === "before" ? "Before " : "After ") + anchorLabel,
+                },
+              };
+            }
             let targetEl = el;
             let anchorMeta = null;
+            let resolvedMovePlace = undefined;
+            let previousParentSelector = undefined;
             if (kind === "css" && css && typeof css === "object") {
               for (const [prop, val] of Object.entries(css)) {
                 if (val === "") {
@@ -5274,6 +5535,49 @@ const make = Effect.gen(function* () {
                 while (next && !isVisual(next)) next = next.nextElementSibling;
                 if (next) parent.insertBefore(next, el);
               }
+            } else if (kind === "move-element") {
+              let anchor = null;
+              let effectivePlace = place;
+              if (targetSelector) {
+                try {
+                  anchor = document.querySelector(targetSelector);
+                } catch {
+                  anchor = null;
+                }
+              } else if (typeof dropX === "number" && typeof dropY === "number") {
+                const resolved = resolveMoveDrop(dropX, dropY, el);
+                if (resolved) {
+                  anchor = resolved.anchor;
+                  if (!effectivePlace) effectivePlace = resolved.place;
+                }
+              }
+              if (!anchor || anchor === el || el.contains(anchor)) {
+                return { ok: false };
+              }
+              effectivePlace = effectivePlace || "inside";
+              previousParentSelector = el.parentElement ? buildSelector(el.parentElement) : null;
+              const pickedAnchor = buildPickedPayload(anchor);
+              anchorMeta = {
+                selector: pickedAnchor.selector,
+                tagName: pickedAnchor.tagName,
+                componentName: pickedAnchor.componentName || null,
+                className: anchor instanceof HTMLElement ? (anchor.getAttribute("class") || null) : null,
+                textContent: pickedAnchor.textContent || pickedAnchor.textPreview || null,
+                source: pickedAnchor.source || null,
+              };
+              resolvedMovePlace = effectivePlace;
+              if (effectivePlace === "inside" && typeof toIndex === "number" && Number.isInteger(toIndex)) {
+                const visual = Array.from(anchor.children).filter((n) => !SKIP_DROP_TAGS.has(n.tagName) && n !== el);
+                anchor.insertBefore(el, visual[toIndex] || null);
+              } else if (effectivePlace === "inside") {
+                anchor.appendChild(el);
+              } else if (effectivePlace === "before" && anchor.parentElement) {
+                anchor.parentElement.insertBefore(el, anchor);
+              } else if (anchor.parentElement) {
+                anchor.parentElement.insertBefore(el, anchor.nextElementSibling);
+              } else {
+                return { ok: false };
+              }
             } else if (kind === "lock") {
               const nextLocked = typeof locked === "boolean" ? locked : el.getAttribute("data-sandbox-locked") !== "true";
               if (nextLocked) {
@@ -5282,13 +5586,17 @@ const make = Effect.gen(function* () {
                 el.removeAttribute("data-sandbox-locked");
               }
             } else if (kind === "hide") {
-              const nextHidden = typeof hidden === "boolean" ? hidden : el.getAttribute("data-sandbox-hidden") !== "true";
+              const nextHidden = typeof hidden === "boolean" ? hidden : !isElementHidden(el);
               if (nextHidden) {
                 el.setAttribute("data-sandbox-hidden", "true");
                 el.style.setProperty("display", "none", "important");
               } else {
                 el.removeAttribute("data-sandbox-hidden");
+                if (el.classList) el.classList.remove("hidden");
                 el.style.removeProperty("display");
+                if (window.getComputedStyle(el).display === "none") {
+                  el.style.setProperty("display", "block", "important");
+                }
               }
             } else if (kind === "duplicate" && el.parentElement) {
               const clone = el.cloneNode(true);
@@ -5309,6 +5617,10 @@ const make = Effect.gen(function* () {
                 previousHtml,
                 documentHtml: serializeCleanHtml(),
               };
+            } else if (kind === "remove-class" && typeof className === "string" && className.trim()) {
+              if (el.classList) {
+                el.classList.remove(className.trim());
+              }
             } else if (kind === "image" && typeof imageSrc === "string") {
               if (el.tagName === "IMG") {
                 el.setAttribute("src", imageSrc);
@@ -5391,11 +5703,12 @@ const make = Effect.gen(function* () {
                   source: pickedAnchor.source || null,
                 };
                 const containers = new Set(["BODY", "MAIN", "SECTION", "ARTICLE", "DIV", "HEADER", "FOOTER"]);
+                const effectiveInsertPlace = place || "after";
                 candidate.setAttribute("data-sandbox-inserted", "true");
-                if (place === "before" && anchor.parentElement && anchor !== document.body) {
+                if (effectiveInsertPlace === "before" && anchor.parentElement && anchor !== document.body) {
                   anchor.parentElement.insertBefore(candidate, anchor);
                 } else if (
-                  place === "inside" ||
+                  effectiveInsertPlace === "inside" ||
                   anchor === document.body ||
                   (typeof dropX === "number" && containers.has(anchor.tagName))
                 ) {
@@ -5408,15 +5721,23 @@ const make = Effect.gen(function* () {
                 targetEl = candidate;
               }
             }
-            if (!targetEl) return { ok: false };
+            if (!targetEl) {
+              return {
+                ok: false,
+                reason:
+                  "Target element was not found in the live preview DOM (the page may have re-rendered).",
+              };
+            }
             await new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve)));
             const picked = buildPickedPayload(targetEl);
             return {
               ok: true,
               selector: picked.selector,
+              breadcrumb: picked.breadcrumb ?? null,
               label: picked.label,
               displayName: picked.displayName,
               tagName: picked.tagName,
+              className: picked.className ?? null,
               rect: picked.rect ?? null,
               siblingLayout: picked.siblingLayout ?? null,
               computedStyles: picked.computedStyles ?? null,
@@ -5428,19 +5749,33 @@ const make = Effect.gen(function* () {
                 ? {
                     anchorSelector: anchorMeta.selector,
                     anchorTagName: anchorMeta.tagName,
+                    anchorComponentName: anchorMeta.componentName ?? null,
                     anchorClassName: anchorMeta.className,
                     anchorText: anchorMeta.textContent,
                     anchorSource: anchorMeta.source,
                   }
                 : {}),
+              ...(resolvedMovePlace !== undefined ? { resolvedPlace: resolvedMovePlace } : {}),
+              ...(previousParentSelector !== undefined ? { previousParentSelector } : {}),
               previousHtml,
               documentHtml: serializeCleanHtml(),
             };
-          })("${escapeJsString(input.selector)}", ${kindLiteral}, ${cssLiteral}, ${textLiteral}, ${dirLiteral}, ${toIndexLiteral}, ${lockedLiteral}, ${hiddenLiteral}, ${imageSrcLiteral}, ${insertHtmlLiteral}, ${dropXLiteral}, ${dropYLiteral}, ${placeLiteral}, ${captureHtmlLiteral})`,
+          })("${escapeJsString(input.selector)}", ${kindLiteral}, ${cssLiteral}, ${textLiteral}, ${classNameLiteral}, ${dirLiteral}, ${toIndexLiteral}, ${targetSelectorLiteral}, ${lockedLiteral}, ${hiddenLiteral}, ${imageSrcLiteral}, ${insertHtmlLiteral}, ${dropXLiteral}, ${dropYLiteral}, ${placeLiteral}, ${captureHtmlLiteral})`,
         );
       },
-      catch: () => ({ ok: false }),
-    }).pipe(Effect.orElseSucceed(() => ({ ok: false })));
+      catch: (cause) => ({
+        ok: false,
+        reason:
+          cause instanceof Error && cause.message
+            ? cause.message
+            : "Live preview DOM update failed in the browser.",
+      }),
+    }).pipe(
+      Effect.orElseSucceed(() => ({
+        ok: false,
+        reason: "Live preview DOM update failed in the browser.",
+      })),
+    );
 
   return ServerBrowser.of({
     attachViewer,

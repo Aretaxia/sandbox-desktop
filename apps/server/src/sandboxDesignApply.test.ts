@@ -910,3 +910,248 @@ it.effect("inserts JSX snippet cleanly on disk and supports undo restore", () =>
     expect(yield* fs.readFileString(file)).toBe(original);
   }).pipe(Effect.provide(NodeServices.layer)),
 );
+
+it.effect(
+  "moves blocks across containers (inside, before, after) in JSX, Vue, and Svelte files",
+  () =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const path = yield* Path.Path;
+      const root = yield* fs.makeTempDirectoryScoped({ prefix: "t3-design-cross-move-" });
+
+      const tsxFile = path.join(root, "Board.tsx");
+      const initialTsx = [
+        "export function Board() {",
+        "  return (",
+        "    <main>",
+        '      <section className="column-a">',
+        '        <div className="card-one">First Card</div>',
+        '        <div className="card-two">Second Card</div>',
+        "      </section>",
+        '      <section className="column-b">',
+        '        <div className="card-three">Third Card</div>',
+        "      </section>",
+        "    </main>",
+        "  );",
+        "}",
+        "",
+      ].join("\n");
+      yield* fs.writeFileString(tsxFile, initialTsx);
+
+      // Move card-one from column-a INSIDE column-b using target resolution
+      const movedInside = yield* applySandboxDesignEdit({
+        kind: "move",
+        workspaceRoot: root,
+        fromTarget: {
+          componentName: "Board",
+          tagName: "div",
+          className: "card-one",
+          textPreview: "First Card",
+        },
+        toTarget: {
+          componentName: "Board",
+          tagName: "section",
+          className: "column-b",
+        },
+        place: "inside",
+      });
+      expect(movedInside.ok).toBe(true);
+      if (!movedInside.ok) return;
+      const afterInside = yield* fs.readFileString(tsxFile);
+      expect(afterInside).toContain(
+        `      <section className="column-a">\n        <div className="card-two">Second Card</div>\n      </section>\n      <section className="column-b">\n        <div className="card-three">Third Card</div>\n        <div className="card-one">First Card</div>\n      </section>`,
+      );
+
+      // Move card-two from column-a BEFORE card-three in column-b
+      const movedBefore = yield* applySandboxDesignEdit({
+        kind: "move",
+        workspaceRoot: root,
+        from: { file: "Board.tsx", line: 5, col: 9 },
+        to: { file: "Board.tsx", line: 8, col: 9 },
+        place: "before",
+      });
+      expect(movedBefore.ok).toBe(true);
+      const afterBefore = yield* fs.readFileString(tsxFile);
+      expect(afterBefore).toContain(
+        `      <section className="column-b">\n        <div className="card-two">Second Card</div>\n        <div className="card-three">Third Card</div>\n        <div className="card-one">First Card</div>\n      </section>`,
+      );
+
+      // Move across containers in a Svelte file
+      const svelteFile = path.join(root, "Page.svelte");
+      yield* fs.writeFileString(
+        svelteFile,
+        `<main>\n  <section class="a">\n    <p>Move me</p>\n  </section>\n  <section class="b">\n  </section>\n</main>\n`,
+      );
+      const movedSvelte = yield* applySandboxDesignEdit({
+        kind: "move",
+        workspaceRoot: root,
+        from: { file: "Page.svelte", line: 3, col: 5 },
+        to: { file: "Page.svelte", line: 5, col: 3 },
+        place: "inside",
+      });
+      expect(movedSvelte.ok).toBe(true);
+      expect(yield* fs.readFileString(svelteFile)).toBe(
+        `<main>\n  <section class="a">\n  </section>\n  <section class="b">\n    <p>Move me</p>\n  </section>\n</main>\n`,
+      );
+    }).pipe(Effect.provide(NodeServices.layer)),
+);
+
+it.effect(
+  "prefers clean Tailwind utility classes over inline style={{...}} in Tailwind workspaces",
+  () =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const path = yield* Path.Path;
+      const root = yield* fs.makeTempDirectoryScoped({ prefix: "t3-design-tailwind-first-" });
+      const srcDir = path.join(root, "src");
+      yield* fs.makeDirectory(srcDir, { recursive: true });
+      yield* fs.writeFileString(
+        path.join(root, "package.json"),
+        JSON.stringify({ name: "tw-app", dependencies: { tailwindcss: "^4.0.0" } }),
+      );
+      yield* fs.writeFileString(
+        path.join(srcDir, "index.css"),
+        `@import "tailwindcss";\n@theme {\n  --color-brand: #2563eb;\n}\n`,
+      );
+      const cardFile = path.join(srcDir, "Card.tsx");
+      yield* fs.writeFileString(
+        cardFile,
+        `export function Card() {\n  return (\n    <section className="p-2 gap-2 text-sm bg-gray-100" style={{ padding: '8px' }}>\n      <h2>Title</h2>\n    </section>\n  );\n}\n`,
+      );
+
+      const styled = yield* applySandboxDesignEdit({
+        kind: "style",
+        workspaceRoot: root,
+        at: { file: "src/Card.tsx", line: 3, col: 5 },
+        css: {
+          padding: "16px",
+          gap: "24px",
+          "font-size": "18px",
+          "background-color": "#2563eb",
+        },
+      });
+      expect(styled.ok).toBe(true);
+      const after = yield* fs.readFileString(cardFile);
+      expect(after).toContain(`className="p-4 gap-6 text-lg bg-brand"`);
+      expect(after).not.toContain(`style={{`);
+
+      // Mixed Tailwind + non-utility CSS (transform) patches utility classes and keeps only transform inline
+      const mixed = yield* applySandboxDesignEdit({
+        kind: "style",
+        workspaceRoot: root,
+        at: { file: "src/Card.tsx", line: 3, col: 5 },
+        css: {
+          "border-radius": "12px",
+          transform: "translate(10px, 20px)",
+        },
+      });
+      expect(mixed.ok).toBe(true);
+      const afterMixed = yield* fs.readFileString(cardFile);
+      expect(afterMixed).toContain(`className="p-4 gap-6 text-lg bg-brand rounded-xl"`);
+      expect(afterMixed).toContain(`style={{ transform: 'translate(10px, 20px)' }}`);
+    }).pipe(Effect.provide(NodeServices.layer)),
+);
+
+it.effect("persists duplicate, delete, and layout-preserving hide/show cleanly on disk", () =>
+  Effect.gen(function* () {
+    const fs = yield* FileSystem.FileSystem;
+    const path = yield* Path.Path;
+    const root = yield* fs.makeTempDirectoryScoped({ prefix: "t3-design-layer-actions-" });
+    yield* fs.writeFileString(
+      path.join(root, "package.json"),
+      JSON.stringify({ name: "tw-app", dependencies: { tailwindcss: "^4.0.0" } }),
+    );
+    const file = path.join(root, "Panel.tsx");
+    yield* fs.writeFileString(
+      file,
+      [
+        "export function Panel() {",
+        "  return (",
+        '    <main className="flex flex-col gap-4">',
+        '      <article className="card-one rounded-lg p-4">First</article>',
+        '      <article className="card-two rounded-lg p-4">Second</article>',
+        "    </main>",
+        "  );",
+        "}",
+        "",
+      ].join("\n"),
+    );
+
+    // Hide a flex container preserves flex class via inline display: 'none', and Show removes it cleanly
+    const hiddenFlex = yield* applySandboxDesignEdit({
+      kind: "style",
+      workspaceRoot: root,
+      at: { file: "Panel.tsx", line: 3, col: 5 },
+      css: { display: "none" },
+    });
+    expect(hiddenFlex.ok).toBe(true);
+    const afterHideFlex = yield* fs.readFileString(file);
+    expect(afterHideFlex).toContain(
+      `<main className="flex flex-col gap-4" style={{ display: 'none' }}>`,
+    );
+
+    const shownFlex = yield* applySandboxDesignEdit({
+      kind: "style",
+      workspaceRoot: root,
+      at: { file: "Panel.tsx", line: 3, col: 5 },
+      css: { display: "" },
+    });
+    expect(shownFlex.ok).toBe(true);
+    const afterShowFlex = yield* fs.readFileString(file);
+    expect(afterShowFlex).toContain(`<main className="flex flex-col gap-4">`);
+    expect(afterShowFlex).not.toContain(`style={{`);
+
+    // Hide a normal block card uses Tailwind hidden class, and Show removes hidden
+    const hiddenCard = yield* applySandboxDesignEdit({
+      kind: "style",
+      workspaceRoot: root,
+      at: { file: "Panel.tsx", line: 4, col: 7 },
+      css: { display: "none" },
+    });
+    expect(hiddenCard.ok).toBe(true);
+    expect(yield* fs.readFileString(file)).toContain(
+      `<article className="card-one rounded-lg p-4 hidden">First</article>`,
+    );
+    const shownCard = yield* applySandboxDesignEdit({
+      kind: "style",
+      workspaceRoot: root,
+      at: { file: "Panel.tsx", line: 4, col: 7 },
+      css: { display: "" },
+    });
+    expect(shownCard.ok).toBe(true);
+    expect(yield* fs.readFileString(file)).toContain(
+      `<article className="card-one rounded-lg p-4">First</article>`,
+    );
+
+    // Duplicate card-one
+    const duped = yield* applySandboxDesignEdit({
+      kind: "duplicate",
+      workspaceRoot: root,
+      at: { file: "Panel.tsx", line: 4, col: 7 },
+    });
+    expect(duped.ok).toBe(true);
+    const afterDup = yield* fs.readFileString(file);
+    expect(afterDup.match(/card-one/g)?.length).toBe(2);
+
+    // Delete card-two
+    const deleted = yield* applySandboxDesignEdit({
+      kind: "delete",
+      workspaceRoot: root,
+      target: { tagName: "article", className: "card-two", textPreview: "Second" },
+    });
+    expect(deleted.ok).toBe(true);
+    expect(yield* fs.readFileString(file)).not.toContain("card-two");
+
+    // Remove a single Tailwind utility class cleanly
+    const removedClass = yield* applySandboxDesignEdit({
+      kind: "remove-class",
+      workspaceRoot: root,
+      at: { file: "Panel.tsx", line: 4, col: 7 },
+      className: "p-4",
+    });
+    expect(removedClass.ok).toBe(true);
+    expect(yield* fs.readFileString(file)).toContain(
+      `<article className="card-one rounded-lg">First</article>`,
+    );
+  }).pipe(Effect.provide(NodeServices.layer)),
+);

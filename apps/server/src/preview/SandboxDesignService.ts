@@ -1400,7 +1400,7 @@ export const make = Effect.gen(function* () {
         .replace(/data-artboard-width=["']\d+["']/i, `data-artboard-width="${width}"`)
         .replace(/data-artboard-height=["']\d+["']/i, `data-artboard-height="${height}"`);
       nextContent = nextContent.replace(
-        /(<main\b[^>]*data-sandbox-artboard="true"[^>]*\bstyle=")([^"]*)(")/i,
+        /(<(?:main|div)\b[^>]*data-sandbox-artboard="true"[^>]*\bstyle=")([^"]*)(")/i,
         (_m, prefix: string, styleBody: string, suffix: string) => {
           const updatedStyle = styleBody
             .replace(/\bwidth:\s*\d+(?:\.\d+)?px\s*;?/i, `width:${width}px;`)

@@ -1359,19 +1359,41 @@ export const DesktopPreviewDesignLayerKindSchema = Schema.Literals([
 ]);
 
 export const DesktopPreviewDesignComputedStylesSchema = Schema.Struct({
+  display: Schema.optional(Schema.String),
+  flexDirection: Schema.optional(Schema.String),
+  flexWrap: Schema.optional(Schema.String),
+  alignItems: Schema.optional(Schema.String),
+  justifyContent: Schema.optional(Schema.String),
+  gridColumns: Schema.optional(Schema.Number),
+  fontFamily: Schema.optional(Schema.String),
   fontSize: Schema.optional(Schema.String),
   fontWeight: Schema.optional(Schema.String),
+  lineHeight: Schema.optional(Schema.String),
+  letterSpacing: Schema.optional(Schema.String),
+  textAlign: Schema.optional(Schema.String),
   color: Schema.optional(Schema.String),
   backgroundColor: Schema.optional(Schema.String),
   padding: Schema.optional(Schema.String),
+  paddingX: Schema.optional(Schema.String),
+  paddingY: Schema.optional(Schema.String),
   margin: Schema.optional(Schema.String),
+  marginX: Schema.optional(Schema.String),
+  marginY: Schema.optional(Schema.String),
   gap: Schema.optional(Schema.String),
   borderRadius: Schema.optional(Schema.String),
+  borderWidth: Schema.optional(Schema.String),
+  borderColor: Schema.optional(Schema.String),
+  boxShadow: Schema.optional(Schema.String),
   opacity: Schema.optional(Schema.String),
   width: Schema.optional(Schema.String),
   height: Schema.optional(Schema.String),
+  position: Schema.optional(Schema.String),
+  overflow: Schema.optional(Schema.String),
+  objectFit: Schema.optional(Schema.String),
   translateX: Schema.optional(Schema.Number),
   translateY: Schema.optional(Schema.Number),
+  scale: Schema.optional(Schema.Number),
+  rotate: Schema.optional(Schema.Number),
 });
 export type DesktopPreviewDesignComputedStyles =
   typeof DesktopPreviewDesignComputedStylesSchema.Type;
@@ -1423,12 +1445,16 @@ export const DesktopPreviewDesignDragModeSchema = Schema.Literals(["blocks", "fr
 export type DesktopPreviewDesignDragMode = typeof DesktopPreviewDesignDragModeSchema.Type;
 
 export const DesktopPreviewDesignDragCommitEventSchema = Schema.Struct({
-  kind: Schema.optional(Schema.Literals(["translate", "reorder", "reorder-blocked"])),
+  kind: Schema.optional(Schema.Literals(["translate", "reorder", "reorder-blocked", "move"])),
   selector: Schema.String,
   translateX: Schema.Number,
   translateY: Schema.Number,
   fromIndex: Schema.optional(Schema.Number),
   toIndex: Schema.optional(Schema.Number),
+  place: Schema.optional(Schema.Literals(["before", "after", "inside"])),
+  targetSelector: Schema.optional(Schema.String),
+  targetElement: Schema.optional(DesktopPreviewDesignElementPayloadSchema),
+  previousParentSelector: Schema.optional(Schema.String),
   blockedReason: Schema.optional(Schema.String),
   previousHtml: Schema.optional(Schema.String),
   documentHtml: Schema.optional(Schema.String),
@@ -1455,15 +1481,25 @@ export const DesktopPreviewDesignMutationSchema = Schema.Struct({
     "css",
     "text",
     "reorder-sibling",
+    "move-element",
+    "lock",
+    "hide",
+    "duplicate",
+    "delete",
+    "remove-class",
     "insert",
     "preview-drop",
     "clear-drop-preview",
   ]),
   css: Schema.optional(Schema.Record(Schema.String, Schema.String)),
   text: Schema.optional(Schema.String),
+  className: Schema.optional(Schema.String),
   direction: Schema.optional(Schema.Literals(["up", "down"])),
   fromIndex: Schema.optional(Schema.Number),
   toIndex: Schema.optional(Schema.Number),
+  targetSelector: Schema.optional(Schema.String),
+  locked: Schema.optional(Schema.Boolean),
+  hidden: Schema.optional(Schema.Boolean),
   insertKind: Schema.optional(Schema.String),
   insertHtml: Schema.optional(Schema.String),
   dropX: Schema.optional(Schema.Number),
@@ -1498,12 +1534,17 @@ export interface DesktopPreviewDesignBridge {
     mutation: DesktopPreviewDesignMutation,
   ) => Promise<{
     readonly ok: boolean;
+    readonly deleted?: boolean;
     readonly selector?: string | null;
+    readonly breadcrumb?: ReadonlyArray<string> | null;
     readonly label?: string | null;
     readonly displayName?: string | null;
     readonly tagName?: string | null;
+    readonly className?: string | null;
     readonly computedStyles?: DesktopPreviewDesignComputedStyles | null;
     readonly textContent?: string | null;
+    readonly locked?: boolean;
+    readonly hidden?: boolean;
     readonly previousHtml?: string;
     readonly documentHtml?: string;
   }>;

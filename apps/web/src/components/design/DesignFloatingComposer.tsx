@@ -8,6 +8,7 @@ import {
 } from "@sandbox/design/react/recentVisualEdits";
 import {
   beginDesignAiReview,
+  getDesignArtboardAiContext,
   requestDesignDecomposeLayers,
   requestDesignPrompt,
   setDesignSelectedElement,
@@ -41,7 +42,10 @@ export function DesignFloatingComposer({
     ? `${selectedElement.source.file.split("/").pop()}:${selectedElement.source.line}`
     : null;
 
-  const submitPromptText = (rawText: string) => {
+  const submitPromptText = (
+    rawText: string,
+    options?: { readonly replaceImageInPlace?: boolean },
+  ) => {
     const trimmed = rawText.trim();
     if (!trimmed) return;
     const contextPrefix = selectedElement?.source
@@ -51,11 +55,36 @@ export function DesignFloatingComposer({
         : activeArtboard
           ? `[Design target: artboard ${activeArtboard.fileName}]\n`
           : "";
+    const artboardContextLines: string[] = [];
+    if (activeArtboard) {
+      const aiContext = getDesignArtboardAiContext();
+      if (aiContext) {
+        artboardContextLines.push(`[Fabric Artboard Snapshot: ${aiContext.fabricSummaryJson}]`);
+        if (
+          (options?.replaceImageInPlace || isImageSelected) &&
+          aiContext.selectedLayerId &&
+          aiContext.selectedLayerBounds
+        ) {
+          const b = aiContext.selectedLayerBounds;
+          artboardContextLines.push(
+            `[In-place FabricImage edit target: sandboxId="${aiContext.selectedLayerId}", left=${b.left}, top=${b.top}, width=${b.width}, height=${b.height}. Replace this FabricImage layer's src in-place inside data-sandbox-fabric-state while preserving its sandboxId, position, and rendered size.]`,
+          );
+        }
+        artboardContextLines.push(
+          `[Live Sync Rule: Update the editable Fabric.js objects inside <script type="application/json" data-sandbox-fabric-state> in ${activeArtboard.fileName} directly. Preserve all untouched layers, sandboxId, sandboxName, and canvas dimensions rather than wiping or desyncing the artboard.]`,
+        );
+      }
+    }
     const recentContext = formatRecentVisualEditsContext();
     if (recentContext) {
       clearRecentVisualEdits();
     }
-    const fullPrompt = [contextPrefix ? contextPrefix.trimEnd() : null, recentContext, trimmed]
+    const fullPrompt = [
+      contextPrefix ? contextPrefix.trimEnd() : null,
+      artboardContextLines.length > 0 ? artboardContextLines.join("\n") : null,
+      recentContext,
+      trimmed,
+    ]
       .filter(Boolean)
       .join("\n\n");
     beginDesignAiReview(trimmed, "");
@@ -76,56 +105,89 @@ export function DesignFloatingComposer({
 
   const quickChips = activeArtboard
     ? ([
+        ...(isImageSelected
+          ? ([
+              {
+                id: "remove-bg",
+                label: msg("Remove background"),
+                prompt:
+                  "Remove the background cleanly from the selected image and replace the selected FabricImage layer in-place while preserving its exact position and size.",
+                replaceImageInPlace: true,
+              },
+              {
+                id: "blend-colors",
+                label: msg("Blend / match colors"),
+                prompt:
+                  "Blend and match the colors, lighting, and contrast of the selected image with the surrounding artboard, replacing the selected FabricImage layer in-place while preserving its exact position and size.",
+                replaceImageInPlace: true,
+              },
+              {
+                id: "edit-ai",
+                label: msg("Edit with AI"),
+                prompt: null,
+                replaceImageInPlace: true,
+              },
+              {
+                id: "convert-layers",
+                label: msg("Convert to Editable Layers"),
+                prompt: null,
+                replaceImageInPlace: false,
+              },
+            ] as const)
+          : []),
         {
           id: "convert-react",
           label: msg("Convert to React"),
           prompt:
             "Convert this artboard wireframe/design into clean, responsive React components in the active project.",
+          replaceImageInPlace: false,
         },
-        ...(isImageSelected
-          ? ([
-              {
-                id: "convert-layers",
-                label: msg("Convert to Editable Layers"),
-                prompt: null,
-              },
-              {
-                id: "remove-bg",
-                label: msg("Remove background"),
-                prompt: "Remove the background cleanly from the selected image.",
-              },
-              {
-                id: "blend-colors",
-                label: msg("Enhance photo"),
-                prompt:
-                  "Enhance lighting, contrast, and color harmony of the selected image with the canvas.",
-              },
-              {
-                id: "generate-variation",
-                label: msg("Generate variation"),
-                prompt: "Generate an improved visual variation for this selected image.",
-              },
-            ] as const)
-          : []),
       ] as const)
-    : ([
-        {
-          id: "remove-bg",
-          label: msg("Remove background"),
-          prompt: "Remove the background cleanly from the selected element or image.",
-        },
-        {
-          id: "blend-colors",
-          label: msg("Blend / match colors"),
-          prompt:
-            "Blend and match the colors, lighting, and contrast of the selected element with the surrounding design.",
-        },
-        {
-          id: "edit-ai",
-          label: msg("Edit with AI"),
-          prompt: null,
-        },
-      ] as const);
+    : isImageSelected
+      ? ([
+          {
+            id: "remove-bg",
+            label: msg("Remove background"),
+            prompt: "Remove the background cleanly from the selected image.",
+            replaceImageInPlace: true,
+          },
+          {
+            id: "blend-colors",
+            label: msg("Blend / match colors"),
+            prompt:
+              "Blend and match the colors, lighting, and contrast of the selected image with the surrounding design.",
+            replaceImageInPlace: true,
+          },
+          {
+            id: "edit-ai",
+            label: msg("Edit with AI"),
+            prompt: null,
+            replaceImageInPlace: true,
+          },
+        ] as const)
+      : ([
+          {
+            id: "make-responsive",
+            label: msg("Make responsive"),
+            prompt:
+              "Make the selected element and its layout cleanly responsive across mobile, tablet, and desktop viewports.",
+            replaceImageInPlace: false,
+          },
+          {
+            id: "polish-spacing",
+            label: msg("Polish spacing"),
+            prompt:
+              "Refine the spacing, alignment, and visual hierarchy of the selected element so it feels crisp and balanced.",
+            replaceImageInPlace: false,
+          },
+          {
+            id: "add-hover",
+            label: msg("Add hover state"),
+            prompt:
+              "Add a subtle, polished hover and focus state to the selected element matching the surrounding design.",
+            replaceImageInPlace: false,
+          },
+        ] as const);
 
   if (variant === "panel") {
     return (
@@ -204,7 +266,9 @@ export function DesignFloatingComposer({
                       if (chip.id === "convert-layers") {
                         requestDesignDecomposeLayers({ cleanPlate: true });
                       } else if (chip.prompt) {
-                        submitPromptText(chip.prompt);
+                        submitPromptText(chip.prompt, {
+                          replaceImageInPlace: chip.replaceImageInPlace,
+                        });
                       } else {
                         inputRef.current?.focus();
                       }
@@ -299,7 +363,9 @@ export function DesignFloatingComposer({
                 if (chip.id === "convert-layers") {
                   requestDesignDecomposeLayers({ cleanPlate: true });
                 } else if (chip.prompt) {
-                  submitPromptText(chip.prompt);
+                  submitPromptText(chip.prompt, {
+                    replaceImageInPlace: chip.replaceImageInPlace,
+                  });
                 } else {
                   inputRef.current?.focus();
                 }

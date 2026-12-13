@@ -198,7 +198,7 @@ export function DesignToolRail({
     },
     {
       id: "hand",
-      keyLabel: "H",
+      keyLabel: gt`H / Space`,
       label: gt`Hand / Pan`,
       icon: HandIcon,
     },
@@ -233,7 +233,7 @@ export function DesignToolRail({
       data-sandbox-tool-rail
       aria-label={gt`Canvas tools`}
       className={cn(
-        "pointer-events-auto relative flex items-center gap-0.5 rounded-xl border border-border/60 bg-popover/90 shadow-md backdrop-blur-md",
+        "pointer-events-auto relative z-30 flex items-center gap-0.5 rounded-xl border border-border/60 bg-popover/90 shadow-md backdrop-blur-md",
         isVertical ? "flex-col px-1 py-1.5" : "px-1 py-1",
       )}
     >
@@ -249,7 +249,7 @@ export function DesignToolRail({
         <div
           data-sandbox-shape-menu
           className={cn(
-            "absolute z-40 flex items-center gap-0.5 rounded-xl border border-border/60 bg-popover/95 p-1 shadow-md backdrop-blur-md",
+            "absolute z-50 flex items-center gap-0.5 rounded-xl border border-border/60 bg-popover/95 p-1 shadow-lg backdrop-blur-md",
             isVertical
               ? "left-full top-20 ml-2 flex-col items-stretch"
               : "bottom-full left-1/2 mb-2 -translate-x-1/2",

@@ -39,7 +39,7 @@ import {
   resolveSearchUrlTemplate,
 } from "@t3tools/shared/preview";
 import { PaletteIcon } from "lucide-react";
-import { msg, T, useGT, useMessages } from "gt-react";
+import { msg, T, useGT, useMessages, Var } from "gt-react";
 import { Suspense, lazy, useEffect, useEffectEvent, useRef, useState } from "react";
 import { buildInsertSnippet } from "@sandbox/design/live-edit/insert-presets";
 import {
@@ -64,6 +64,7 @@ import {
   popDesignUndo,
   pushDesignEditHistory,
   recordDesignDiagnostic,
+  requestDesignInspectorTab,
   requestDesignLayersRefresh,
   requestDesignPrompt,
   setDesignActiveArtboard,
@@ -89,13 +90,16 @@ import {
   subscribeDesignLayersRefresh,
   subscribeDesignNavigate,
   subscribeDesignOpenArtboard,
+  subscribeDesignReplaceImage,
   subscribeDesignSelectLayer,
   type DesignInsertOptions,
+  useDesignActiveArtboard,
   useDesignAgentWorking,
   useDesignAiReview,
   useDesignArtboards,
   useDesignCanRedo,
   useDesignCanUndo,
+  useDesignDiagnostics,
   useDesignDragMode,
   useDesignFullPreview,
   useDesignInsertDrag,
@@ -120,6 +124,14 @@ import type { DesignCanvasToolId } from "../design/DesignToolRail";
 import type { DesignHomeTarget } from "../design/DesignHome";
 import { readDesignTargetState, writeDesignTargetState } from "./designTargetState";
 import { subscribeDesignEvents } from "./designEventsClient";
+
+import type { FabricArtboardHandle } from "../design/FabricArtboardCanvas";
+
+const FabricArtboardCanvas = lazy(() =>
+  import("../design/FabricArtboardCanvas").then((mod) => ({
+    default: mod.FabricArtboardCanvas,
+  })),
+);
 
 const DesignHome = lazy(() =>
   import("../design/DesignHome").then((mod) => ({ default: mod.DesignHome })),
@@ -211,6 +223,7 @@ import {
 } from "~/browser/previewRuntime";
 import {
   ServerBrowserSurface,
+  type DesignCrossContainerDropPreview,
   type DesignSiblingLayout,
   type ServerBrowserHandle,
 } from "~/browser/ServerBrowserSurface";
@@ -361,22 +374,121 @@ function measureImageDimensions(
   });
 }
 
+interface DesignApplyDiagnosticContext {
+  readonly action?: string | undefined;
+  readonly targetLabel?: string | null | undefined;
+  readonly selector?: string | null | undefined;
+  readonly at?: SourceLocation | null | undefined;
+}
+
+function formatDesignActionLabel(kind: unknown): string {
+  switch (kind) {
+    case "style":
+      return m(msg("Style edit"));
+    case "move":
+    case "reorder-sibling":
+      return m(msg("Drag & drop"));
+    case "insert":
+      return m(msg("Insert block"));
+    case "text":
+      return m(msg("Inline text"));
+    case "remove-class":
+      return m(msg("Remove class"));
+    case "duplicate":
+      return m(msg("Duplicate layer"));
+    case "delete":
+      return m(msg("Delete layer"));
+    case "restore":
+      return m(msg("Undo / Redo"));
+    case "image":
+      return m(msg("Image edit"));
+    default:
+      return m(msg("Design edit"));
+  }
+}
+
+function formatShortFileLocation(file?: string | null, line?: number | null): string | null {
+  if (!file) return null;
+  const base = file.split(/[\\/]/).pop() || file;
+  return typeof line === "number" && Number.isFinite(line) ? `${base}:${line}` : base;
+}
+
+function formatDesignDiagnosticDetails(input: {
+  readonly targetLabel?: string | null | undefined;
+  readonly selector?: string | null | undefined;
+  readonly file?: string | null | undefined;
+  readonly line?: number | null | undefined;
+  readonly reason: string;
+}): string {
+  const parts: string[] = [];
+  const target = input.targetLabel?.trim();
+  const selector = input.selector?.trim();
+  if (target && selector && target !== selector) {
+    parts.push(`Target: ${target} (${selector})`);
+  } else if (target || selector) {
+    parts.push(`Target: ${target || selector}`);
+  }
+  const fileLoc = formatShortFileLocation(input.file, input.line);
+  if (fileLoc) {
+    parts.push(`File: ${fileLoc}`);
+  }
+  parts.push(`Reason: ${input.reason}`);
+  return parts.join(" · ");
+}
+
 function postDesignApply(
   environmentHttpBaseUrl: string | null,
   body: Record<string, unknown>,
   onSuccess: (outcome: DesignApplyOutcome) => void,
   authHeaders?: Record<string, string>,
   onError?: (reason: string) => void,
+  diagnosticContext?: DesignApplyDiagnosticContext,
 ): Promise<void> {
+  const action = diagnosticContext?.action ?? formatDesignActionLabel(body.kind);
+  const bodyTarget =
+    body.target && typeof body.target === "object"
+      ? (body.target as {
+          readonly tagName?: string | null;
+          readonly componentName?: string | null;
+          readonly selector?: string | null;
+        })
+      : null;
+  const bodyAt =
+    body.at && typeof body.at === "object"
+      ? (body.at as { readonly file?: string; readonly line?: number })
+      : null;
+  const targetLabel =
+    diagnosticContext?.targetLabel ?? bodyTarget?.componentName ?? bodyTarget?.tagName ?? null;
+  const fallbackSelector = diagnosticContext?.selector ?? bodyTarget?.selector ?? null;
+  const fallbackFile = diagnosticContext?.at?.file ?? bodyAt?.file ?? null;
+  const fallbackLine = diagnosticContext?.at?.line ?? bodyAt?.line ?? null;
+
   if (!environmentHttpBaseUrl) {
     const reason = m(
-      msg("Not connected to your workspace right now, so changes are only shown in the preview."),
+      msg("Not connected to the workspace server, so this edit stays in the live preview only."),
     );
-    onError?.(reason);
+    const description = formatDesignDiagnosticDetails({
+      targetLabel,
+      selector: fallbackSelector,
+      file: fallbackFile,
+      line: fallbackLine,
+      reason,
+    });
+    recordDesignDiagnostic({
+      source: "persist",
+      status: "preview-only",
+      action,
+      targetLabel,
+      selector: fallbackSelector,
+      file: fallbackFile,
+      line: fallbackLine,
+      reason,
+    });
+    onError?.(`${action} (${m(msg("preview only"))}): ${description}`);
     toastManager.add({
       type: "warning",
-      title: m(msg("Shown in preview only")),
-      description: reason,
+      title: `${action}: ${m(msg("preview only"))}`,
+      description,
     });
     return Promise.resolve();
   }
@@ -397,41 +509,79 @@ function postDesignApply(
         selector?: string;
         fallbackReason?: string;
       } | null;
+      const resolvedFile = data?.resolvedAt?.file ?? data?.written?.[0] ?? fallbackFile;
+      const resolvedLine = data?.resolvedAt?.line ?? fallbackLine;
+      const resolvedSelector = data?.selector ?? fallbackSelector;
+
       if (!res.ok || !data?.ok) {
-        const rawReason = data?.reason ?? m(msg("Could not save this change automatically."));
-        recordDesignDiagnostic({
-          source: "persist",
-          message: rawReason,
-          detail: typeof body.kind === "string" ? body.kind : undefined,
-        });
+        const rawReason =
+          data?.reason?.trim() ||
+          (!res.ok
+            ? `Workspace server returned HTTP ${res.status} while saving to disk.`
+            : m(msg("Could not match this element to a writable source file.")));
         const previewOnly =
           data?.status === "unmatched" ||
           data?.status === "skipped" ||
           rawReason.startsWith("Applied live in preview");
-        const friendlyReason = previewOnly
-          ? m(
-              msg(
-                "Couldn't match this element to a project file automatically. Your preview still shows the edit, or you can ask the AI below to apply it.",
-              ),
-            )
-          : `${m(msg("Couldn't save this change automatically:"))} ${rawReason}`;
-        onError?.(friendlyReason);
+        const description = formatDesignDiagnosticDetails({
+          targetLabel,
+          selector: resolvedSelector,
+          file: resolvedFile,
+          line: resolvedLine,
+          reason: rawReason,
+        });
+        recordDesignDiagnostic({
+          source: "persist",
+          status: previewOnly ? "preview-only" : "failed",
+          action,
+          targetLabel,
+          selector: resolvedSelector,
+          file: resolvedFile,
+          line: resolvedLine,
+          reason: rawReason,
+          detail: typeof body.kind === "string" ? body.kind : undefined,
+        });
+        const alertSummary = `${action} (${previewOnly ? m(msg("preview only")) : m(msg("save failed"))}): ${description}`;
+        onError?.(alertSummary);
         toastManager.add({
           type: previewOnly ? "warning" : "error",
-          title: previewOnly ? m(msg("Shown in preview only")) : m(msg("Couldn't save change")),
-          description: friendlyReason,
+          title: previewOnly
+            ? `${action}: ${m(msg("preview only"))}`
+            : `${action}: ${m(msg("could not save to disk"))}`,
+          description,
         });
         return;
       }
       const isCssFallback = data.status === "css-fallback" || data.mode === "css-fallback";
       if (isCssFallback) {
-        const rawPath = data.resolvedAt?.file ?? data.written?.[0] ?? "";
-        const fileName = rawPath.split(/[\\/]/).pop() || rawPath;
-        const details = [fileName, data.selector, data.fallbackReason].filter(Boolean).join(" · ");
+        const fallbackReason =
+          data.fallbackReason?.trim() ||
+          m(
+            msg(
+              "Static JSX match was unavailable, so styles were written to the fallback CSS file.",
+            ),
+          );
+        const description = formatDesignDiagnosticDetails({
+          targetLabel,
+          selector: resolvedSelector,
+          file: resolvedFile,
+          line: resolvedLine,
+          reason: fallbackReason,
+        });
+        recordDesignDiagnostic({
+          source: "persist",
+          status: "css-fallback",
+          action,
+          targetLabel,
+          selector: resolvedSelector,
+          file: resolvedFile,
+          line: resolvedLine,
+          reason: fallbackReason,
+        });
         toastManager.add({
           type: "info",
-          title: m(msg("Saved via CSS fallback")),
-          ...(details ? { description: details } : {}),
+          title: `${action}: ${m(msg("saved via CSS fallback"))}`,
+          description,
         });
       }
       onSuccess({
@@ -444,12 +594,31 @@ function postDesignApply(
         ...(data.fallbackReason !== undefined ? { fallbackReason: data.fallbackReason } : {}),
       });
     } catch (error) {
-      const reason = thrownErrorMessage(error) ?? m(msg("Could not save design edit"));
-      onError?.(reason);
+      const reason =
+        thrownErrorMessage(error) ??
+        m(msg("Network request to the workspace server failed before saving."));
+      const description = formatDesignDiagnosticDetails({
+        targetLabel,
+        selector: fallbackSelector,
+        file: fallbackFile,
+        line: fallbackLine,
+        reason,
+      });
+      recordDesignDiagnostic({
+        source: "persist",
+        status: "failed",
+        action,
+        targetLabel,
+        selector: fallbackSelector,
+        file: fallbackFile,
+        line: fallbackLine,
+        reason,
+      });
+      onError?.(`${action} (${m(msg("save failed"))}): ${description}`);
       toastManager.add({
         type: "error",
-        title: m(msg("Could not save design edit")),
-        description: reason,
+        title: `${action}: ${m(msg("save failed"))}`,
+        description,
       });
     }
   };
@@ -460,19 +629,41 @@ function postDesignApply(
 function normalizeComputedStyles(
   styles:
     | {
+        readonly display?: string | undefined;
+        readonly flexDirection?: string | undefined;
+        readonly flexWrap?: string | undefined;
+        readonly alignItems?: string | undefined;
+        readonly justifyContent?: string | undefined;
+        readonly gridColumns?: number | undefined;
+        readonly fontFamily?: string | undefined;
         readonly fontSize?: string | undefined;
         readonly fontWeight?: string | undefined;
+        readonly lineHeight?: string | undefined;
+        readonly letterSpacing?: string | undefined;
+        readonly textAlign?: string | undefined;
         readonly color?: string | undefined;
         readonly backgroundColor?: string | undefined;
         readonly padding?: string | undefined;
+        readonly paddingX?: string | undefined;
+        readonly paddingY?: string | undefined;
         readonly margin?: string | undefined;
+        readonly marginX?: string | undefined;
+        readonly marginY?: string | undefined;
         readonly gap?: string | undefined;
         readonly borderRadius?: string | undefined;
+        readonly borderWidth?: string | undefined;
+        readonly borderColor?: string | undefined;
+        readonly boxShadow?: string | undefined;
         readonly opacity?: string | undefined;
         readonly width?: string | undefined;
         readonly height?: string | undefined;
+        readonly position?: string | undefined;
+        readonly overflow?: string | undefined;
+        readonly objectFit?: string | undefined;
         readonly translateX?: number | undefined;
         readonly translateY?: number | undefined;
+        readonly scale?: number | undefined;
+        readonly rotate?: number | undefined;
         readonly cssZoom?: number | undefined;
       }
     | null
@@ -480,19 +671,41 @@ function normalizeComputedStyles(
 ): DesignElementComputedStyles | null {
   if (!styles) return null;
   return {
+    ...(styles.display !== undefined ? { display: styles.display } : {}),
+    ...(styles.flexDirection !== undefined ? { flexDirection: styles.flexDirection } : {}),
+    ...(styles.flexWrap !== undefined ? { flexWrap: styles.flexWrap } : {}),
+    ...(styles.alignItems !== undefined ? { alignItems: styles.alignItems } : {}),
+    ...(styles.justifyContent !== undefined ? { justifyContent: styles.justifyContent } : {}),
+    ...(styles.gridColumns !== undefined ? { gridColumns: styles.gridColumns } : {}),
+    ...(styles.fontFamily !== undefined ? { fontFamily: styles.fontFamily } : {}),
     ...(styles.fontSize !== undefined ? { fontSize: styles.fontSize } : {}),
     ...(styles.fontWeight !== undefined ? { fontWeight: styles.fontWeight } : {}),
+    ...(styles.lineHeight !== undefined ? { lineHeight: styles.lineHeight } : {}),
+    ...(styles.letterSpacing !== undefined ? { letterSpacing: styles.letterSpacing } : {}),
+    ...(styles.textAlign !== undefined ? { textAlign: styles.textAlign } : {}),
     ...(styles.color !== undefined ? { color: styles.color } : {}),
     ...(styles.backgroundColor !== undefined ? { backgroundColor: styles.backgroundColor } : {}),
     ...(styles.padding !== undefined ? { padding: styles.padding } : {}),
+    ...(styles.paddingX !== undefined ? { paddingX: styles.paddingX } : {}),
+    ...(styles.paddingY !== undefined ? { paddingY: styles.paddingY } : {}),
     ...(styles.margin !== undefined ? { margin: styles.margin } : {}),
+    ...(styles.marginX !== undefined ? { marginX: styles.marginX } : {}),
+    ...(styles.marginY !== undefined ? { marginY: styles.marginY } : {}),
     ...(styles.gap !== undefined ? { gap: styles.gap } : {}),
     ...(styles.borderRadius !== undefined ? { borderRadius: styles.borderRadius } : {}),
+    ...(styles.borderWidth !== undefined ? { borderWidth: styles.borderWidth } : {}),
+    ...(styles.borderColor !== undefined ? { borderColor: styles.borderColor } : {}),
+    ...(styles.boxShadow !== undefined ? { boxShadow: styles.boxShadow } : {}),
     ...(styles.opacity !== undefined ? { opacity: styles.opacity } : {}),
     ...(styles.width !== undefined ? { width: styles.width } : {}),
     ...(styles.height !== undefined ? { height: styles.height } : {}),
+    ...(styles.position !== undefined ? { position: styles.position } : {}),
+    ...(styles.overflow !== undefined ? { overflow: styles.overflow } : {}),
+    ...(styles.objectFit !== undefined ? { objectFit: styles.objectFit } : {}),
     ...(styles.translateX !== undefined ? { translateX: styles.translateX } : {}),
     ...(styles.translateY !== undefined ? { translateY: styles.translateY } : {}),
+    ...(styles.scale !== undefined ? { scale: styles.scale } : {}),
+    ...(styles.rotate !== undefined ? { rotate: styles.rotate } : {}),
     ...(styles.cssZoom !== undefined ? { cssZoom: styles.cssZoom } : {}),
   };
 }
@@ -542,6 +755,7 @@ export function PreviewView({
   const [designViewportPreset, setDesignViewportPreset] = useState<DesignViewportPreset>("fill");
   const [designGitDiff, setDesignGitDiff] = useState<string>("");
   const [designSaveError, setDesignSaveError] = useState<string | null>(null);
+  const designDiagnostics = useDesignDiagnostics();
   const [showAiDiffPreview, setShowAiDiffPreview] = useState(false);
   const [managedServer, setManagedServer] = useState<{
     readonly status: ManagedPreviewServerStatus;
@@ -720,7 +934,12 @@ export function PreviewView({
   if (!designMode && forceDesignHome) {
     setForceDesignHome(false);
   }
-  const showEmptyState = navStatus._tag === "Idle" || (designMode && forceDesignHome);
+  const fabricCanvasRef = useRef<FabricArtboardHandle | null>(null);
+  const storeActiveArtboard = useDesignActiveArtboard();
+  const urlResolvedArtboard = resolveArtboardFromUrl(url, artboards);
+  const activeArtboard = storeActiveArtboard ?? urlResolvedArtboard;
+  const showEmptyState =
+    (!activeArtboard && navStatus._tag === "Idle") || (designMode && forceDesignHome);
   const serverStreamPending =
     isServerTab && !showEmptyState && !isUnreachable && serverStreamSettledTabId !== runtimeTabId;
   const controller = desktopOverlay?.controller ?? "none";
@@ -735,7 +954,6 @@ export function PreviewView({
           : viewport.width === 390
             ? "mobile"
             : designViewportPreset;
-  const activeArtboard = resolveArtboardFromUrl(url, artboards);
   const isArtboardDesignSession = () =>
     Boolean(activeArtboard ?? getDesignWorkspaceState().activeArtboard) ||
     (typeof url === "string" && url.includes("/api/sandbox-design/artboard-file/"));
@@ -747,12 +965,14 @@ export function PreviewView({
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- syncs project workspace presence and active artboard into shared Design store
   useEffect(() => {
     setDesignHasProjectWorkspace(Boolean(activeWorkspaceRoot));
-    setDesignActiveArtboard(activeArtboard);
+    if (urlResolvedArtboard && !storeActiveArtboard) {
+      setDesignActiveArtboard(urlResolvedArtboard);
+    }
     setDesignHasActiveCanvas(designMode && !showEmptyState);
     if (showEmptyState) {
       clearDesignCanvasDocumentState();
     }
-  }, [activeWorkspaceRoot, activeArtboard, designMode, showEmptyState]);
+  }, [activeWorkspaceRoot, urlResolvedArtboard, storeActiveArtboard, designMode, showEmptyState]);
 
   const browserDefaults = useBrowserDefaults();
   // IPC interprets undefined profile ids as all profiles.
@@ -1582,8 +1802,6 @@ export function PreviewView({
       lastArtboardId: artboard.id,
     });
     setDesignActiveArtboard(artboard);
-    const fullUrl = designEndpointUrl(environmentHttpBaseUrl, artboard.url);
-    void handleOpenServerUrl(fullUrl);
   });
 
   const createAndOpenArtboard = useEffectEvent(
@@ -1743,22 +1961,57 @@ export function PreviewView({
             ),
           );
           if (!res.ok) {
-            setDesignSaveError(
-              gt`Couldn't save changes to "${{ name: artboard.title }}". Try again or check if the app server is running.`,
-            );
+            const errorBody = (await res.json().catch(() => null)) as {
+              error?: string;
+              reason?: string;
+            } | null;
+            const reason =
+              errorBody?.error?.trim() ||
+              errorBody?.reason?.trim() ||
+              `Workspace server returned HTTP ${res.status} while writing artboard HTML to disk.`;
+            const description = formatDesignDiagnosticDetails({
+              targetLabel: artboard.title,
+              file: artboard.fileName,
+              reason,
+            });
+            setDesignSaveError(gt`Artboard save (failed): ${{ description }}`);
             recordDesignDiagnostic({
               source: "artboard",
-              message: gt`Failed to save artboard ${artboard.fileName} (${res.status})`,
+              status: "failed",
+              action: "Artboard save",
+              targetLabel: artboard.title,
+              file: artboard.fileName,
+              reason,
+            });
+            toastManager.add({
+              type: "error",
+              title: gt`Artboard save: could not write to disk`,
+              description,
             });
           }
         } catch (error) {
-          setDesignSaveError(
-            gt`Couldn't save changes to "${{ name: artboard.title }}" because the connection was interrupted.`,
-          );
+          const reason =
+            error instanceof Error && error.message
+              ? error.message
+              : gt`Connection to the workspace server was interrupted before saving.`;
+          const description = formatDesignDiagnosticDetails({
+            targetLabel: artboard.title,
+            file: artboard.fileName,
+            reason,
+          });
+          setDesignSaveError(gt`Artboard save (failed): ${{ description }}`);
           recordDesignDiagnostic({
             source: "artboard",
-            message: gt`Failed to save artboard ${artboard.fileName}`,
-            detail: error instanceof Error ? error.message : String(error),
+            status: "failed",
+            action: "Artboard save",
+            targetLabel: artboard.title,
+            file: artboard.fileName,
+            reason,
+          });
+          toastManager.add({
+            type: "error",
+            title: gt`Artboard save: failed`,
+            description,
           });
         }
       };
@@ -1771,6 +2024,16 @@ export function PreviewView({
   const exportActiveArtboard = useEffectEvent(async (format: DesignArtboardExportFormat) => {
     const target = activeArtboard ?? getDesignWorkspaceState().activeArtboard;
     if (!environmentHttpBaseUrl || !target) return;
+    if (format === "png" && fabricCanvasRef.current) {
+      const dataUrl = fabricCanvasRef.current.exportPng();
+      if (dataUrl) {
+        const link = document.createElement("a");
+        link.href = dataUrl;
+        link.download = `${target.slug || "artboard"}.png`;
+        link.click();
+        return;
+      }
+    }
     try {
       const res = await fetch(
         designEndpointUrl(environmentHttpBaseUrl, "/api/sandbox-design/artboards/export"),
@@ -1794,10 +2057,26 @@ export function PreviewView({
         error?: string;
       } | null;
       if (!res.ok || !data?.ok || !data.dataBase64 || !data.fileName) {
+        const reason =
+          data?.error?.trim() ||
+          `Server returned HTTP ${res.status} while exporting artboard as ${format.toUpperCase()}.`;
+        const description = formatDesignDiagnosticDetails({
+          targetLabel: target.title,
+          file: target.fileName,
+          reason,
+        });
+        recordDesignDiagnostic({
+          source: "artboard",
+          status: "failed",
+          action: "Artboard export",
+          targetLabel: target.title,
+          file: target.fileName,
+          reason,
+        });
         toastManager.add({
           type: "error",
-          title: gt`Export failed`,
-          description: data?.error ?? gt`Could not export this artboard.`,
+          title: gt`Artboard export: failed`,
+          description,
         });
         return;
       }
@@ -1819,13 +2098,35 @@ export function PreviewView({
         type: "success",
         title: gt`Exported ${{ fileName: data.fileName }}`,
       });
-    } catch {
-      toastManager.add({ type: "error", title: gt`Export failed` });
+    } catch (error) {
+      const reason =
+        error instanceof Error && error.message
+          ? error.message
+          : gt`Unexpected error while exporting artboard.`;
+      const description = formatDesignDiagnosticDetails({
+        targetLabel: target.title,
+        file: target.fileName,
+        reason,
+      });
+      recordDesignDiagnostic({
+        source: "artboard",
+        status: "failed",
+        action: "Artboard export",
+        targetLabel: target.title,
+        file: target.fileName,
+        reason,
+      });
+      toastManager.add({
+        type: "error",
+        title: gt`Artboard export: failed`,
+        description,
+      });
     }
   });
 
   const openManagedServerUrl = useEffectEvent((targetUrl: string) => {
     setForceDesignHome(false);
+    setDesignActiveArtboard(null);
     setUserRequestedServerStartRoot(null);
     writeDesignTargetState(designTargetScopeKey, {
       lastTarget: "app",
@@ -2066,16 +2367,34 @@ export function PreviewView({
   } | null>(null);
   const [designSelectedSiblingLayout, setDesignSelectedSiblingLayout] =
     useState<DesignSiblingLayout | null>(null);
+  const [designCrossContainerDrop, setDesignCrossContainerDrop] =
+    useState<DesignCrossContainerDropPreview | null>(null);
+  const blockDragPreviewTimerRef = useRef<number>(0);
+  const blockDragPreviewTrailingRef = useRef<number | null>(null);
+  const blockDragPreviewPendingRef = useRef<{ readonly x: number; readonly y: number } | null>(
+    null,
+  );
+  const blockDragPreviewSeqRef = useRef<number>(0);
 
   const pickRequestSeqRef = useRef(0);
 
   const clearDesignSelection = useEffectEvent(() => {
     pickRequestSeqRef.current += 1;
+    blockDragPreviewSeqRef.current += 1;
+    blockDragPreviewPendingRef.current = null;
+    if (blockDragPreviewTrailingRef.current !== null) {
+      window.clearTimeout(blockDragPreviewTrailingRef.current);
+      blockDragPreviewTrailingRef.current = null;
+    }
+    if (activeArtboard && fabricCanvasRef.current) {
+      fabricCanvasRef.current.clearSelection();
+    }
     setInlineTextEdit(null);
     setSelectedDesignSource(null);
     setDesignHoverBox(null);
     setDesignSelectedBox(null);
     setDesignSelectedSiblingLayout(null);
+    setDesignCrossContainerDrop(null);
     setDesignSelectedElement(null);
   });
 
@@ -2332,6 +2651,10 @@ export function PreviewView({
 
   const handleServerDesignSelectLayer = useEffectEvent((selector: string) => {
     if (!selector) return;
+    if (activeArtboard && fabricCanvasRef.current) {
+      fabricCanvasRef.current.selectLayer(selector);
+      return;
+    }
     if (isNativeDesktopDesign && previewBridge?.design && runtimeTabId) {
       void previewBridge.design
         .selectElement(runtimeTabId, selector)
@@ -2543,16 +2866,20 @@ export function PreviewView({
         | "css"
         | "text"
         | "reorder-sibling"
+        | "move-element"
         | "lock"
         | "hide"
         | "duplicate"
         | "delete"
+        | "remove-class"
         | "image"
         | "insert";
       readonly css?: Record<string, string>;
       readonly text?: string;
+      readonly className?: string;
       readonly direction?: "up" | "down";
       readonly toIndex?: number;
+      readonly targetSelector?: string;
       readonly locked?: boolean;
       readonly hidden?: boolean;
       readonly imageSrc?: string;
@@ -2569,6 +2896,17 @@ export function PreviewView({
         readonly text: string | null;
         readonly source: SourceLocation | null;
       }) => void;
+      readonly onMoved?: (move: {
+        readonly newSelector: string | null;
+        readonly anchorSelector: string | null;
+        readonly anchorTagName: string | null;
+        readonly anchorComponentName: string | null;
+        readonly anchorClassName: string | null;
+        readonly anchorText: string | null;
+        readonly anchorSource: SourceLocation | null;
+        readonly place: "before" | "after" | "inside";
+        readonly previousParentSelector: string | null;
+      }) => void;
     },
   ) => {
     if (!selector && body.kind !== "insert") return;
@@ -2579,9 +2917,11 @@ export function PreviewView({
         readonly ok?: boolean;
         readonly deleted?: boolean;
         readonly selector?: string | null;
+        readonly breadcrumb?: ReadonlyArray<string> | null;
         readonly label?: string | null;
         readonly displayName?: string | null;
         readonly tagName?: string | null;
+        readonly className?: string | null;
         readonly rect?: {
           readonly left: number;
           readonly top: number;
@@ -2596,9 +2936,12 @@ export function PreviewView({
         readonly imageSrc?: string | null;
         readonly anchorSelector?: string | null;
         readonly anchorTagName?: string | null;
+        readonly anchorComponentName?: string | null;
         readonly anchorClassName?: string | null;
         readonly anchorText?: string | null;
         readonly anchorSource?: SourceLocation | null;
+        readonly resolvedPlace?: "before" | "after" | "inside" | undefined;
+        readonly previousParentSelector?: string | null;
         readonly previousHtml?: string;
         readonly documentHtml?: string;
       } | null,
@@ -2664,12 +3007,20 @@ export function PreviewView({
         return;
       }
       if (cur) {
+        const nextBreadcrumb =
+          data.breadcrumb && data.breadcrumb.length > 0
+            ? data.breadcrumb
+            : typeof data.selector === "string" && data.selector.length > 0
+              ? data.selector.split(" > ").filter(Boolean)
+              : undefined;
         setDesignSelectedElement({
           ...cur,
           ...(data.selector !== undefined ? { selector: data.selector } : {}),
+          ...(nextBreadcrumb !== undefined ? { breadcrumb: nextBreadcrumb } : {}),
           ...(data.label !== undefined && data.label !== null ? { label: data.label } : {}),
           ...(data.displayName !== undefined ? { displayName: data.displayName } : {}),
           ...(data.tagName !== undefined ? { tagName: data.tagName } : {}),
+          ...(data.className !== undefined ? { className: data.className } : {}),
           ...(data.computedStyles !== undefined ? { computedStyles: data.computedStyles } : {}),
           ...(data.textContent !== undefined ? { textContent: data.textContent } : {}),
           ...(data.locked !== undefined ? { locked: data.locked } : {}),
@@ -2677,8 +3028,22 @@ export function PreviewView({
           ...(data.imageSrc !== undefined ? { imageSrc: data.imageSrc } : {}),
         });
       }
+      if (body.kind === "move-element") {
+        callbacks?.onMoved?.({
+          newSelector: data.selector ?? null,
+          anchorSelector: data.anchorSelector ?? null,
+          anchorTagName: data.anchorTagName ?? null,
+          anchorComponentName: data.anchorComponentName ?? null,
+          anchorClassName: data.anchorClassName ?? null,
+          anchorText: data.anchorText ?? null,
+          anchorSource: data.anchorSource ?? null,
+          place: data.resolvedPlace ?? body.place ?? "inside",
+          previousParentSelector: data.previousParentSelector ?? null,
+        });
+      }
       if (
         body.kind === "reorder-sibling" ||
+        body.kind === "move-element" ||
         body.kind === "duplicate" ||
         body.kind === "lock" ||
         body.kind === "hide"
@@ -2695,6 +3060,12 @@ export function PreviewView({
       (nativeKind === "css" ||
         nativeKind === "text" ||
         nativeKind === "reorder-sibling" ||
+        nativeKind === "move-element" ||
+        nativeKind === "lock" ||
+        nativeKind === "hide" ||
+        nativeKind === "duplicate" ||
+        nativeKind === "delete" ||
+        nativeKind === "remove-class" ||
         nativeKind === "insert")
     ) {
       const insertHtml =
@@ -2714,14 +3085,19 @@ export function PreviewView({
         .then((data) =>
           applyMutationResponse({
             ok: data.ok,
+            ...(data.deleted !== undefined ? { deleted: data.deleted } : {}),
             ...(data.selector !== undefined ? { selector: data.selector } : {}),
+            ...(data.breadcrumb !== undefined ? { breadcrumb: data.breadcrumb } : {}),
             ...(data.label !== undefined ? { label: data.label } : {}),
             ...(data.displayName !== undefined ? { displayName: data.displayName } : {}),
             ...(data.tagName !== undefined ? { tagName: data.tagName } : {}),
+            ...(data.className !== undefined ? { className: data.className } : {}),
             ...(data.computedStyles !== undefined
               ? { computedStyles: normalizeComputedStyles(data.computedStyles) }
               : {}),
             ...(data.textContent !== undefined ? { textContent: data.textContent } : {}),
+            ...(data.locked !== undefined ? { locked: data.locked } : {}),
+            ...(data.hidden !== undefined ? { hidden: data.hidden } : {}),
             ...(data.previousHtml !== undefined ? { previousHtml: data.previousHtml } : {}),
             ...(data.documentHtml !== undefined ? { documentHtml: data.documentHtml } : {}),
           }),
@@ -2748,11 +3124,14 @@ export function PreviewView({
         if (!res.ok) return;
         const data = (await res.json().catch(() => null)) as {
           ok?: boolean;
+          reason?: string;
           deleted?: boolean;
           selector?: string | null;
+          breadcrumb?: ReadonlyArray<string> | null;
           label?: string | null;
           displayName?: string | null;
           tagName?: string | null;
+          className?: string | null;
           rect?: {
             readonly left: number;
             readonly top: number;
@@ -2767,12 +3146,29 @@ export function PreviewView({
           imageSrc?: string | null;
           anchorSelector?: string | null;
           anchorTagName?: string | null;
+          anchorComponentName?: string | null;
           anchorClassName?: string | null;
           anchorText?: string | null;
           anchorSource?: SourceLocation | null;
+          resolvedPlace?: "before" | "after" | "inside" | undefined;
+          previousParentSelector?: string | null;
           previousHtml?: string;
           documentHtml?: string;
         } | null;
+        if (data && !data.ok && data.reason) {
+          const action = formatDesignActionLabel(body.kind === "css" ? "style" : body.kind);
+          const cur = getDesignWorkspaceState().selectedElement;
+          recordDesignDiagnostic({
+            source: "preview",
+            status: "failed",
+            action,
+            targetLabel: cur?.displayName ?? cur?.label ?? cur?.tagName ?? null,
+            selector: targetSelector,
+            file: cur?.source?.file ?? null,
+            line: cur?.source?.line ?? null,
+            reason: data.reason,
+          });
+        }
         applyMutationResponse(data);
       })
       .catch(() => undefined);
@@ -2789,12 +3185,35 @@ export function PreviewView({
     selector: el.selector ?? null,
   });
 
-  const notifyPreviewOnlyNoWorkspace = () => {
-    const description = gt`No project folder is open, so your edits stay in this preview only.`;
-    setDesignSaveError(description);
+  const notifyPreviewOnlyNoWorkspace = (context?: {
+    readonly action?: string | undefined;
+    readonly targetLabel?: string | null | undefined;
+    readonly selector?: string | null | undefined;
+    readonly at?: SourceLocation | null | undefined;
+  }) => {
+    const action = context?.action ?? "Design edit";
+    const reason = gt`No project folder is open, so edits stay in the live preview only.`;
+    const description = formatDesignDiagnosticDetails({
+      targetLabel: context?.targetLabel,
+      selector: context?.selector,
+      file: context?.at?.file ?? null,
+      line: context?.at?.line ?? null,
+      reason,
+    });
+    recordDesignDiagnostic({
+      source: "persist",
+      status: "preview-only",
+      action,
+      targetLabel: context?.targetLabel,
+      selector: context?.selector,
+      file: context?.at?.file ?? null,
+      line: context?.at?.line ?? null,
+      reason,
+    });
+    setDesignSaveError(`${action} (${gt`preview only`}): ${description}`);
     toastManager.add({
       type: "warning",
-      title: gt`Shown in preview only`,
+      title: `${action}: ${gt`preview only`}`,
       description,
     });
   };
@@ -2840,13 +3259,46 @@ export function PreviewView({
     },
   );
 
-  const handleDesignReorderBlocked = useEffectEvent((reason: string) => {
-    setDesignSaveError(reason);
-    toastManager.add({
-      type: "info",
-      title: reason,
-    });
-  });
+  const handleDesignReorderBlocked = useEffectEvent(
+    (
+      reason: string,
+      context?: {
+        readonly targetLabel?: string | null | undefined;
+        readonly selector?: string | null | undefined;
+        readonly at?: SourceLocation | null | undefined;
+      },
+    ) => {
+      const cur = getDesignWorkspaceState().selectedElement ?? selectedDesignElement;
+      const targetLabel =
+        context?.targetLabel ?? cur?.displayName ?? cur?.label ?? cur?.tagName ?? null;
+      const selector = context?.selector ?? cur?.selector ?? null;
+      const file = context?.at?.file ?? cur?.source?.file ?? null;
+      const line = context?.at?.line ?? cur?.source?.line ?? null;
+      const description = formatDesignDiagnosticDetails({
+        targetLabel,
+        selector,
+        file,
+        line,
+        reason,
+      });
+      recordDesignDiagnostic({
+        source: "preview",
+        status: "blocked",
+        action: "Drag & drop",
+        targetLabel,
+        selector,
+        file,
+        line,
+        reason,
+      });
+      setDesignSaveError(gt`Drag & drop (blocked): ${{ description }}`);
+      toastManager.add({
+        type: "warning",
+        title: gt`Drag & drop: blocked`,
+        description,
+      });
+    },
+  );
 
   const applyDesignBlockReorder = useEffectEvent(
     (
@@ -2877,7 +3329,12 @@ export function PreviewView({
         return;
       }
       if (!activeWorkspaceRoot) {
-        notifyPreviewOnlyNoWorkspace();
+        notifyPreviewOnlyNoWorkspace({
+          action: "Drag & drop",
+          targetLabel: el.displayName ?? el.label ?? el.tagName ?? null,
+          selector: el.selector ?? null,
+          at,
+        });
         return;
       }
       postDesignApply(
@@ -2909,18 +3366,247 @@ export function PreviewView({
             mutateDesignPreview(currentSelector, { kind: "reorder-sibling", toIndex: fromIndex });
           }
         },
+        {
+          action: "Drag & drop",
+          targetLabel: el.displayName ?? el.label ?? el.tagName ?? null,
+          selector: el.selector ?? null,
+          at,
+        },
+      );
+    },
+  );
+
+  const applyDesignCrossContainerMove = useEffectEvent(
+    (input: {
+      readonly fromEl: NonNullable<ReturnType<typeof getDesignWorkspaceState>["selectedElement"]>;
+      readonly toTarget: {
+        readonly componentName?: string | null;
+        readonly tagName: string;
+        readonly className?: string | null;
+        readonly alt?: string | null;
+        readonly textPreview?: string | null;
+        readonly selector?: string | null;
+      };
+      readonly toAt: SourceLocation | null;
+      readonly place: "before" | "after" | "inside";
+      readonly previousParentSelector?: string | null | undefined;
+      readonly fromIndex?: number | undefined;
+      readonly previousHtml?: string | undefined;
+      readonly documentHtml?: string | undefined;
+    }) => {
+      const fromAt = input.fromEl.source ?? selectedDesignSource;
+      setSelectedDesignSource(null);
+      const summary = `move block ${input.place} ${input.toTarget.tagName}`;
+      if (isArtboardDesignSession()) {
+        const currentArtboard = activeArtboard ?? getDesignWorkspaceState().activeArtboard;
+        if (input.documentHtml && currentArtboard) {
+          void saveArtboardHtmlContent(currentArtboard, input.documentHtml);
+          if (input.previousHtml && input.previousHtml !== input.documentHtml) {
+            pushDesignEditHistory({
+              summary: humanizeDesignChange(
+                summary,
+                input.fromEl.displayName ?? input.fromEl.label ?? input.fromEl.tagName ?? null,
+              ),
+              files: [
+                {
+                  path: `__artboard__:${currentArtboard.scope}:${currentArtboard.fileName}`,
+                  before: input.previousHtml,
+                  after: input.documentHtml,
+                },
+              ],
+            });
+          }
+        }
+        const elementLabel = input.fromEl.displayName ?? input.fromEl.label ?? undefined;
+        recordVisualEdit({
+          file: currentArtboard?.fileName ?? "artboard",
+          line: 1,
+          summary,
+          technicalSummary: summary,
+          ...(elementLabel ? { elementLabel } : {}),
+        });
+        return;
+      }
+      if (!activeWorkspaceRoot) {
+        notifyPreviewOnlyNoWorkspace({
+          action: "Drag & drop",
+          targetLabel:
+            input.fromEl.displayName ?? input.fromEl.label ?? input.fromEl.tagName ?? null,
+          selector: input.fromEl.selector ?? null,
+          at: fromAt,
+        });
+        return;
+      }
+      postDesignApply(
+        environmentHttpBaseUrl,
+        {
+          kind: "move",
+          workspaceRoot: activeWorkspaceRoot,
+          ...(url ? { previewUrl: url } : {}),
+          ...(fromAt ? { from: { file: fromAt.file, line: fromAt.line, col: fromAt.col } } : {}),
+          fromTarget: buildDesignTarget(input.fromEl),
+          ...(input.toAt
+            ? { to: { file: input.toAt.file, line: input.toAt.line, col: input.toAt.col } }
+            : {}),
+          toTarget: input.toTarget,
+          place: input.place,
+        },
+        (outcome) =>
+          recordDesignPersistOutcome(
+            summary,
+            fromAt,
+            outcome,
+            false,
+            true,
+            input.fromEl.displayName ?? input.fromEl.label ?? input.fromEl.tagName ?? null,
+          ),
+        designAuthHeaders,
+        (reason) => {
+          setDesignSaveError(reason);
+          const currentSelector =
+            getDesignWorkspaceState().selectedElement?.selector ?? input.fromEl.selector;
+          if (currentSelector && input.previousParentSelector) {
+            mutateDesignPreview(currentSelector, {
+              kind: "move-element",
+              targetSelector: input.previousParentSelector,
+              place: "inside",
+              ...(input.fromIndex !== undefined ? { toIndex: input.fromIndex } : {}),
+            });
+          }
+        },
+        {
+          action: "Drag & drop",
+          targetLabel:
+            input.fromEl.displayName ?? input.fromEl.label ?? input.fromEl.tagName ?? null,
+          selector: input.fromEl.selector ?? null,
+          at: fromAt,
+        },
+      );
+    },
+  );
+
+  const fetchServerDesignBlockDragPreview = useEffectEvent(
+    (point: { readonly x: number; readonly y: number }) => {
+      const el = getDesignWorkspaceState().selectedElement ?? selectedDesignElement;
+      if (!el?.selector || !environmentHttpBaseUrl || !snapshot) return;
+      blockDragPreviewTimerRef.current = performance.now();
+      const seq = ++blockDragPreviewSeqRef.current;
+      void fetch(
+        designEndpointUrl(environmentHttpBaseUrl, "/api/sandbox-design/preview-edit"),
+        designFetchInit(
+          {
+            threadId: threadRef.threadId,
+            tabId: snapshot.tabId,
+            selector: el.selector,
+            kind: "preview-move-drop",
+            dropX: point.x,
+            dropY: point.y,
+          },
+          designAuthHeaders,
+        ),
+      )
+        .then(async (res) => {
+          if (!res.ok || blockDragPreviewSeqRef.current !== seq) return;
+          const data = (await res.json().catch(() => null)) as {
+            ok?: boolean;
+            dropPreview?: DesignCrossContainerDropPreview | null;
+          } | null;
+          if (blockDragPreviewSeqRef.current !== seq) return;
+          setDesignCrossContainerDrop(data?.ok ? (data.dropPreview ?? null) : null);
+        })
+        .catch(() => undefined);
+    },
+  );
+
+  const handleServerDesignBlockDragMove = useEffectEvent(
+    (point: { readonly x: number; readonly y: number } | null) => {
+      if (!point) {
+        blockDragPreviewSeqRef.current += 1;
+        blockDragPreviewPendingRef.current = null;
+        if (blockDragPreviewTrailingRef.current !== null) {
+          window.clearTimeout(blockDragPreviewTrailingRef.current);
+          blockDragPreviewTrailingRef.current = null;
+        }
+        setDesignCrossContainerDrop(null);
+        return;
+      }
+      const elapsed = performance.now() - blockDragPreviewTimerRef.current;
+      if (elapsed >= 75) {
+        blockDragPreviewPendingRef.current = null;
+        if (blockDragPreviewTrailingRef.current !== null) {
+          window.clearTimeout(blockDragPreviewTrailingRef.current);
+          blockDragPreviewTrailingRef.current = null;
+        }
+        fetchServerDesignBlockDragPreview(point);
+        return;
+      }
+      blockDragPreviewPendingRef.current = point;
+      if (blockDragPreviewTrailingRef.current === null) {
+        blockDragPreviewTrailingRef.current = window.setTimeout(
+          () => {
+            blockDragPreviewTrailingRef.current = null;
+            const pending = blockDragPreviewPendingRef.current;
+            blockDragPreviewPendingRef.current = null;
+            if (pending) {
+              fetchServerDesignBlockDragPreview(pending);
+            }
+          },
+          Math.max(10, 75 - elapsed),
+        );
+      }
+    },
+  );
+
+  const handleServerDesignBlockMove = useEffectEvent(
+    (move: { readonly dropX: number; readonly dropY: number }) => {
+      blockDragPreviewSeqRef.current += 1;
+      setDesignCrossContainerDrop(null);
+      const el = getDesignWorkspaceState().selectedElement ?? selectedDesignElement;
+      if (!el?.selector) return;
+      const preMoveEl = { ...el };
+      const fromIndex = designSelectedSiblingLayout?.fromIndex;
+      mutateDesignPreview(
+        el.selector,
+        {
+          kind: "move-element",
+          dropX: move.dropX,
+          dropY: move.dropY,
+        },
+        {
+          onMoved: (moved) => {
+            if (!moved.anchorTagName && !moved.anchorSelector) return;
+            applyDesignCrossContainerMove({
+              fromEl: preMoveEl,
+              toTarget: {
+                componentName: moved.anchorComponentName,
+                tagName: moved.anchorTagName || "div",
+                className: moved.anchorClassName,
+                textPreview: moved.anchorText,
+                selector: moved.anchorSelector,
+              },
+              toAt: moved.anchorSource,
+              place: moved.place,
+              previousParentSelector: moved.previousParentSelector,
+              fromIndex,
+            });
+          },
+        },
       );
     },
   );
 
   const handleNativeDesktopDragCommit = useEffectEvent(
     (payload: {
-      readonly kind?: "translate" | "reorder" | "reorder-blocked" | undefined;
+      readonly kind?: "translate" | "reorder" | "reorder-blocked" | "move" | undefined;
       readonly selector: string;
       readonly translateX: number;
       readonly translateY: number;
       readonly fromIndex?: number | undefined;
       readonly toIndex?: number | undefined;
+      readonly place?: "before" | "after" | "inside" | undefined;
+      readonly targetSelector?: string | undefined;
+      readonly targetElement?: Omit<ServerPickedDesignElement, "rect"> | undefined;
+      readonly previousParentSelector?: string | undefined;
       readonly blockedReason?: string | undefined;
       readonly previousHtml?: string | undefined;
       readonly documentHtml?: string | undefined;
@@ -2929,8 +3615,50 @@ export function PreviewView({
       if (payload.kind === "reorder-blocked") {
         handleDesignReorderBlocked(
           payload.blockedReason ??
-            gt`This item comes from a repeated list, so it can't be dragged to a new spot directly. You can still restyle it, or ask the AI below to change the list order.`,
+            gt`This element is rendered inside a repeated list (.map()), so reordering it in JSX cannot be saved automatically. You can still restyle it here, or ask AI to reorder the list data.`,
+          {
+            targetLabel:
+              payload.element.displayName ?? payload.element.label ?? payload.element.tagName,
+            selector: payload.selector,
+            at: payload.element.source ?? null,
+          },
         );
+        return;
+      }
+      if (payload.kind === "move" && payload.targetElement && payload.place) {
+        const preMoveTarget = {
+          source: payload.element.source,
+          label: payload.element.label,
+          displayName: payload.element.displayName ?? null,
+          componentName: payload.element.componentName ?? null,
+          textContent: payload.element.textContent ?? null,
+          computedStyles: payload.element.computedStyles ?? null,
+          tagName: payload.element.tagName,
+          className: payload.element.className,
+          alt: payload.element.alt ?? null,
+          selector: payload.selector,
+          ...(payload.element.breadcrumb.length > 0
+            ? { breadcrumb: payload.element.breadcrumb }
+            : {}),
+        };
+        applyPickedElement({ ...payload.element, rect: null });
+        applyDesignCrossContainerMove({
+          fromEl: preMoveTarget,
+          toTarget: {
+            componentName: payload.targetElement.componentName ?? null,
+            tagName: payload.targetElement.tagName || "div",
+            className: payload.targetElement.className ?? null,
+            alt: payload.targetElement.alt ?? null,
+            textPreview: payload.targetElement.textContent ?? null,
+            selector: payload.targetSelector ?? payload.targetElement.selector ?? null,
+          },
+          toAt: payload.targetElement.source ?? null,
+          place: payload.place,
+          previousParentSelector: payload.previousParentSelector,
+          fromIndex: payload.fromIndex,
+          previousHtml: payload.previousHtml,
+          documentHtml: payload.documentHtml,
+        });
         return;
       }
       if (
@@ -2992,7 +3720,12 @@ export function PreviewView({
         return;
       }
       if (!activeWorkspaceRoot) {
-        notifyPreviewOnlyNoWorkspace();
+        notifyPreviewOnlyNoWorkspace({
+          action: "Drag & drop",
+          targetLabel: el.displayName ?? el.label ?? el.tagName ?? null,
+          selector: el.selector ?? null,
+          at: el.source ?? selectedDesignSource,
+        });
         return;
       }
       const summary = `move (${payload.translateX}px, ${payload.translateY}px)`;
@@ -3023,6 +3756,12 @@ export function PreviewView({
           ),
         designAuthHeaders,
         setDesignSaveError,
+        {
+          action: "Drag & drop",
+          targetLabel: el.displayName ?? el.label ?? el.tagName ?? null,
+          selector: el.selector ?? null,
+          at,
+        },
       );
     },
   );
@@ -3060,12 +3799,21 @@ export function PreviewView({
     });
     const unsubDrag = designApi.onDragCommit((eventTabId, payload) => {
       if (eventTabId !== runtimeTabId) return;
+      const { targetElement, ...rest } = payload;
       handleNativeDesktopDragCommit({
-        ...payload,
+        ...rest,
         element: {
           ...payload.element,
           computedStyles: normalizeComputedStyles(payload.element.computedStyles),
         },
+        ...(targetElement
+          ? {
+              targetElement: {
+                ...targetElement,
+                computedStyles: normalizeComputedStyles(targetElement.computedStyles),
+              },
+            }
+          : {}),
       });
     });
     return () => {
@@ -3087,6 +3835,18 @@ export function PreviewView({
       toastManager.add({ type: "info", title: gt`Layer is locked. Unlock it to edit.` });
       return;
     }
+    if (activeArtboard && fabricCanvasRef.current) {
+      fabricCanvasRef.current.applyCss(css);
+      const elementLabel = el.displayName ?? el.label ?? el.tagName ?? null;
+      recordVisualEdit({
+        file: activeArtboard.fileName,
+        line: 1,
+        summary: humanizeDesignChange(summary, elementLabel),
+        technicalSummary: summary,
+        ...(elementLabel ? { elementLabel } : {}),
+      });
+      return;
+    }
     mutateDesignPreview(el.selector, { kind: "css", css });
     const currentArtboard = activeArtboard ?? getDesignWorkspaceState().activeArtboard;
     const elementLabel = el.displayName ?? el.label ?? el.tagName ?? null;
@@ -3102,7 +3862,12 @@ export function PreviewView({
     }
     const at = el.source ?? selectedDesignSource;
     if (!activeWorkspaceRoot) {
-      notifyPreviewOnlyNoWorkspace();
+      notifyPreviewOnlyNoWorkspace({
+        action: "Style edit",
+        targetLabel: elementLabel,
+        selector: el.selector ?? null,
+        at,
+      });
       return;
     }
     postDesignApply(
@@ -3118,6 +3883,12 @@ export function PreviewView({
       (outcome) => recordDesignPersistOutcome(summary, at, outcome, true, false, elementLabel),
       designAuthHeaders,
       setDesignSaveError,
+      {
+        action: "Style edit",
+        targetLabel: elementLabel,
+        selector: el.selector ?? null,
+        at,
+      },
     );
   };
 
@@ -3132,6 +3903,19 @@ export function PreviewView({
       return;
     }
     const previousText = el.textContent ?? null;
+    if (activeArtboard && fabricCanvasRef.current) {
+      fabricCanvasRef.current.applyText(nextText);
+      const summary = `edit text -> "${nextText.slice(0, 40)}"`;
+      const elementLabel = el.displayName ?? el.label ?? el.tagName ?? null;
+      recordVisualEdit({
+        file: activeArtboard.fileName,
+        line: 1,
+        summary: humanizeDesignChange(summary, elementLabel),
+        technicalSummary: summary,
+        ...(elementLabel ? { elementLabel } : {}),
+      });
+      return;
+    }
     mutateDesignPreview(el.selector, { kind: "text", text: nextText });
     const summary = `edit text -> "${nextText.slice(0, 40)}"`;
     const currentArtboard = activeArtboard ?? getDesignWorkspaceState().activeArtboard;
@@ -3148,7 +3932,12 @@ export function PreviewView({
     }
     const at = el.source ?? selectedDesignSource;
     if (!activeWorkspaceRoot) {
-      notifyPreviewOnlyNoWorkspace();
+      notifyPreviewOnlyNoWorkspace({
+        action: "Inline text",
+        targetLabel: elementLabel,
+        selector: el.selector ?? null,
+        at,
+      });
       return;
     }
     postDesignApply(
@@ -3165,7 +3954,70 @@ export function PreviewView({
       (outcome) => recordDesignPersistOutcome(summary, at, outcome, false, true, elementLabel),
       designAuthHeaders,
       setDesignSaveError,
+      {
+        action: "Inline text",
+        targetLabel: elementLabel,
+        selector: el.selector ?? null,
+        at,
+      },
     );
+  };
+
+  const applyDesignRemoveClass = (token: string) => {
+    const trimmed = token.trim();
+    const el = selectedDesignElement;
+    if (!el || !trimmed) return;
+    const at = effectiveDesignSource;
+    mutateDesignPreview(el.selector, { kind: "remove-class", className: trimmed });
+    const summary = `remove-class -> ${trimmed}`;
+    const elementLabel = el.displayName ?? el.label ?? undefined;
+    if (isArtboardDesignSession()) {
+      recordVisualEdit({
+        file: (activeArtboard ?? getDesignWorkspaceState().activeArtboard)?.fileName ?? "artboard",
+        line: 1,
+        summary: humanizeDesignChange(summary, elementLabel),
+        technicalSummary: summary,
+        ...(elementLabel ? { elementLabel } : {}),
+      });
+      return;
+    }
+    if (!activeWorkspaceRoot) {
+      notifyPreviewOnlyNoWorkspace({
+        action: "Remove class",
+        targetLabel: elementLabel ?? el.tagName ?? null,
+        selector: el.selector ?? null,
+        at,
+      });
+      return;
+    }
+    postDesignApply(
+      environmentHttpBaseUrl,
+      {
+        kind: "remove-class",
+        workspaceRoot: activeWorkspaceRoot,
+        ...(url ? { previewUrl: url } : {}),
+        ...(at ? { at: { file: at.file, line: at.line, col: at.col } } : {}),
+        target: buildDesignTarget(el),
+        className: trimmed,
+      },
+      (outcome) => recordDesignPersistOutcome(summary, at, outcome, false, false, elementLabel),
+      designAuthHeaders,
+      setDesignSaveError,
+      {
+        action: "Remove class",
+        targetLabel: elementLabel ?? el.tagName ?? null,
+        selector: el.selector ?? null,
+        at,
+      },
+    );
+  };
+
+  const selectDesignParent = () => {
+    const selector = selectedDesignElement?.selector;
+    if (!selector || !selector.includes(" > ")) return;
+    const parentSelector = selector.split(" > ").slice(0, -1).join(" > ").trim();
+    if (!parentSelector) return;
+    handleServerDesignSelectLayer(parentSelector);
   };
 
   const applyDesignReorder = (direction: "up" | "down") => {
@@ -3177,6 +4029,18 @@ export function PreviewView({
     const at = el.source ?? selectedDesignSource;
     const elementLabel = el.displayName ?? el.label ?? el.tagName ?? null;
     setSelectedDesignSource(null);
+    if (activeArtboard && fabricCanvasRef.current) {
+      fabricCanvasRef.current.reorderLayer(direction);
+      const summary = `reorder sibling ${direction}`;
+      recordVisualEdit({
+        file: activeArtboard.fileName,
+        line: 1,
+        summary: humanizeDesignChange(summary, elementLabel),
+        technicalSummary: summary,
+        ...(elementLabel ? { elementLabel } : {}),
+      });
+      return;
+    }
     mutateDesignPreview(el.selector, { kind: "reorder-sibling", direction });
     const summary = `reorder sibling ${direction}`;
     const currentArtboard = activeArtboard ?? getDesignWorkspaceState().activeArtboard;
@@ -3191,7 +4055,12 @@ export function PreviewView({
       return;
     }
     if (!activeWorkspaceRoot) {
-      notifyPreviewOnlyNoWorkspace();
+      notifyPreviewOnlyNoWorkspace({
+        action: "Drag & drop",
+        targetLabel: elementLabel,
+        selector: el.selector ?? null,
+        at,
+      });
       return;
     }
     postDesignApply(
@@ -3207,30 +4076,197 @@ export function PreviewView({
       (outcome) => recordDesignPersistOutcome(summary, at, outcome, false, true, elementLabel),
       designAuthHeaders,
       setDesignSaveError,
+      {
+        action: "Drag & drop",
+        targetLabel: elementLabel,
+        selector: el.selector ?? null,
+        at,
+      },
     );
   };
 
   const applyDesignLayerAction = useEffectEvent(
     (selector: string, action: DesignLayerActionKind) => {
       if (!selector) return;
+      if (activeArtboard && fabricCanvasRef.current) {
+        fabricCanvasRef.current.performLayerAction(selector, action);
+        return;
+      }
+      const state = getDesignWorkspaceState();
+      const findLayerBySelector = (
+        nodes: ReadonlyArray<DesignLayerNode>,
+      ): DesignLayerNode | null => {
+        for (const node of nodes) {
+          if (node.selector === selector) return node;
+          if (node.children?.length) {
+            const nested = findLayerBySelector(node.children);
+            if (nested) return nested;
+          }
+        }
+        return null;
+      };
+      const curSelected =
+        state.selectedElement?.selector === selector ? state.selectedElement : null;
+      const matchedLayer = curSelected ? null : findLayerBySelector(state.layers);
+      const elementLabel =
+        curSelected?.displayName ??
+        curSelected?.label ??
+        matchedLayer?.displayName ??
+        matchedLayer?.label ??
+        undefined;
+      const at =
+        curSelected?.source ??
+        (curSelected ? selectedDesignSource : null) ??
+        matchedLayer?.source ??
+        null;
+      const target = curSelected
+        ? buildDesignTarget(curSelected)
+        : matchedLayer
+          ? {
+              componentName: matchedLayer.componentName ?? null,
+              tagName: matchedLayer.tag || "div",
+              className: matchedLayer.className ?? null,
+              alt: null,
+              textPreview: matchedLayer.textPreview ?? null,
+              selector: matchedLayer.selector ?? selector,
+            }
+          : {
+              componentName: null,
+              tagName: "div",
+              className: null,
+              alt: null,
+              textPreview: null,
+              selector,
+            };
+
       if (action === "lock") {
-        const cur = getDesignWorkspaceState().selectedElement;
-        const nextLocked = cur?.selector === selector ? !cur.locked : undefined;
+        const nextLocked =
+          curSelected !== null
+            ? !curSelected.locked
+            : matchedLayer !== null
+              ? !matchedLayer.locked
+              : undefined;
         mutateDesignPreview(selector, {
           kind: "lock",
           ...(nextLocked !== undefined ? { locked: nextLocked } : {}),
         });
-      } else if (action === "hide") {
-        const cur = getDesignWorkspaceState().selectedElement;
-        const nextHidden = cur?.selector === selector ? !cur.hidden : undefined;
+        return;
+      }
+
+      if (action === "hide") {
+        const currentlyHidden = curSelected?.hidden ?? matchedLayer?.hidden ?? false;
+        const nextHidden = !currentlyHidden;
         mutateDesignPreview(selector, {
           kind: "hide",
-          ...(nextHidden !== undefined ? { hidden: nextHidden } : {}),
+          hidden: nextHidden,
         });
-      } else if (action === "duplicate") {
+        if (isArtboardDesignSession()) {
+          return;
+        }
+        if (!activeWorkspaceRoot) {
+          notifyPreviewOnlyNoWorkspace({
+            action: "Style edit",
+            targetLabel: elementLabel ?? target.tagName,
+            selector,
+            at,
+          });
+          return;
+        }
+        const summary = nextHidden ? "hide element" : "show element";
+        postDesignApply(
+          environmentHttpBaseUrl,
+          {
+            kind: "style",
+            workspaceRoot: activeWorkspaceRoot,
+            ...(url ? { previewUrl: url } : {}),
+            ...(at ? { at: { file: at.file, line: at.line, col: at.col } } : {}),
+            target,
+            css: { display: nextHidden ? "none" : "" },
+          },
+          (outcome) => recordDesignPersistOutcome(summary, at, outcome, false, true, elementLabel),
+          designAuthHeaders,
+          setDesignSaveError,
+          {
+            action: "Style edit",
+            targetLabel: elementLabel ?? target.tagName,
+            selector,
+            at,
+          },
+        );
+        return;
+      }
+
+      if (action === "duplicate") {
         mutateDesignPreview(selector, { kind: "duplicate" });
-      } else if (action === "delete") {
+        if (isArtboardDesignSession()) {
+          return;
+        }
+        if (!activeWorkspaceRoot) {
+          notifyPreviewOnlyNoWorkspace({
+            action: "Duplicate layer",
+            targetLabel: elementLabel ?? target.tagName,
+            selector,
+            at,
+          });
+          return;
+        }
+        postDesignApply(
+          environmentHttpBaseUrl,
+          {
+            kind: "duplicate",
+            workspaceRoot: activeWorkspaceRoot,
+            ...(url ? { previewUrl: url } : {}),
+            ...(at ? { at: { file: at.file, line: at.line, col: at.col } } : {}),
+            target,
+          },
+          (outcome) =>
+            recordDesignPersistOutcome("duplicate element", at, outcome, false, true, elementLabel),
+          designAuthHeaders,
+          setDesignSaveError,
+          {
+            action: "Duplicate layer",
+            targetLabel: elementLabel ?? target.tagName,
+            selector,
+            at,
+          },
+        );
+        return;
+      }
+
+      if (action === "delete") {
         mutateDesignPreview(selector, { kind: "delete" });
+        if (isArtboardDesignSession()) {
+          return;
+        }
+        if (!activeWorkspaceRoot) {
+          notifyPreviewOnlyNoWorkspace({
+            action: "Delete layer",
+            targetLabel: elementLabel ?? target.tagName,
+            selector,
+            at,
+          });
+          return;
+        }
+        postDesignApply(
+          environmentHttpBaseUrl,
+          {
+            kind: "delete",
+            workspaceRoot: activeWorkspaceRoot,
+            ...(url ? { previewUrl: url } : {}),
+            ...(at ? { at: { file: at.file, line: at.line, col: at.col } } : {}),
+            target,
+          },
+          (outcome) =>
+            recordDesignPersistOutcome("delete element", at, outcome, false, true, elementLabel),
+          designAuthHeaders,
+          setDesignSaveError,
+          {
+            action: "Delete layer",
+            targetLabel: elementLabel ?? target.tagName,
+            selector,
+            at,
+          },
+        );
       }
     },
   );
@@ -3243,6 +4279,35 @@ export function PreviewView({
   const insertDesignElement = useEffectEvent(
     (elementKind: string, _promptHint?: string, options?: DesignInsertOptions) => {
       if (!designMode || showEmptyState) return;
+      if (activeArtboard && fabricCanvasRef.current) {
+        if (
+          elementKind === "heading" ||
+          elementKind === "paragraph" ||
+          elementKind === "text" ||
+          elementKind === "badge"
+        ) {
+          fabricCanvasRef.current.insertText(options?.text);
+        } else if (elementKind === "image" && options?.imageSrc) {
+          void fabricCanvasRef.current.insertImage(options.imageSrc);
+        } else if (
+          elementKind === "shape-circle" ||
+          elementKind === "shape-pill" ||
+          elementKind === "shape-line" ||
+          elementKind === "shape-rect"
+        ) {
+          fabricCanvasRef.current.insertShape(elementKind);
+        } else {
+          fabricCanvasRef.current.insertShape("shape-rect");
+        }
+        setActiveCanvasTool("select");
+        recordVisualEdit({
+          file: activeArtboard.fileName,
+          line: 1,
+          summary: gt`Inserted ${{ kind: elementKind }}`,
+          technicalSummary: `insert ${elementKind}`,
+        });
+        return;
+      }
       const currentEl = getDesignWorkspaceState().selectedElement ?? selectedDesignElement;
       const currentArtboard = activeArtboard ?? getDesignWorkspaceState().activeArtboard;
       const anchorSelector =
@@ -3270,7 +4335,15 @@ export function PreviewView({
               });
               return;
             }
-            if (!activeWorkspaceRoot) return;
+            if (!activeWorkspaceRoot) {
+              notifyPreviewOnlyNoWorkspace({
+                action: "Insert block",
+                targetLabel: elementKind,
+                selector: anchor.selector ?? anchorSelector,
+                at: anchor.source ?? currentEl?.source ?? selectedDesignSource,
+              });
+              return;
+            }
             const at = anchor.source ?? currentEl?.source ?? selectedDesignSource;
             const target = anchor.tagName
               ? {
@@ -3315,6 +4388,12 @@ export function PreviewView({
                 ),
               designAuthHeaders,
               setDesignSaveError,
+              {
+                action: "Insert block",
+                targetLabel: elementKind,
+                selector: target.selector ?? anchorSelector,
+                at: at ?? null,
+              },
             );
           },
         },
@@ -3441,9 +4520,40 @@ export function PreviewView({
   }, [activeInsertDrag]);
 
   const applyDesignImageSrc = (imageSrc: string) => {
+    if (activeArtboard && fabricCanvasRef.current) {
+      void fabricCanvasRef.current.replaceImage(imageSrc);
+      return;
+    }
     const el = getDesignWorkspaceState().selectedElement ?? selectedDesignElement;
     if (!el?.selector) return;
     mutateDesignPreview(el.selector, { kind: "image", imageSrc });
+    if (!isArtboardDesignSession()) {
+      const reason = gt`Updated the image in the live preview only; automatic JSX image-source persistence is not enabled for live sites yet.`;
+      const targetLabel = el.displayName ?? el.label ?? el.tagName ?? null;
+      const description = formatDesignDiagnosticDetails({
+        targetLabel,
+        selector: el.selector,
+        file: el.source?.file ?? selectedDesignSource?.file ?? null,
+        line: el.source?.line ?? selectedDesignSource?.line ?? null,
+        reason,
+      });
+      recordDesignDiagnostic({
+        source: "persist",
+        status: "preview-only",
+        action: "Image edit",
+        targetLabel,
+        selector: el.selector,
+        file: el.source?.file ?? selectedDesignSource?.file ?? null,
+        line: el.source?.line ?? selectedDesignSource?.line ?? null,
+        reason,
+      });
+      setDesignSaveError(gt`Image edit (preview only): ${{ description }}`);
+      toastManager.add({
+        type: "warning",
+        title: gt`Image edit: preview only`,
+        description,
+      });
+    }
   };
 
   const handleRefineWithAi = () => {
@@ -3510,7 +4620,10 @@ export function PreviewView({
         }
         void commitBrowserViewportChange(target, FILL_PREVIEW_VIEWPORT).catch(() => undefined);
       }
-      if (preset === "fit") return;
+      if (preset === "fit") {
+        fabricCanvasRef.current?.fitCanvas();
+        return;
+      }
       const targetArtboard = activeArtboard ?? getDesignWorkspaceState().activeArtboard;
       if (!targetArtboard || !environmentHttpBaseUrl) return;
       const presetDimensions =
@@ -3548,9 +4661,20 @@ export function PreviewView({
             readonly artboards?: ReadonlyArray<DesignArtboardSummary>;
           } | null;
           if (!data?.ok) return;
-          if (data.artboards) setDesignArtboards(data.artboards);
+          if (data.artboards) {
+            setDesignArtboards(data.artboards);
+          } else if (data.artboard) {
+            const resized = data.artboard;
+            setDesignArtboards(
+              getDesignWorkspaceState().artboards.map((item) =>
+                item.id === resized.id ? resized : item,
+              ),
+            );
+          }
           if (data.artboard) setDesignActiveArtboard(data.artboard);
-          handleRefresh();
+          if (!fabricCanvasRef.current) {
+            handleRefresh();
+          }
         })
         .catch(() => undefined);
     },
@@ -3619,8 +4743,47 @@ export function PreviewView({
       lastServerOutcomeAtRef.current = nextOutcomeAt;
       refreshDesignDiff();
       setTimeout(() => refreshDesignLayers(), 200);
+      if (activeArtboard && environmentHttpBaseUrl && fabricCanvasRef.current) {
+        const targetUrl = designEndpointUrl(environmentHttpBaseUrl, activeArtboard.url);
+        void fetch(targetUrl, {
+          credentials: designCredentials(designAuthHeaders),
+          ...(designAuthHeaders ? { headers: designAuthHeaders } : {}),
+        })
+          .then((res) => (res.ok ? res.text() : ""))
+          .then((html) => {
+            if (html) void fabricCanvasRef.current?.reloadIfChanged(html);
+          })
+          .catch(() => undefined);
+      }
     }
   });
+
+  const prevAgentWorkingForArtboardRef = useRef(agentWorking);
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- reloads Fabric artboard from disk after AI agent completes an edit
+  useEffect(() => {
+    const wasWorking = prevAgentWorkingForArtboardRef.current;
+    prevAgentWorkingForArtboardRef.current = agentWorking;
+    if (!wasWorking || agentWorking || !activeArtboard || !environmentHttpBaseUrl) return;
+    const targetUrl = designEndpointUrl(environmentHttpBaseUrl, activeArtboard.url);
+    void fetch(targetUrl, {
+      credentials: designCredentials(designAuthHeaders),
+      ...(designAuthHeaders ? { headers: designAuthHeaders } : {}),
+    })
+      .then((res) => (res.ok ? res.text() : ""))
+      .then((html) => {
+        if (html) void fabricCanvasRef.current?.reloadIfChanged(html);
+      })
+      .catch(() => undefined);
+  }, [agentWorking, activeArtboard, environmentHttpBaseUrl, designAuthHeaders]);
+
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- routes in-place image replacement requests into the active FabricImage layer
+  useEffect(() => {
+    return subscribeDesignReplaceImage((imageSrc, selector) => {
+      if (fabricCanvasRef.current) {
+        void fabricCanvasRef.current.replaceImage(imageSrc, selector);
+      }
+    });
+  }, []);
 
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- subscribes to shared server-sent Design Mode control events from MCP tools
   useEffect(() => {
@@ -3763,7 +4926,11 @@ export function PreviewView({
                 const artboardSnap = entry.files.find((f) => f.path.startsWith("__artboard__:"));
                 if (artboardSnap && currentArtboard) {
                   void saveArtboardHtmlContent(currentArtboard, artboardSnap.before).then(() => {
-                    handleRefresh();
+                    if (fabricCanvasRef.current) {
+                      void fabricCanvasRef.current.loadFromHtml(artboardSnap.before);
+                    } else {
+                      handleRefresh();
+                    }
                   });
                   return;
                 }
@@ -3792,7 +4959,11 @@ export function PreviewView({
                 const artboardSnap = entry.files.find((f) => f.path.startsWith("__artboard__:"));
                 if (artboardSnap && currentArtboard) {
                   void saveArtboardHtmlContent(currentArtboard, artboardSnap.after).then(() => {
-                    handleRefresh();
+                    if (fabricCanvasRef.current) {
+                      void fabricCanvasRef.current.loadFromHtml(artboardSnap.after);
+                    } else {
+                      handleRefresh();
+                    }
                   });
                   return;
                 }
@@ -3981,9 +5152,23 @@ export function PreviewView({
             designMode && !designFullPreview && !showEmptyState && "bg-muted/35 p-2.5",
           )}
         >
-          <div className="flex min-h-0 flex-1 gap-2">
+          <div
+            onClick={(event) => {
+              if (designEditingActive && event.target === event.currentTarget) {
+                clearDesignSelection();
+              }
+            }}
+            className="flex min-h-0 flex-1 gap-2"
+          >
             {designMode && !designFullPreview && !showEmptyState && activeArtboard ? (
-              <div className="flex shrink-0 items-start pt-0.5">
+              <div
+                onClick={(event) => {
+                  if (designEditingActive && event.target === event.currentTarget) {
+                    clearDesignSelection();
+                  }
+                }}
+                className="relative z-30 flex shrink-0 items-start pt-0.5"
+              >
                 <Suspense fallback={null}>
                   <DesignToolRail
                     orientation="vertical"
@@ -4035,7 +5220,34 @@ export function PreviewView({
                   "rounded-xl border border-border/80 bg-background shadow-md",
               )}
             >
-              {runtimeTabId && snapshot && isServerTab ? (
+              {activeArtboard && !showEmptyState && environmentHttpBaseUrl ? (
+                <Suspense fallback={null}>
+                  <FabricArtboardCanvas
+                    ref={fabricCanvasRef}
+                    artboard={activeArtboard}
+                    artboardUrl={designEndpointUrl(environmentHttpBaseUrl, activeArtboard.url)}
+                    fetchCredentials={designCredentials(designAuthHeaders)}
+                    fetchHeaders={designAuthHeaders}
+                    activeTool={activeCanvasTool}
+                    onSelectTool={setActiveCanvasTool}
+                    onLayersChange={(layers) => setDesignLayers(layers)}
+                    onSelectionChange={(selected) => setDesignSelectedElement(selected)}
+                    onPersistHtml={(nextHtml, previousHtml, summary) => {
+                      pushDesignEditHistory({
+                        summary,
+                        files: [
+                          {
+                            path: `__artboard__:${activeArtboard.fileName}`,
+                            before: previousHtml,
+                            after: nextHtml,
+                          },
+                        ],
+                      });
+                      void saveArtboardHtmlContent(activeArtboard, nextHtml);
+                    }}
+                  />
+                </Suspense>
+              ) : runtimeTabId && snapshot && isServerTab ? (
                 <>
                   {viewport._tag !== "fill" && !showEmptyState && !isUnreachable ? (
                     <div className="absolute inset-x-0 top-0 z-10">
@@ -4075,7 +5287,7 @@ export function PreviewView({
                           : null
                       }
                       visible={visible}
-                      hideControlBar={showEmptyState || Boolean(activeArtboard)}
+                      hideControlBar={showEmptyState || Boolean(activeArtboard) || designMode}
                       onFirstFrame={() => setServerStreamSettledTabId(runtimeTabId)}
                       onNoFrames={() => setServerStreamSettledTabId(runtimeTabId)}
                       onControl={(control) =>
@@ -4088,6 +5300,7 @@ export function PreviewView({
                         ? {
                             designDragMode: effectiveDesignDragMode,
                             designSiblingLayout: loading ? null : designSelectedSiblingLayout,
+                            designCrossContainerDrop: loading ? null : designCrossContainerDrop,
                             designElementLocked: Boolean(selectedDesignElement?.locked),
                             onDesignClick: handleServerDesignClick,
                             onDesignDeselect: clearDesignSelection,
@@ -4109,6 +5322,8 @@ export function PreviewView({
                               : null,
                             onDesignBlockReorder: ({ fromIndex, toIndex }) =>
                               applyDesignBlockReorder(fromIndex, toIndex),
+                            onDesignBlockDragMove: handleServerDesignBlockDragMove,
+                            onDesignBlockMove: handleServerDesignBlockMove,
                             onDesignReorderBlocked: handleDesignReorderBlocked,
                             onDesignDrop: (drop) =>
                               insertDesignElement(drop.kind, drop.promptHint, {
@@ -4264,14 +5479,30 @@ export function PreviewView({
                     selectedDesignElement?.label ??
                     gt`Click any element on the canvas to inspect`)}
               </span>
-              <span className="shrink-0">
-                {activeArtboard
-                  ? `${activeArtboard.width}×${activeArtboard.height}`
-                  : viewport._tag === "fill"
-                    ? gt`Fill`
-                    : `${viewport.width}px`}
-                {" · "}
-                {gt`Auto-saved`}
+              <span className="flex shrink-0 items-center gap-2">
+                {designDiagnostics.length > 0 ? (
+                  <button
+                    type="button"
+                    data-sandbox-design-issues-badge
+                    onClick={() => requestDesignInspectorTab("changes")}
+                    className="inline-flex h-4 cursor-pointer items-center gap-1 rounded bg-destructive/15 px-1.5 font-sans text-3xs font-medium text-destructive transition-colors hover:bg-destructive/25"
+                  >
+                    <span>
+                      <T>
+                        Issues (<Var>{designDiagnostics.length}</Var>)
+                      </T>
+                    </span>
+                  </button>
+                ) : null}
+                <span>
+                  {activeArtboard
+                    ? `${activeArtboard.width}×${activeArtboard.height}`
+                    : viewport._tag === "fill"
+                      ? gt`Fill`
+                      : `${viewport.width}px`}
+                  {" · "}
+                  {gt`Auto-saved`}
+                </span>
               </span>
             </div>
           ) : null}
@@ -4289,9 +5520,12 @@ export function PreviewView({
                 selectedText: selectedDesignElement?.textContent ?? null,
                 selectedStyles: selectedDesignElement?.computedStyles ?? null,
                 selectedTagName: selectedDesignElement?.tagName ?? null,
+                selectedClassName: selectedDesignElement?.className ?? null,
                 selectedLocked: Boolean(selectedDesignElement?.locked),
                 selectedHidden: Boolean(selectedDesignElement?.hidden),
                 selectedImageSrc: selectedDesignElement?.imageSrc ?? null,
+                selectedIsMultiSelect: Boolean(selectedDesignElement?.isMultiSelect),
+                selectedIsGroup: Boolean(selectedDesignElement?.isGroup),
                 isArtboard: Boolean(activeArtboard),
                 artboardDimensions: activeArtboard
                   ? { width: activeArtboard.width, height: activeArtboard.height }
@@ -4318,7 +5552,24 @@ export function PreviewView({
                 },
                 onApplyCss: applyDesignCss,
                 onApplyText: applyDesignText,
+                onRemoveClass: applyDesignRemoveClass,
+                ...(selectedDesignElement?.selector?.includes(" > ")
+                  ? { onSelectParent: selectDesignParent }
+                  : {}),
                 onReorderSibling: applyDesignReorder,
+                ...(activeArtboard
+                  ? {
+                      onAlign: (direction) => {
+                        fabricCanvasRef.current?.alignSelected(direction);
+                      },
+                      onGroupSelected: () => {
+                        fabricCanvasRef.current?.groupSelected();
+                      },
+                      onUngroupSelected: () => {
+                        fabricCanvasRef.current?.ungroupSelected();
+                      },
+                    }
+                  : {}),
                 onLayerAction: (action) => {
                   const selector = selectedDesignElement?.selector;
                   if (selector) applyDesignLayerAction(selector, action);
