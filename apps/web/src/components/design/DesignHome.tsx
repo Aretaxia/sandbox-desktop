@@ -1,4 +1,4 @@
-import { useState, type FormEvent } from "react";
+import { useRef, useState, type ChangeEvent, type FormEvent } from "react";
 import {
   resolveEnvironmentMachineKind,
   type EnvironmentId,
@@ -18,9 +18,11 @@ import type {
 import { T, Var, useGT } from "gt-react";
 import {
   ArrowLeftIcon,
+  CopyPlusIcon,
   FrameIcon,
   GlobeIcon,
   HistoryIcon,
+  ImagePlusIcon,
   Loader2Icon,
   PaletteIcon,
   PlayIcon,
@@ -143,7 +145,27 @@ export function DesignHome({
   const [pickerOpen, setPickerOpen] = useState(false);
   const [pickerQuery, setPickerQuery] = useState("");
   const [urlDraft, setUrlDraft] = useState("");
+  const imageUploadRef = useRef<HTMLInputElement | null>(null);
   const pickerFilter = useComboboxFilter();
+
+  const handleOpenImageUpload = (event: ChangeEvent<HTMLInputElement>) => {
+    const file = event.currentTarget.files?.[0];
+    event.currentTarget.value = "";
+    if (!file) return;
+    const reader = new FileReader();
+    reader.onload = () => {
+      if (typeof reader.result === "string") {
+        const stem = file.name.replace(/\.[^.]+$/, "").trim() || gt`Image Artboard`;
+        onCreateArtboard({
+          scope: artboardScope,
+          preset: "custom",
+          title: stem,
+          initialImageSrc: reader.result,
+        });
+      }
+    };
+    reader.readAsDataURL(file);
+  };
 
   const { environments } = useEnvironments();
   const primaryEnvironmentId = usePrimaryEnvironmentId();
@@ -347,262 +369,190 @@ export function DesignHome({
         </div>
       </header>
 
-      <main className="scrollbar-gutter-both flex min-h-0 flex-1 flex-col items-center overflow-y-auto px-6 pt-6 pb-12">
-        <div className="my-auto flex w-full max-w-3xl flex-col gap-7">
-          <div className="flex flex-col items-center gap-2.5 text-center">
-            <h1 className="text-2xl font-normal tracking-tight text-foreground sm:text-3xl">
+      <main
+        className="scrollbar-gutter-both relative flex min-h-0 flex-1 flex-col items-center overflow-y-auto px-6 pt-8 pb-12"
+        style={{
+          backgroundImage:
+            "radial-gradient(circle, color-mix(in oklab, var(--border) 60%, transparent) 1px, transparent 1px)",
+          backgroundSize: "20px 20px",
+        }}
+      >
+        <input
+          ref={imageUploadRef}
+          type="file"
+          accept="image/*"
+          className="hidden"
+          onChange={handleOpenImageUpload}
+        />
+
+        <div className="my-auto flex w-full max-w-3xl flex-col items-center gap-6">
+          <div className="flex flex-col items-center gap-1.5 text-center">
+            <h1 className="text-xl font-medium tracking-tight text-foreground sm:text-2xl">
               {target.kind === "studio" ? (
                 <T>
-                  What would you like to create in <Var>{projectPicker}</Var>?
+                  Canvas in <Var>{projectPicker}</Var>
                 </T>
               ) : (
                 <T>
-                  What would you like to design in <Var>{projectPicker}</Var>?
+                  Design Canvas · <Var>{projectPicker}</Var>
                 </T>
               )}
             </h1>
-            <p className="max-w-xl text-sm text-muted-foreground">
+            <p className="max-w-lg text-xs text-muted-foreground">
               {target.kind === "studio" ? (
                 <T>
-                  Create posters, hero cards, thumbnails, and export-ready artboards without tying
-                  them to a repository.
+                  Start a blank artboard or drop an image to create an exact-fit editable canvas.
                 </T>
               ) : (
-                <T>
-                  Open your live app for visual DOM and CSS edits, or launch an artboard inside this
-                  workspace.
-                </T>
+                <T>Open a Live Frame for your app, start a blank artboard, or drop an image.</T>
               )}
             </p>
           </div>
 
           <div
-            className={
-              target.kind === "project"
-                ? "grid grid-cols-1 gap-4 md:grid-cols-2"
-                : "mx-auto w-full max-w-lg"
-            }
+            data-sandbox-design-starter-bar
+            className="flex flex-wrap items-center justify-center gap-2 rounded-2xl border border-border/80 bg-card/95 p-2 shadow-lg backdrop-blur-md"
           >
             {target.kind === "project" ? (
-              <section className="flex flex-col justify-between gap-4 rounded-xl border border-border/75 bg-card/70 p-5">
-                <div className="flex flex-col gap-2">
-                  <div className="flex items-center justify-between gap-2">
-                    <div className="flex items-center gap-2 text-sm font-medium text-foreground">
-                      <GlobeIcon className="size-4 text-primary" />
-                      <span>
-                        <T>Live App</T>
-                      </span>
-                    </div>
-                    {serverRunningUrl ? (
-                      <span className="rounded-full bg-success/15 px-2 py-0.5 text-2xs font-medium text-success">
-                        <T>Running</T>
-                      </span>
-                    ) : managedServer?.status === "starting" ? (
-                      <span className="rounded-full bg-warning-surface px-2 py-0.5 text-2xs font-medium text-warning-foreground">
-                        <T>Starting</T>
-                      </span>
-                    ) : null}
-                  </div>
-                  {managedServer?.error ? (
-                    <p className="text-xs leading-relaxed text-destructive">
-                      {managedServer.error}
-                    </p>
-                  ) : serverRunningUrl ? (
-                    <p className="truncate font-mono text-xs text-muted-foreground">
-                      {serverRunningUrl}
-                    </p>
-                  ) : lastAppUrl ? (
-                    <p className="truncate font-mono text-xs text-muted-foreground">{lastAppUrl}</p>
-                  ) : (
-                    <p className="text-xs leading-relaxed text-muted-foreground">
-                      <T>
-                        Boot the project dev server or attach any local URL to inspect layers and
-                        edit styles live.
-                      </T>
-                    </p>
-                  )}
-                </div>
-
-                <div className="flex flex-col gap-2.5">
-                  <div className="flex flex-wrap items-center gap-2">
-                    {serverRunningUrl ? (
-                      <>
-                        <Button size="sm" onClick={() => onOpenAppUrl(serverRunningUrl)}>
-                          <GlobeIcon className="size-3.5" />
-                          <span>
-                            <T>Open live app</T>
-                          </span>
-                        </Button>
-                        <Button
-                          variant="outline"
-                          size="sm"
-                          onClick={() => onServerAction("restart")}
-                        >
-                          <RotateCwIcon className="size-3.5" />
-                          <span>
-                            <T>Restart</T>
-                          </span>
-                        </Button>
-                      </>
-                    ) : managedServer?.status === "starting" ? (
-                      <Button size="sm" disabled>
-                        <Loader2Icon className="size-3.5 animate-spin" />
-                        <span>
-                          <T>Starting dev server…</T>
-                        </span>
-                      </Button>
+              serverRunningUrl ? (
+                <Button size="sm" onClick={() => onOpenAppUrl(serverRunningUrl)}>
+                  <GlobeIcon className="size-3.5" />
+                  <span>
+                    <T>Open Live Frame</T>
+                  </span>
+                </Button>
+              ) : managedServer?.status === "starting" ? (
+                <Button size="sm" disabled>
+                  <Loader2Icon className="size-3.5 animate-spin" />
+                  <span>
+                    <T>Starting dev server…</T>
+                  </span>
+                </Button>
+              ) : (
+                <Button size="sm" onClick={() => onServerAction("ensure")}>
+                  <PlayIcon className="size-3.5" />
+                  <span>
+                    {managedServer?.status === "error" ? (
+                      <T>Retry Live Frame</T>
                     ) : (
-                      <>
-                        <Button size="sm" onClick={() => onServerAction("ensure")}>
-                          <PlayIcon className="size-3.5" />
-                          <span>
-                            {managedServer?.status === "error" ? (
-                              <T>Retry dev server</T>
-                            ) : (
-                              <T>Start live app</T>
-                            )}
-                          </span>
-                        </Button>
-                        {lastAppUrl ? (
-                          <Button
-                            variant="outline"
-                            size="sm"
-                            onClick={() => onOpenAppUrl(lastAppUrl)}
-                          >
-                            <span>
-                              <T>Open last URL</T>
-                            </span>
-                          </Button>
-                        ) : null}
-                      </>
+                      <T>Add Live Frame</T>
                     )}
-                  </div>
-
-                  <form onSubmit={handleOpenCustomUrl} className="flex items-center gap-1.5">
-                    <input
-                      type="text"
-                      value={urlDraft}
-                      onChange={(event) => setUrlDraft(event.target.value)}
-                      placeholder={gt`http://localhost:3000`}
-                      aria-label={gt`Local app URL`}
-                      className="h-7 min-w-0 flex-1 rounded-md border border-border/80 bg-background/70 px-2.5 font-mono text-xs text-foreground outline-none placeholder:text-muted-foreground/65 focus-visible:border-ring focus-visible:ring-1 focus-visible:ring-inset focus-visible:ring-ring"
-                    />
-                    <Button
-                      variant="secondary"
-                      size="xs"
-                      type="submit"
-                      disabled={urlDraft.trim().length === 0}
-                    >
-                      <T>Open</T>
-                    </Button>
-                  </form>
-                </div>
-              </section>
+                  </span>
+                </Button>
+              )
             ) : null}
 
-            <section className="flex flex-col justify-between gap-4 rounded-xl border border-border/75 bg-card/70 p-5">
-              <div className="flex flex-col gap-2">
-                <div className="flex items-center gap-2 text-sm font-medium text-foreground">
-                  <FrameIcon className="size-4 text-primary" />
-                  <span>
-                    <T>Blank Artboard</T>
-                  </span>
-                </div>
-                <p className="text-xs leading-relaxed text-muted-foreground">
-                  <T>
-                    Start a layered canvas for social cards, slides, and posters with PNG, SVG, and
-                    PDF export.
-                  </T>
-                </p>
-              </div>
+            <Button
+              variant={target.kind === "studio" ? "default" : "secondary"}
+              size="sm"
+              disabled={creatingArtboard}
+              onClick={() =>
+                onCreateArtboard({
+                  scope: artboardScope,
+                  preset: "1:1",
+                  title: gt`Untitled Artboard`,
+                })
+              }
+            >
+              <PlusIcon className="size-3.5" />
+              <span>
+                <T>Blank Artboard</T>
+              </span>
+            </Button>
 
-              <div className="flex flex-col gap-2.5">
-                <div>
-                  <Button
-                    size="sm"
-                    disabled={creatingArtboard}
-                    onClick={() =>
-                      onCreateArtboard({
-                        scope: artboardScope,
-                        preset: "1:1",
-                        title: gt`Untitled Artboard`,
-                      })
-                    }
-                  >
-                    <PlusIcon className="size-3.5" />
-                    <span>
-                      <T>New artboard</T>
-                    </span>
-                  </Button>
-                </div>
-                <div className="flex flex-wrap items-center gap-1.5">
-                  <Button
-                    variant="outline"
-                    size="xs"
-                    disabled={creatingArtboard}
-                    onClick={() =>
-                      onCreateArtboard({
-                        scope: artboardScope,
-                        preset: "1:1",
-                        title: gt`Square 1:1`,
-                      })
-                    }
-                  >
-                    <T>1:1 Square</T>
-                  </Button>
-                  <Button
-                    variant="outline"
-                    size="xs"
-                    disabled={creatingArtboard}
-                    onClick={() =>
-                      onCreateArtboard({
-                        scope: artboardScope,
-                        preset: "4:5",
-                        title: gt`Poster 4:5`,
-                      })
-                    }
-                  >
-                    <T>4:5 Poster</T>
-                  </Button>
-                  <Button
-                    variant="outline"
-                    size="xs"
-                    disabled={creatingArtboard}
-                    onClick={() =>
-                      onCreateArtboard({
-                        scope: artboardScope,
-                        preset: "16:9",
-                        title: gt`Slide 16:9`,
-                      })
-                    }
-                  >
-                    <T>16:9 Slide</T>
-                  </Button>
-                  <Button
-                    variant="outline"
-                    size="xs"
-                    disabled={creatingArtboard}
-                    onClick={() =>
-                      onCreateArtboard({
-                        scope: artboardScope,
-                        preset: "og",
-                        title: gt`OG Card`,
-                      })
-                    }
-                  >
-                    <T>OG 1200x630</T>
-                  </Button>
-                </div>
-              </div>
-            </section>
+            <Button
+              variant="outline"
+              size="sm"
+              disabled={creatingArtboard}
+              onClick={() => imageUploadRef.current?.click()}
+            >
+              <ImagePlusIcon className="size-3.5" />
+              <span>
+                <T>Open Image</T>
+              </span>
+            </Button>
+
+            <div className="flex items-center gap-1 border-l border-border/60 pl-2">
+              {(
+                [
+                  { preset: "1:1", label: "1:1", title: gt`Square 1:1` },
+                  { preset: "4:5", label: "4:5", title: gt`Poster 4:5` },
+                  { preset: "16:9", label: "16:9", title: gt`Slide 16:9` },
+                  { preset: "og", label: "OG", title: gt`OG Card` },
+                ] as const
+              ).map((item) => (
+                <Button
+                  key={item.preset}
+                  variant="ghost"
+                  size="xs"
+                  disabled={creatingArtboard}
+                  onClick={() =>
+                    onCreateArtboard({
+                      scope: artboardScope,
+                      preset: item.preset,
+                      title: item.title,
+                    })
+                  }
+                >
+                  {item.label}
+                </Button>
+              ))}
+            </div>
           </div>
 
+          {target.kind === "project" ? (
+            <form
+              onSubmit={handleOpenCustomUrl}
+              className="flex w-full max-w-md items-center gap-1.5 rounded-xl border border-border/70 bg-card/80 px-2.5 py-1.5 shadow-xs"
+            >
+              <GlobeIcon className="size-3.5 shrink-0 text-muted-foreground" />
+              <input
+                type="text"
+                value={urlDraft}
+                onChange={(event) => setUrlDraft(event.target.value)}
+                placeholder={serverRunningUrl ?? lastAppUrl ?? gt`http://localhost:3000`}
+                aria-label={gt`Local app URL`}
+                className="h-6 min-w-0 flex-1 bg-transparent font-mono text-xs text-foreground outline-none placeholder:text-muted-foreground/65"
+              />
+              {managedServer?.error ? (
+                <span className="max-w-36 truncate text-3xs text-destructive">
+                  {managedServer.error}
+                </span>
+              ) : null}
+              <Button
+                variant="secondary"
+                size="xs"
+                type="submit"
+                disabled={urlDraft.trim().length === 0 && !lastAppUrl}
+                onClick={(event) => {
+                  if (urlDraft.trim().length === 0 && lastAppUrl) {
+                    event.preventDefault();
+                    onOpenAppUrl(lastAppUrl);
+                  }
+                }}
+              >
+                <T>Open</T>
+              </Button>
+              {serverRunningUrl ? (
+                <Button
+                  variant="ghost"
+                  size="xs"
+                  type="button"
+                  onClick={() => onServerAction("restart")}
+                  aria-label={gt`Restart dev server`}
+                >
+                  <RotateCwIcon className="size-3" />
+                </Button>
+              ) : null}
+            </form>
+          ) : null}
+
           {scopedArtboards.length > 0 || recentUrls.length > 0 ? (
-            <section className="flex flex-col gap-2.5">
+            <section className="flex w-full flex-col gap-2.5 rounded-2xl border border-border/65 bg-card/75 p-4 backdrop-blur-xs">
               <div className="flex items-center gap-1.5 text-xs font-medium text-muted-foreground">
                 <HistoryIcon className="size-3.5" />
                 <span>
-                  <T>Recent</T>
+                  <T>Frames & Artboards</T>
                 </span>
               </div>
               <div className="flex flex-wrap gap-2">
@@ -611,25 +561,46 @@ export function DesignHome({
                     key={recentUrl}
                     type="button"
                     onClick={() => onOpenAppUrl(recentUrl)}
-                    className="inline-flex max-w-xs cursor-pointer items-center gap-2 rounded-lg border border-border/75 bg-card/60 px-3 py-1.5 text-xs text-foreground transition-colors hover:border-border hover:bg-accent/50"
+                    className="inline-flex max-w-xs cursor-pointer items-center gap-2 rounded-lg border border-border/75 bg-background/70 px-3 py-1.5 text-xs text-foreground transition-colors hover:border-border hover:bg-accent/50"
                   >
-                    <GlobeIcon className="size-3.5 shrink-0 text-muted-foreground" />
+                    <GlobeIcon className="size-3.5 shrink-0 text-primary" />
                     <span className="truncate font-mono">{formatRecentUrlLabel(recentUrl)}</span>
                   </button>
                 ))}
                 {scopedArtboards.map((artboard) => (
-                  <button
+                  <div
                     key={artboard.id}
-                    type="button"
-                    onClick={() => onOpenArtboard(artboard)}
-                    className="inline-flex max-w-xs cursor-pointer items-center gap-2 rounded-lg border border-border/75 bg-card/60 px-3 py-1.5 text-xs text-foreground transition-colors hover:border-border hover:bg-accent/50"
+                    className="inline-flex max-w-xs items-center overflow-hidden rounded-lg border border-border/75 bg-background/70 text-xs text-foreground transition-colors hover:border-border"
                   >
-                    <FrameIcon className="size-3.5 shrink-0 text-muted-foreground" />
-                    <span className="truncate font-medium">{artboard.title}</span>
-                    <span className="shrink-0 font-mono text-2xs text-muted-foreground">
-                      {artboard.width}x{artboard.height}
-                    </span>
-                  </button>
+                    <button
+                      type="button"
+                      onClick={() => onOpenArtboard(artboard)}
+                      className="inline-flex min-w-0 cursor-pointer items-center gap-2 px-3 py-1.5 hover:bg-accent/50"
+                    >
+                      <FrameIcon className="size-3.5 shrink-0 text-muted-foreground" />
+                      <span className="truncate font-medium">{artboard.title}</span>
+                      <span className="shrink-0 font-mono text-2xs text-muted-foreground">
+                        {artboard.width}×{artboard.height}
+                      </span>
+                    </button>
+                    <button
+                      type="button"
+                      disabled={creatingArtboard}
+                      aria-label={gt`New artboard (${artboard.width}×${artboard.height})`}
+                      onClick={() =>
+                        onCreateArtboard({
+                          scope: artboardScope,
+                          preset: "custom",
+                          width: artboard.width,
+                          height: artboard.height,
+                          title: gt`${artboard.title} Copy`,
+                        })
+                      }
+                      className="flex h-full cursor-pointer items-center border-l border-border/60 px-2 text-muted-foreground hover:bg-accent/50 hover:text-foreground disabled:opacity-50"
+                    >
+                      <CopyPlusIcon className="size-3" />
+                    </button>
+                  </div>
                 ))}
               </div>
             </section>

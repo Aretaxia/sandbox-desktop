@@ -37,11 +37,15 @@ describe("designTargetState", () => {
       lastTarget: "app",
       lastAppUrl: null,
       lastArtboardId: null,
+      lastDevCommand: null,
+      lastDevPort: null,
     });
 
     writeDesignTargetState("proj-a", {
       lastTarget: "app",
       lastAppUrl: "http://localhost:5173/",
+      lastDevCommand: "pnpm dev",
+      lastDevPort: 5173,
     });
     writeDesignTargetState("proj-a", {
       lastTarget: "artboard",
@@ -52,6 +56,8 @@ describe("designTargetState", () => {
       lastTarget: "artboard",
       lastAppUrl: "http://localhost:5173/",
       lastArtboardId: "poster-1",
+      lastDevCommand: "pnpm dev",
+      lastDevPort: 5173,
     });
 
     // Separate scopes remain isolated.
@@ -59,6 +65,8 @@ describe("designTargetState", () => {
       lastTarget: "app",
       lastAppUrl: null,
       lastArtboardId: null,
+      lastDevCommand: null,
+      lastDevPort: null,
     });
   });
 
@@ -71,6 +79,8 @@ describe("designTargetState", () => {
       lastTarget: "artboard",
       lastAppUrl: null,
       lastArtboardId: null,
+      lastDevCommand: null,
+      lastDevPort: null,
     });
   });
 

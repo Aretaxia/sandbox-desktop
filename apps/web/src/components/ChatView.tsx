@@ -365,6 +365,7 @@ import { ProviderSubagentBar } from "./chat/ProviderSubagentBar";
 import { getTriggerDisplayModelName } from "./chat/providerIconUtils";
 import { resolveScrollToEndClearance } from "./composerFooterLayout";
 import { ChatHeader } from "./chat/ChatHeader";
+import { BuildHudCard } from "./design/BuildHudCard";
 import { useSideChat } from "./chat/useSideChat";
 import { sideThreadComposer, sideThreadKindOf } from "@t3tools/client-runtime/side-thread";
 import { useOpenSurfaceInMainView } from "../hooks/useOpenSurfaceInMainView";
@@ -4094,6 +4095,24 @@ export default function ChatView(props: ChatViewProps) {
             onDragLeave={workspaceFileDropHandlers.onDragLeave}
             onDrop={workspaceFileDropHandlers.onDrop}
           >
+            {!designMode && !embedded && activeProject && !activeProject.isScratch ? (
+              <div className="pointer-events-none absolute top-3 right-3 z-20 hidden md:block">
+                <BuildHudCard
+                  environmentLabel={activeProject.title}
+                  branchName={gitStatusQuery.data?.refName ?? activeThreadBranch ?? null}
+                  compact={rightPanelOpen}
+                  onOpenPreview={() => {
+                    if (activeThreadRef) {
+                      useRightPanelStore.getState().open(activeThreadRef, "preview");
+                    }
+                  }}
+                  onOpenDesign={() => {
+                    setDesignWorkspaceMode("design");
+                    applyDesignModeLayout(true);
+                  }}
+                />
+              </div>
+            ) : null}
             <ThreadFind onClose={focusComposerStable} />
             {isWorkspaceFileDragActive ? <WorkspaceFileDropOverlay /> : null}
             <ChatBannerLane

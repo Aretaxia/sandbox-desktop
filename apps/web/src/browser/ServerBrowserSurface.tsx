@@ -244,9 +244,16 @@ export function ServerBrowserSurface(props: {
     readonly y: number;
     readonly drillDown?: boolean;
   }) => void;
+  readonly onDesignDeselect?: () => void;
+  readonly onDesignDoubleClick?: (point: { readonly x: number; readonly y: number }) => void;
   readonly onDesignHover?: (point: { readonly x: number; readonly y: number } | null) => void;
   readonly onDesignDragEnd?: (delta: { readonly dx: number; readonly dy: number }) => void;
   readonly onDesignResizeEnd?: (next: { readonly width: number; readonly height: number }) => void;
+  readonly designInlineTextEdit?: {
+    readonly initialText: string;
+    readonly onCommit: (nextText: string) => void;
+    readonly onCancel: () => void;
+  } | null;
   readonly onDesignBlockReorder?: (move: {
     readonly fromIndex: number;
     readonly toIndex: number;
@@ -294,9 +301,12 @@ export function ServerBrowserSurface(props: {
     onControl,
     onPopup,
     onDesignClick,
+    onDesignDeselect,
+    onDesignDoubleClick,
     onDesignHover,
     onDesignDragEnd,
     onDesignResizeEnd,
+    designInlineTextEdit = null,
     onDesignBlockReorder,
     onDesignReorderBlocked,
     onDesignDrop,
@@ -394,7 +404,7 @@ export function ServerBrowserSurface(props: {
     readonly height: number;
   } | null>(null);
   const designResizeRef = useRef<{
-    corner: "nw" | "ne" | "sw" | "se";
+    corner: "nw" | "n" | "ne" | "e" | "se" | "s" | "sw" | "w";
     startClientX: number;
     startClientY: number;
     startLeft: number;
@@ -404,6 +414,25 @@ export function ServerBrowserSurface(props: {
     boundsWidth: number;
     boundsHeight: number;
   } | null>(null);
+  const [inlineDraftText, setInlineDraftText] = useState("");
+  const [prevInlineTextEdit, setPrevInlineTextEdit] = useState(designInlineTextEdit);
+  if (designInlineTextEdit !== prevInlineTextEdit) {
+    setPrevInlineTextEdit(designInlineTextEdit);
+    if (designInlineTextEdit) {
+      setInlineDraftText(designInlineTextEdit.initialText);
+    }
+  }
+  const inlineTextInputRef = useRef<HTMLTextAreaElement | null>(null);
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- focuses inline canvas text input when double-click editing opens
+  useEffect(() => {
+    if (!designInlineTextEdit) return;
+    requestAnimationFrame(() => {
+      const el = inlineTextInputRef.current;
+      if (!el) return;
+      el.focus();
+      el.select();
+    });
+  }, [designInlineTextEdit]);
   const [designBlockDrop, setDesignBlockDrop] = useState<{
     readonly layout: DesignSiblingLayout;
     readonly slot: number;
@@ -929,7 +958,9 @@ export function ServerBrowserSurface(props: {
         );
         const clickCount = countClick("left", event.clientX, event.clientY, event.timeStamp);
         const drillDown = clickCount >= 2;
+        const wantsAltNudge = event.altKey && Boolean(onDesignDragEnd);
         const isBlocksDrag =
+          !wantsAltNudge &&
           designDragMode === "blocks" &&
           Boolean(onDesignBlockReorder) &&
           Boolean(designSiblingLayout);
@@ -937,7 +968,7 @@ export function ServerBrowserSurface(props: {
           !drillDown &&
           !designElementLocked &&
           inSelected &&
-          (isBlocksDrag || (designDragMode === "freeform" && Boolean(onDesignDragEnd)));
+          (isBlocksDrag || Boolean(onDesignDragEnd));
         designDragRef.current = {
           kind: isBlocksDrag ? "blocks" : "freeform",
           startClientX: event.clientX,
@@ -955,7 +986,11 @@ export function ServerBrowserSurface(props: {
           designDragRef.current = null;
           setDesignPendingDrop(null);
           setDesignBlockDrop(null);
-          onDesignClick({ ...point, drillDown: true });
+          if (inSelected && onDesignDoubleClick) {
+            onDesignDoubleClick(point);
+          } else {
+            onDesignClick({ ...point, drillDown: true });
+          }
         }
         return;
       }
@@ -1102,9 +1137,13 @@ export function ServerBrowserSurface(props: {
                 }
               }
             }
-          } else if (!drag.dragging && event.type === "pointerup" && drag.startPoint) {
+          } else if (!drag.dragging && event.type === "pointerup") {
             setDesignPendingDrop(null);
-            onDesignClick(drag.startPoint);
+            if (drag.startPoint) {
+              onDesignClick(drag.startPoint);
+            } else {
+              onDesignDeselect?.();
+            }
           }
           return;
         }
@@ -1476,10 +1515,7 @@ export function ServerBrowserSurface(props: {
               const width = Math.max(2, activeSelectedBox.width * bounds.width);
               const height = Math.max(2, activeSelectedBox.height * bounds.height);
               const showResizeHandles =
-                kind === "selected" &&
-                designDragMode === "freeform" &&
-                !designElementLocked &&
-                Boolean(onDesignResizeEnd);
+                kind === "selected" && !designElementLocked && Boolean(onDesignResizeEnd);
               return (
                 <div
                   key={kind}
@@ -1519,9 +1555,16 @@ export function ServerBrowserSurface(props: {
                     ? (
                         [
                           { id: "nw", cls: "-top-1.5 -left-1.5 cursor-nwse-resize" },
+                          { id: "n", cls: "-top-1.5 left-1/2 -translate-x-1/2 cursor-ns-resize" },
                           { id: "ne", cls: "-top-1.5 -right-1.5 cursor-nesw-resize" },
-                          { id: "sw", cls: "-bottom-1.5 -left-1.5 cursor-nesw-resize" },
+                          { id: "e", cls: "top-1/2 -right-1.5 -translate-y-1/2 cursor-ew-resize" },
                           { id: "se", cls: "-bottom-1.5 -right-1.5 cursor-nwse-resize" },
+                          {
+                            id: "s",
+                            cls: "-bottom-1.5 left-1/2 -translate-x-1/2 cursor-ns-resize",
+                          },
+                          { id: "sw", cls: "-bottom-1.5 -left-1.5 cursor-nesw-resize" },
+                          { id: "w", cls: "top-1/2 -left-1.5 -translate-y-1/2 cursor-ew-resize" },
                         ] as const
                       ).map((handle) => (
                         <span
@@ -1555,17 +1598,38 @@ export function ServerBrowserSurface(props: {
                             let nextHeight = r.startHeight;
                             const minW = 16 / r.boundsWidth;
                             const minH = 16 / r.boundsHeight;
-                            if (r.corner.includes("e")) {
+                            const hasEast = r.corner.includes("e");
+                            const hasWest = r.corner.includes("w");
+                            const hasSouth = r.corner.includes("s");
+                            const hasNorth = r.corner.includes("n");
+                            if (hasEast) {
                               nextWidth = Math.max(minW, r.startWidth + dxNorm);
-                            } else {
+                            } else if (hasWest) {
                               nextWidth = Math.max(minW, r.startWidth - dxNorm);
                               nextLeft = r.startLeft + (r.startWidth - nextWidth);
                             }
-                            if (r.corner.includes("s")) {
+                            if (hasSouth) {
                               nextHeight = Math.max(minH, r.startHeight + dyNorm);
-                            } else {
+                            } else if (hasNorth) {
                               nextHeight = Math.max(minH, r.startHeight - dyNorm);
                               nextTop = r.startTop + (r.startHeight - nextHeight);
+                            }
+                            const isCorner = (hasEast || hasWest) && (hasNorth || hasSouth);
+                            if (isCorner && e.shiftKey && r.startWidth > 0 && r.startHeight > 0) {
+                              const aspect = r.startWidth / r.startHeight;
+                              if (Math.abs(dxNorm) >= Math.abs(dyNorm)) {
+                                const lockedH = Math.max(minH, nextWidth / aspect);
+                                if (hasNorth) {
+                                  nextTop = r.startTop + (r.startHeight - lockedH);
+                                }
+                                nextHeight = lockedH;
+                              } else {
+                                const lockedW = Math.max(minW, nextHeight * aspect);
+                                if (hasWest) {
+                                  nextLeft = r.startLeft + (r.startWidth - lockedW);
+                                }
+                                nextWidth = lockedW;
+                              }
                             }
                             setDesignResizePreview({
                               left: nextLeft,
@@ -1606,6 +1670,27 @@ export function ServerBrowserSurface(props: {
                         />
                       ))
                     : null}
+                  {kind === "selected" && designInlineTextEdit ? (
+                    <textarea
+                      ref={inlineTextInputRef}
+                      data-sandbox-inline-text-editor
+                      value={inlineDraftText}
+                      onChange={(e) => setInlineDraftText(e.target.value)}
+                      onPointerDown={(e) => e.stopPropagation()}
+                      onKeyDown={(e) => {
+                        e.stopPropagation();
+                        if (e.key === "Escape") {
+                          e.preventDefault();
+                          designInlineTextEdit.onCancel();
+                        } else if (e.key === "Enter" && !e.shiftKey) {
+                          e.preventDefault();
+                          designInlineTextEdit.onCommit(inlineDraftText);
+                        }
+                      }}
+                      onBlur={() => designInlineTextEdit.onCommit(inlineDraftText)}
+                      className="pointer-events-auto absolute inset-0 z-40 size-full resize-none rounded-xs border-2 border-primary bg-background/95 px-2 py-1 text-xs leading-snug text-foreground shadow-md outline-none"
+                    />
+                  ) : null}
                 </div>
               );
             };

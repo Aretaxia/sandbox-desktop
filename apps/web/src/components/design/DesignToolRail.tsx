@@ -1,11 +1,18 @@
-import { useEffect, useEffectEvent, useRef, type ChangeEvent } from "react";
+import { useEffect, useEffectEvent, useRef, useState, type ChangeEvent } from "react";
 import { T, useGT } from "gt-react";
 import {
+  BotIcon,
+  ChevronUpIcon,
+  CircleIcon,
   DownloadIcon,
+  FrameIcon,
+  HandIcon,
   ImagePlusIcon,
   Maximize2Icon,
+  MinusIcon,
   MousePointer2Icon,
   PaintBucketIcon,
+  RectangleHorizontalIcon,
   SquareIcon,
   TypeIcon,
 } from "lucide-react";
@@ -13,17 +20,20 @@ import {
 import { cn } from "~/lib/utils";
 import { SharedTooltipTrigger } from "../ui/shared-tooltip";
 
-export type DesignCanvasToolId = "select" | "text" | "shape" | "image" | "background";
+export type DesignCanvasToolId = "select" | "hand" | "text" | "shape" | "image" | "background";
+export type DesignShapeVariant = "shape-rect" | "shape-circle" | "shape-pill" | "shape-line";
 
 interface DesignToolRailProps {
   readonly activeTool: DesignCanvasToolId;
   readonly onSelectTool: (tool: DesignCanvasToolId) => void;
   readonly onInsertText: () => void;
-  readonly onInsertShape: () => void;
+  readonly onInsertShape: (variant?: DesignShapeVariant) => void;
   readonly onInsertImage: (imageSrc: string) => void;
   readonly onSelectBackground: () => void;
   readonly onExportPng: () => void;
   readonly onFitCanvas: () => void;
+  readonly onNewArtboard?: () => void;
+  readonly onAskAgent?: () => void;
 }
 
 function isEditableKeyboardTarget(target: EventTarget | null): boolean {
@@ -42,9 +52,12 @@ export function DesignToolRail({
   onSelectBackground,
   onExportPng,
   onFitCanvas,
+  onNewArtboard,
+  onAskAgent,
 }: DesignToolRailProps) {
   const gt = useGT();
   const fileInputRef = useRef<HTMLInputElement | null>(null);
+  const [shapeMenuOpen, setShapeMenuOpen] = useState(false);
 
   const handleShortcutKeyDown = useEffectEvent((event: KeyboardEvent) => {
     if (
@@ -60,17 +73,25 @@ export function DesignToolRail({
     switch (event.key.toLowerCase()) {
       case "v":
         event.preventDefault();
+        setShapeMenuOpen(false);
         onSelectTool("select");
+        break;
+      case "h":
+        event.preventDefault();
+        setShapeMenuOpen(false);
+        onSelectTool("hand");
         break;
       case "t":
         event.preventDefault();
+        setShapeMenuOpen(false);
         onSelectTool("text");
         onInsertText();
         break;
       case "r":
         event.preventDefault();
+        setShapeMenuOpen(false);
         onSelectTool("shape");
-        onInsertShape();
+        onInsertShape("shape-rect");
         break;
       case "i":
         event.preventDefault();
@@ -115,9 +136,15 @@ export function DesignToolRail({
   };
 
   const handleToolClick = (toolId: DesignCanvasToolId) => {
+    if (toolId !== "shape") {
+      setShapeMenuOpen(false);
+    }
     switch (toolId) {
       case "select":
         onSelectTool("select");
+        break;
+      case "hand":
+        onSelectTool("hand");
         break;
       case "text":
         onSelectTool("text");
@@ -125,7 +152,7 @@ export function DesignToolRail({
         break;
       case "shape":
         onSelectTool("shape");
-        onInsertShape();
+        setShapeMenuOpen((prev) => !prev);
         break;
       case "image":
         fileInputRef.current?.click();
@@ -136,6 +163,17 @@ export function DesignToolRail({
         break;
     }
   };
+
+  const shapeVariants: ReadonlyArray<{
+    readonly id: DesignShapeVariant;
+    readonly label: string;
+    readonly icon: typeof SquareIcon;
+  }> = [
+    { id: "shape-rect", label: gt`Rectangle`, icon: SquareIcon },
+    { id: "shape-circle", label: gt`Circle`, icon: CircleIcon },
+    { id: "shape-pill", label: gt`Pill`, icon: RectangleHorizontalIcon },
+    { id: "shape-line", label: gt`Line`, icon: MinusIcon },
+  ];
 
   const tools: ReadonlyArray<{
     readonly id: DesignCanvasToolId;
@@ -148,6 +186,12 @@ export function DesignToolRail({
       keyLabel: "V",
       label: gt`Select & Move`,
       icon: MousePointer2Icon,
+    },
+    {
+      id: "hand",
+      keyLabel: "H",
+      label: gt`Hand / Pan`,
+      icon: HandIcon,
     },
     {
       id: "text",
@@ -179,7 +223,7 @@ export function DesignToolRail({
     <aside
       data-sandbox-tool-rail
       aria-label={gt`Canvas tools`}
-      className="flex w-10 shrink-0 flex-col items-center justify-between gap-2 self-center rounded-xl border border-border/75 bg-card/90 p-1 shadow-xs"
+      className="pointer-events-auto relative flex items-center gap-1 rounded-2xl border border-border/80 bg-card/95 px-1.5 py-1.5 shadow-lg backdrop-blur-md"
     >
       <input
         ref={fileInputRef}
@@ -189,14 +233,40 @@ export function DesignToolRail({
         onChange={handleFileChange}
       />
 
-      <div className="flex flex-col items-center gap-1">
+      {shapeMenuOpen ? (
+        <div
+          data-sandbox-shape-menu
+          className="absolute bottom-full left-1/2 mb-2 flex -translate-x-1/2 items-center gap-1 rounded-xl border border-border/80 bg-popover/95 p-1 shadow-lg backdrop-blur-md"
+        >
+          {shapeVariants.map((variant) => {
+            const VariantIcon = variant.icon;
+            return (
+              <button
+                key={variant.id}
+                type="button"
+                onClick={() => {
+                  setShapeMenuOpen(false);
+                  onSelectTool("select");
+                  onInsertShape(variant.id);
+                }}
+                className="flex cursor-pointer items-center gap-1.5 rounded-lg px-2.5 py-1.5 text-xs font-medium text-foreground transition-colors hover:bg-muted"
+              >
+                <VariantIcon className="size-3.5 text-muted-foreground" />
+                <span>{variant.label}</span>
+              </button>
+            );
+          })}
+        </div>
+      ) : null}
+
+      <div className="flex items-center gap-1">
         {tools.map((tool) => {
           const Icon = tool.icon;
           const active = activeTool === tool.id;
           return (
             <SharedTooltipTrigger
               key={tool.id}
-              side="right"
+              side="top"
               label={
                 <span>
                   {tool.label} <span className="ml-1 font-mono opacity-70">{tool.keyLabel}</span>
@@ -209,7 +279,7 @@ export function DesignToolRail({
                   aria-pressed={active}
                   onClick={() => handleToolClick(tool.id)}
                   className={cn(
-                    "relative flex size-8 cursor-pointer items-center justify-center rounded-lg transition-colors",
+                    "relative flex h-8 cursor-pointer items-center justify-center gap-0.5 rounded-xl px-2 transition-colors",
                     active
                       ? "bg-primary/15 text-primary"
                       : "text-muted-foreground hover:bg-muted hover:text-foreground",
@@ -218,14 +288,47 @@ export function DesignToolRail({
               }
             >
               <Icon className="size-4" />
+              {tool.id === "shape" ? <ChevronUpIcon className="size-3 opacity-65" /> : null}
             </SharedTooltipTrigger>
           );
         })}
       </div>
 
-      <div className="flex flex-col items-center gap-1 border-t border-border/60 pt-1">
+      <div className="flex items-center gap-1 border-l border-border/60 pl-1.5">
+        {onNewArtboard ? (
+          <SharedTooltipTrigger
+            side="top"
+            label={<T>New Artboard</T>}
+            render={
+              <button
+                type="button"
+                aria-label={gt`New Artboard`}
+                onClick={onNewArtboard}
+                className="flex size-8 cursor-pointer items-center justify-center rounded-xl text-muted-foreground transition-colors hover:bg-muted hover:text-foreground"
+              />
+            }
+          >
+            <FrameIcon className="size-4" />
+          </SharedTooltipTrigger>
+        ) : null}
+        {onAskAgent ? (
+          <SharedTooltipTrigger
+            side="top"
+            label={<T>Ask Agent</T>}
+            render={
+              <button
+                type="button"
+                aria-label={gt`Ask Agent`}
+                onClick={onAskAgent}
+                className="flex size-8 cursor-pointer items-center justify-center rounded-xl text-muted-foreground transition-colors hover:bg-muted hover:text-foreground"
+              />
+            }
+          >
+            <BotIcon className="size-4" />
+          </SharedTooltipTrigger>
+        ) : null}
         <SharedTooltipTrigger
-          side="right"
+          side="top"
           label={
             <span>
               <T>Export PNG</T> <span className="ml-1 font-mono opacity-70">E</span>
@@ -236,14 +339,14 @@ export function DesignToolRail({
               type="button"
               aria-label={gt`Export PNG`}
               onClick={onExportPng}
-              className="flex size-8 cursor-pointer items-center justify-center rounded-lg text-muted-foreground transition-colors hover:bg-muted hover:text-foreground"
+              className="flex size-8 cursor-pointer items-center justify-center rounded-xl text-muted-foreground transition-colors hover:bg-muted hover:text-foreground"
             />
           }
         >
           <DownloadIcon className="size-4" />
         </SharedTooltipTrigger>
         <SharedTooltipTrigger
-          side="right"
+          side="top"
           label={
             <span>
               <T>Fit Canvas</T> <span className="ml-1 font-mono opacity-70">Z</span>
@@ -254,7 +357,7 @@ export function DesignToolRail({
               type="button"
               aria-label={gt`Fit Canvas`}
               onClick={onFitCanvas}
-              className="flex size-8 cursor-pointer items-center justify-center rounded-lg text-muted-foreground transition-colors hover:bg-muted hover:text-foreground"
+              className="flex size-8 cursor-pointer items-center justify-center rounded-xl text-muted-foreground transition-colors hover:bg-muted hover:text-foreground"
             />
           }
         >

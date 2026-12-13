@@ -1,5 +1,5 @@
 import { ArrowUpIcon, BotIcon, LayersIcon, XIcon } from "lucide-react";
-import { msg, T, useGT, useMessages } from "gt-react";
+import { msg, T, useGT, useMessages, Var } from "gt-react";
 import { useRef, useState } from "react";
 import {
   clearRecentVisualEdits,
@@ -17,7 +17,11 @@ import {
 } from "@sandbox/design/react/designWorkspaceStore";
 import { cn } from "~/lib/utils";
 
-export function DesignFloatingComposer() {
+export function DesignFloatingComposer({
+  variant = "floating",
+}: {
+  readonly variant?: "floating" | "panel";
+} = {}) {
   const gt = useGT();
   const m = useMessages();
   const selectedElement = useDesignSelectedSummary();
@@ -68,31 +72,41 @@ export function DesignFloatingComposer() {
   const isImageSelected = Boolean(
     selectedElement?.imageSrc || selectedElement?.tagName?.toLowerCase() === "img",
   );
-  const showQuickChips = activeArtboard ? isImageSelected : Boolean(selectedElement);
+  const showQuickChips = Boolean(activeArtboard || selectedElement);
 
   const quickChips = activeArtboard
     ? ([
         {
-          id: "convert-layers",
-          label: msg("Convert to Editable Layers"),
-          prompt: null,
-        },
-        {
-          id: "remove-bg",
-          label: msg("Remove background"),
-          prompt: "Remove the background cleanly from the selected image.",
-        },
-        {
-          id: "blend-colors",
-          label: msg("Enhance photo"),
+          id: "convert-react",
+          label: msg("Convert to React"),
           prompt:
-            "Enhance lighting, contrast, and color harmony of the selected image with the canvas.",
+            "Convert this artboard wireframe/design into clean, responsive React components in the active project.",
         },
-        {
-          id: "generate-variation",
-          label: msg("Generate variation"),
-          prompt: "Generate an improved visual variation for this selected image.",
-        },
+        ...(isImageSelected
+          ? ([
+              {
+                id: "convert-layers",
+                label: msg("Convert to Editable Layers"),
+                prompt: null,
+              },
+              {
+                id: "remove-bg",
+                label: msg("Remove background"),
+                prompt: "Remove the background cleanly from the selected image.",
+              },
+              {
+                id: "blend-colors",
+                label: msg("Enhance photo"),
+                prompt:
+                  "Enhance lighting, contrast, and color harmony of the selected image with the canvas.",
+              },
+              {
+                id: "generate-variation",
+                label: msg("Generate variation"),
+                prompt: "Generate an improved visual variation for this selected image.",
+              },
+            ] as const)
+          : []),
       ] as const)
     : ([
         {
@@ -112,6 +126,149 @@ export function DesignFloatingComposer() {
           prompt: null,
         },
       ] as const);
+
+  if (variant === "panel") {
+    return (
+      <div
+        data-sandbox-design-agent-panel
+        className="flex min-h-0 flex-1 flex-col justify-between gap-3 p-3"
+      >
+        <div className="flex min-h-0 flex-1 flex-col gap-3 overflow-y-auto">
+          <div className="rounded-xl border border-border/75 bg-muted/35 p-2.5">
+            <div className="flex items-center justify-between gap-2 text-2xs font-medium text-muted-foreground">
+              <span>{activeArtboard ? <T>Active Artboard</T> : <T>Active Target</T>}</span>
+              {agentWorking ? (
+                <span className="inline-flex items-center gap-1 rounded-full bg-primary/15 px-2 py-0.5 text-3xs font-medium text-primary">
+                  <BotIcon className="size-2.5 animate-pulse" />
+                  <T>Editing…</T>
+                </span>
+              ) : null}
+            </div>
+            <div className="mt-1.5 flex flex-wrap items-center gap-1.5">
+              {activeArtboard ? (
+                <span className="inline-flex items-center gap-1 rounded-md border border-border/80 bg-background px-2 py-0.5 font-mono text-2xs text-foreground">
+                  {activeArtboard.title} · {activeArtboard.width}×{activeArtboard.height}
+                </span>
+              ) : null}
+              {scopeLabel ? (
+                <span className="inline-flex max-w-full items-center gap-1 rounded-md border border-primary/35 bg-primary/10 px-2 py-0.5 font-mono text-2xs text-primary">
+                  <span className="truncate">{scopeLabel}</span>
+                  <button
+                    type="button"
+                    onClick={() => setDesignSelectedElement(null)}
+                    aria-label={gt`Clear selected element scope`}
+                    className="rounded-full p-0.5 hover:bg-primary/20"
+                  >
+                    <XIcon className="size-2.5" />
+                  </button>
+                </span>
+              ) : (
+                <span className="text-2xs text-muted-foreground">
+                  <T>Click any element on the canvas to attach it to your prompt.</T>
+                </span>
+              )}
+            </div>
+          </div>
+
+          {recentEdits.length > 0 ? (
+            <div className="rounded-xl border border-border/65 bg-background/60 p-2.5">
+              <div className="mb-1.5 text-2xs font-medium text-muted-foreground">
+                <T>
+                  Recent canvas changes (<Var>{recentEdits.length}</Var>)
+                </T>
+              </div>
+              <ul className="flex flex-col gap-1">
+                {recentEdits.slice(0, 6).map((edit) => (
+                  <li
+                    key={`${edit.file}:${edit.line}:${edit.summary}`}
+                    className="truncate font-mono text-3xs text-foreground/85"
+                  >
+                    • {edit.summary}
+                  </li>
+                ))}
+              </ul>
+            </div>
+          ) : null}
+
+          {showQuickChips ? (
+            <div className="flex flex-col gap-1.5">
+              <div className="text-2xs font-medium text-muted-foreground">
+                <T>Quick actions</T>
+              </div>
+              <div className="flex flex-wrap gap-1.5">
+                {quickChips.map((chip) => (
+                  <button
+                    key={chip.id}
+                    type="button"
+                    disabled={agentWorking}
+                    onClick={() => {
+                      if (chip.id === "convert-layers") {
+                        requestDesignDecomposeLayers({ cleanPlate: true });
+                      } else if (chip.prompt) {
+                        submitPromptText(chip.prompt);
+                      } else {
+                        inputRef.current?.focus();
+                      }
+                    }}
+                    className="inline-flex h-7 items-center gap-1.5 rounded-lg border border-border/80 bg-card px-2.5 text-2xs font-medium text-foreground transition-colors hover:border-primary/60 hover:bg-muted disabled:opacity-50"
+                  >
+                    {chip.id === "convert-layers" ? (
+                      <LayersIcon className="size-3 text-primary" />
+                    ) : (
+                      <BotIcon className="size-3 text-primary" />
+                    )}
+                    <span>{m(chip.label)}</span>
+                  </button>
+                ))}
+              </div>
+            </div>
+          ) : null}
+        </div>
+
+        <form
+          onSubmit={handleSubmit}
+          className="flex flex-col gap-2 rounded-xl border border-border/80 bg-background p-2.5 shadow-xs focus-within:border-primary/70"
+        >
+          <input
+            ref={inputRef}
+            type="text"
+            value={draft}
+            onChange={(event) => setDraft(event.target.value)}
+            placeholder={
+              scopeLabel
+                ? gt`Ask Agent to edit ${{ scopeLabel }}…`
+                : activeArtboard
+                  ? gt`Ask Agent to edit this artboard…`
+                  : gt`Ask Agent to edit this page…`
+            }
+            aria-label={gt`Design AI prompt`}
+            className="h-8 w-full bg-transparent text-xs text-foreground placeholder:text-muted-foreground outline-none"
+          />
+          <div className="flex items-center justify-between gap-2">
+            <span className="text-3xs text-muted-foreground">
+              <T>Applies live to canvas</T>
+            </span>
+            <button
+              type="submit"
+              disabled={!draft.trim()}
+              aria-label={gt`Send design prompt`}
+              className={cn(
+                "inline-flex h-7 items-center gap-1 rounded-lg px-2.5 text-2xs font-medium transition-colors",
+                draft.trim()
+                  ? "bg-primary text-primary-foreground hover:bg-primary/90"
+                  : "bg-muted text-muted-foreground opacity-60",
+              )}
+            >
+              <span>
+                <T>Send</T>
+              </span>
+              <ArrowUpIcon className="size-3" />
+            </button>
+          </div>
+        </form>
+      </div>
+    );
+  }
 
   return (
     <div

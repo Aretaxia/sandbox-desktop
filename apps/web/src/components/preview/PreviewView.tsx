@@ -62,6 +62,7 @@ import {
   popDesignRedo,
   popDesignUndo,
   pushDesignEditHistory,
+  recordDesignDiagnostic,
   requestDesignLayersRefresh,
   requestDesignPrompt,
   setDesignActiveArtboard,
@@ -74,6 +75,7 @@ import {
   setDesignInteractionMode,
   setDesignLayers,
   setDesignPages,
+  setDesignReturnThreadRef,
   setDesignSelectedElement,
   setDesignWorkspaceMode,
   subscribeDesignCreateArtboard,
@@ -126,12 +128,11 @@ const DesignToolRail = lazy(() =>
 const DesignCanvasToolbar = lazy(() =>
   import("../design/DesignCanvasToolbar").then((mod) => ({ default: mod.DesignCanvasToolbar })),
 );
-const DesignFloatingComposer = lazy(() =>
-  import("../design/DesignFloatingComposer").then((mod) => ({
-    default: mod.DesignFloatingComposer,
+const DesignRightPanel = lazy(() =>
+  import("../design/DesignRightPanel").then((mod) => ({
+    default: mod.DesignRightPanel,
   })),
 );
-const DesignInspectorBar = lazy(() => import("@sandbox/design/react/DesignInspectorBar"));
 
 import {
   BROWSER_HISTORY_MAX_ENTRIES_PER_PROJECT,
@@ -309,6 +310,49 @@ function resolveArtboardFromUrl(
   }
 }
 
+function measureImageDimensions(
+  src: string,
+): Promise<{ readonly width: number; readonly height: number } | null> {
+  return new Promise((resolve) => {
+    const img = new Image();
+    const timer = window.setTimeout(() => resolve(null), 3000);
+    img.onload = () => {
+      window.clearTimeout(timer);
+      const nw = img.naturalWidth;
+      const nh = img.naturalHeight;
+      if (!(nw > 0 && nh > 0)) {
+        resolve(null);
+        return;
+      }
+      const maxDim = 2048;
+      const minDim = 120;
+      let width = nw;
+      let height = nh;
+      const largest = Math.max(width, height);
+      if (largest > maxDim) {
+        const scale = maxDim / largest;
+        width = Math.round(width * scale);
+        height = Math.round(height * scale);
+      }
+      const smallest = Math.min(width, height);
+      if (smallest < minDim) {
+        const scale = minDim / smallest;
+        width = Math.round(width * scale);
+        height = Math.round(height * scale);
+      }
+      resolve({
+        width: Math.max(120, Math.min(4096, width)),
+        height: Math.max(120, Math.min(4096, height)),
+      });
+    };
+    img.onerror = () => {
+      window.clearTimeout(timer);
+      resolve(null);
+    };
+    img.src = src;
+  });
+}
+
 function postDesignApply(
   environmentHttpBaseUrl: string | null,
   body: Record<string, unknown>,
@@ -345,6 +389,11 @@ function postDesignApply(
       } | null;
       if (!res.ok || !data?.ok) {
         const reason = data?.reason ?? m(msg("Could not apply design edit"));
+        recordDesignDiagnostic({
+          source: "persist",
+          message: reason,
+          detail: typeof body.kind === "string" ? body.kind : undefined,
+        });
         onError?.(reason);
         const previewOnly =
           data?.status === "unmatched" ||
@@ -667,6 +716,9 @@ export function PreviewView({
             ? "mobile"
             : designViewportPreset;
   const activeArtboard = resolveArtboardFromUrl(url, artboards);
+  const isArtboardDesignSession = () =>
+    Boolean(activeArtboard ?? getDesignWorkspaceState().activeArtboard) ||
+    (typeof url === "string" && url.includes("/api/sandbox-design/artboard-file/"));
   const effectiveDesignInteractionMode = activeArtboard ? "design" : designInteractionMode;
   const effectiveDesignDragMode = activeArtboard ? "freeform" : designDragMode;
   const designEditingActive =
@@ -1533,6 +1585,20 @@ export function PreviewView({
                 ? "project"
                 : "studio";
       setCreatingArtboard(true);
+      let resolvedWidth = input.width;
+      let resolvedHeight = input.height;
+      let resolvedPreset = input.preset;
+      if (
+        input.initialImageSrc &&
+        (typeof resolvedWidth !== "number" || typeof resolvedHeight !== "number")
+      ) {
+        const measured = await measureImageDimensions(input.initialImageSrc);
+        if (measured) {
+          resolvedWidth = measured.width;
+          resolvedHeight = measured.height;
+          resolvedPreset = "custom";
+        }
+      }
       const res = await fetch(
         designEndpointUrl(environmentHttpBaseUrl, "/api/sandbox-design/artboards"),
         designFetchInit(
@@ -1541,10 +1607,10 @@ export function PreviewView({
             ...(resolvedScope === "project" && activeWorkspaceRoot
               ? { workspaceRoot: activeWorkspaceRoot }
               : {}),
-            ...(input.preset ? { preset: input.preset } : {}),
+            ...(resolvedPreset ? { preset: resolvedPreset } : {}),
             ...(input.title ? { title: input.title } : {}),
-            ...(typeof input.width === "number" ? { width: input.width } : {}),
-            ...(typeof input.height === "number" ? { height: input.height } : {}),
+            ...(typeof resolvedWidth === "number" ? { width: resolvedWidth } : {}),
+            ...(typeof resolvedHeight === "number" ? { height: resolvedHeight } : {}),
             ...(input.initialImageSrc ? { initialImageSrc: input.initialImageSrc } : {}),
           },
           designAuthHeaders,
@@ -1633,23 +1699,44 @@ export function PreviewView({
     await refreshDesignArtboards();
   });
 
+  const pendingArtboardSaveRef = useRef<Promise<void>>(Promise.resolve());
+
   const saveArtboardHtmlContent = useEffectEvent(
     async (artboard: DesignArtboardSummary, html: string) => {
       if (!environmentHttpBaseUrl) return;
-      await fetch(
-        designEndpointUrl(environmentHttpBaseUrl, "/api/sandbox-design/artboards/save"),
-        designFetchInit(
-          {
-            scope: artboard.scope,
-            fileName: artboard.fileName,
-            html,
-            ...(artboard.scope === "project" && activeWorkspaceRoot
-              ? { workspaceRoot: activeWorkspaceRoot }
-              : {}),
-          },
-          designAuthHeaders,
-        ),
-      ).catch(() => undefined);
+      const run = async () => {
+        try {
+          const res = await fetch(
+            designEndpointUrl(environmentHttpBaseUrl, "/api/sandbox-design/artboards/save"),
+            designFetchInit(
+              {
+                scope: artboard.scope,
+                fileName: artboard.fileName,
+                html,
+                ...(artboard.scope === "project" && activeWorkspaceRoot
+                  ? { workspaceRoot: activeWorkspaceRoot }
+                  : {}),
+              },
+              designAuthHeaders,
+            ),
+          );
+          if (!res.ok) {
+            recordDesignDiagnostic({
+              source: "artboard",
+              message: gt`Failed to save artboard ${artboard.fileName} (${res.status})`,
+            });
+          }
+        } catch (error) {
+          recordDesignDiagnostic({
+            source: "artboard",
+            message: gt`Failed to save artboard ${artboard.fileName}`,
+            detail: error instanceof Error ? error.message : String(error),
+          });
+        }
+      };
+      const chained = pendingArtboardSaveRef.current.then(run, run);
+      pendingArtboardSaveRef.current = chained;
+      await chained;
     },
   );
 
@@ -1751,6 +1838,13 @@ export function PreviewView({
         } | null;
         if (data?.ok && data.server) {
           setManagedServer(data.server);
+          if (data.server.status === "running" && data.server.url) {
+            writeDesignTargetState(designTargetScopeKey, {
+              lastAppUrl: data.server.url,
+              ...(data.server.command ? { lastDevCommand: data.server.command } : {}),
+              ...(typeof data.server.port === "number" ? { lastDevPort: data.server.port } : {}),
+            });
+          }
           if (navigateOnReady && data.server.status === "running" && data.server.url) {
             autoNavigatedServerUrlRef.current = data.server.url;
             openManagedServerUrl(data.server.url);
@@ -1777,7 +1871,9 @@ export function PreviewView({
       setUserRequestedServerStartRoot(navigateOnReady ? activeWorkspaceRoot : null);
       writeDesignTargetState(designTargetScopeKey, { lastTarget: "app" });
     }
-    void callDesignPreviewServer(action, command, navigateOnReady);
+    const resolvedCommand =
+      command ?? (action !== "stop" ? (designTargetState.lastDevCommand ?? undefined) : undefined);
+    void callDesignPreviewServer(action, resolvedCommand, navigateOnReady);
   };
 
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- checks preview server status and loads artboards on Design mode entry without booting a dev server
@@ -1794,12 +1890,12 @@ export function PreviewView({
 
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- polls backend until an auto-started project dev server is listening
   useEffect(() => {
-    if (!designMode || managedServer?.status !== "starting" || !activeWorkspaceRoot) return;
+    if (managedServer?.status !== "starting" || !activeWorkspaceRoot) return;
     const timer = setInterval(() => {
-      void callDesignPreviewServer("status");
+      void callDesignPreviewServer("status", undefined, true);
     }, 700);
     return () => clearInterval(timer);
-  }, [designMode, managedServer?.status, activeWorkspaceRoot]);
+  }, [managedServer?.status, activeWorkspaceRoot]);
 
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- resolves artboard metadata in Build mode if an artboard URL is already open
   useEffect(() => {
@@ -1912,17 +2008,11 @@ export function PreviewView({
     threadRef.threadId,
   ]);
 
-  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- lets Escape exit Full-Screen Live Preview back to Design Mode
-  useEffect(() => {
-    if (!designMode || !designFullPreview) return;
-    const onKeyDown = (event: KeyboardEvent) => {
-      if (event.key !== "Escape") return;
-      event.preventDefault();
-      setDesignFullPreview(false);
-    };
-    window.addEventListener("keydown", onKeyDown);
-    return () => window.removeEventListener("keydown", onKeyDown);
-  }, [designFullPreview, designMode]);
+  const [designRightTab, setDesignRightTab] = useState<"design" | "agent">("design");
+  const [inlineTextEdit, setInlineTextEdit] = useState<{
+    readonly selector: string;
+    readonly initialText: string;
+  } | null>(null);
 
   const [designSaveError, setDesignSaveError] = useState<string | null>(null);
   const [designHoverBox, setDesignHoverBox] = useState<{
@@ -1941,6 +2031,49 @@ export function PreviewView({
   } | null>(null);
   const [designSelectedSiblingLayout, setDesignSelectedSiblingLayout] =
     useState<DesignSiblingLayout | null>(null);
+
+  const clearDesignSelection = useEffectEvent(() => {
+    setInlineTextEdit(null);
+    setSelectedDesignSource(null);
+    setDesignHoverBox(null);
+    setDesignSelectedBox(null);
+    setDesignSelectedSiblingLayout(null);
+    setDesignSelectedElement(null);
+  });
+
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- lets Escape exit Full-Screen Live Preview or clear active element selection
+  useEffect(() => {
+    if (!designMode || showEmptyState) return;
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key !== "Escape") return;
+      if (designFullPreview) {
+        event.preventDefault();
+        setDesignFullPreview(false);
+        return;
+      }
+      if (inlineTextEdit) {
+        event.preventDefault();
+        setInlineTextEdit(null);
+        return;
+      }
+      const target = event.target;
+      if (
+        target instanceof HTMLElement &&
+        (target.isContentEditable ||
+          target.tagName === "INPUT" ||
+          target.tagName === "TEXTAREA" ||
+          target.tagName === "SELECT")
+      ) {
+        return;
+      }
+      if (getDesignWorkspaceState().selectedElement) {
+        event.preventDefault();
+        clearDesignSelection();
+      }
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [designFullPreview, designMode, inlineTextEdit, showEmptyState]);
 
   type ServerPickedDesignElement = {
     readonly label: string;
@@ -1968,6 +2101,7 @@ export function PreviewView({
   };
 
   const applyPickedElement = (el: ServerPickedDesignElement) => {
+    setInlineTextEdit(null);
     setDesignSaveError(null);
     setSelectedDesignSource(el.source ?? null);
     setDesignHoverBox(null);
@@ -2013,10 +2147,60 @@ export function PreviewView({
             ok?: boolean;
             element?: ServerPickedDesignElement | null;
           } | null;
-          if (!data?.ok || !data.element) return;
+          if (!data?.ok || !data.element) {
+            clearDesignSelection();
+            return;
+          }
+          const tag = data.element.tagName?.toLowerCase();
+          if (tag === "html" || tag === "body") {
+            clearDesignSelection();
+            return;
+          }
+          if (
+            isArtboardDesignSession() &&
+            data.element.selector === '[data-sandbox-artboard="true"]' &&
+            activeCanvasTool !== "background"
+          ) {
+            clearDesignSelection();
+            return;
+          }
           applyPickedElement(data.element);
         })
         .catch(() => undefined);
+    },
+  );
+
+  const handleServerDesignDoubleClick = useEffectEvent(
+    (point: { readonly x: number; readonly y: number }) => {
+      const el = getDesignWorkspaceState().selectedElement ?? selectedDesignElement;
+      const tag = el?.tagName?.toLowerCase() ?? "";
+      const isTextTag =
+        tag === "h1" ||
+        tag === "h2" ||
+        tag === "h3" ||
+        tag === "h4" ||
+        tag === "h5" ||
+        tag === "h6" ||
+        tag === "p" ||
+        tag === "span" ||
+        tag === "a" ||
+        tag === "button" ||
+        tag === "label" ||
+        tag === "li";
+      const hasInlineText =
+        el?.selector &&
+        !el.locked &&
+        typeof el.textContent === "string" &&
+        el.textContent.trim().length > 0 &&
+        (isTextTag || el.textContent.trim().length <= 240);
+      if (hasInlineText && el?.selector) {
+        setInlineTextEdit({
+          selector: el.selector,
+          initialText: el.textContent ?? "",
+        });
+        return;
+      }
+      handleServerDesignClick({ ...point, drillDown: true });
     },
   );
 
@@ -2531,10 +2715,11 @@ export function PreviewView({
         mutateDesignPreview(el.selector, { kind: "reorder-sibling", toIndex });
       }
       const summary = `reorder block (${fromIndex + 1} -> ${toIndex + 1})`;
-      if (activeArtboard || getDesignWorkspaceState().activeArtboard) {
+      if (isArtboardDesignSession()) {
         const elementLabel = el.displayName ?? el.label ?? undefined;
         recordVisualEdit({
-          file: (activeArtboard ?? getDesignWorkspaceState().activeArtboard)!.fileName,
+          file:
+            (activeArtboard ?? getDesignWorkspaceState().activeArtboard)?.fileName ?? "artboard",
           line: 1,
           summary,
           technicalSummary: summary,
@@ -2624,6 +2809,19 @@ export function PreviewView({
       applyPickedElement({ ...payload.element, rect: null });
       const el = getDesignWorkspaceState().selectedElement;
       if (!el) return;
+      if (isArtboardDesignSession()) {
+        const elementLabel = el.displayName ?? el.label ?? undefined;
+        const summary = `move (${payload.translateX}px, ${payload.translateY}px)`;
+        recordVisualEdit({
+          file:
+            (activeArtboard ?? getDesignWorkspaceState().activeArtboard)?.fileName ?? "artboard",
+          line: 1,
+          summary,
+          technicalSummary: summary,
+          ...(elementLabel ? { elementLabel } : {}),
+        });
+        return;
+      }
       if (!activeWorkspaceRoot) {
         notifyPreviewOnlyNoWorkspace();
         return;
@@ -2723,9 +2921,9 @@ export function PreviewView({
     mutateDesignPreview(el.selector, { kind: "css", css });
     const currentArtboard = activeArtboard ?? getDesignWorkspaceState().activeArtboard;
     const elementLabel = el.displayName ?? el.label ?? el.tagName ?? null;
-    if (currentArtboard) {
+    if (isArtboardDesignSession()) {
       recordVisualEdit({
-        file: currentArtboard.fileName,
+        file: currentArtboard?.fileName ?? "artboard",
         line: 1,
         summary: humanizeDesignChange(summary, elementLabel),
         technicalSummary: summary,
@@ -2769,9 +2967,9 @@ export function PreviewView({
     const summary = `edit text -> "${nextText.slice(0, 40)}"`;
     const currentArtboard = activeArtboard ?? getDesignWorkspaceState().activeArtboard;
     const elementLabel = el.displayName ?? el.label ?? el.tagName ?? null;
-    if (currentArtboard) {
+    if (isArtboardDesignSession()) {
       recordVisualEdit({
-        file: currentArtboard.fileName,
+        file: currentArtboard?.fileName ?? "artboard",
         line: 1,
         summary: humanizeDesignChange(summary, elementLabel),
         technicalSummary: summary,
@@ -2813,9 +3011,9 @@ export function PreviewView({
     mutateDesignPreview(el.selector, { kind: "reorder-sibling", direction });
     const summary = `reorder sibling ${direction}`;
     const currentArtboard = activeArtboard ?? getDesignWorkspaceState().activeArtboard;
-    if (currentArtboard) {
+    if (isArtboardDesignSession()) {
       recordVisualEdit({
-        file: currentArtboard.fileName,
+        file: currentArtboard?.fileName ?? "artboard",
         line: 1,
         summary: humanizeDesignChange(summary, elementLabel),
         technicalSummary: summary,
@@ -2894,9 +3092,9 @@ export function PreviewView({
         {
           onInserted: (anchor) => {
             setActiveCanvasTool("select");
-            if (currentArtboard) {
+            if (isArtboardDesignSession()) {
               recordVisualEdit({
-                file: currentArtboard.fileName,
+                file: currentArtboard?.fileName ?? "artboard",
                 line: 1,
                 summary: gt`Inserted ${{ kind: elementKind }}`,
                 technicalSummary: `insert ${elementKind}`,
@@ -3045,20 +3243,23 @@ export function PreviewView({
               : preset === "og"
                 ? { width: 1200, height: 630 }
                 : { width: 794, height: 1123 };
-      void fetch(
-        designEndpointUrl(environmentHttpBaseUrl, "/api/sandbox-design/artboards/resize"),
-        designFetchInit(
-          {
-            scope: targetArtboard.scope,
-            fileName: targetArtboard.fileName,
-            preset,
-            width: presetDimensions.width,
-            height: presetDimensions.height,
-            workspaceRoot: activeWorkspaceRoot ?? null,
-          },
-          designAuthHeaders,
-        ),
-      )
+      void pendingArtboardSaveRef.current
+        .then(() =>
+          fetch(
+            designEndpointUrl(environmentHttpBaseUrl, "/api/sandbox-design/artboards/resize"),
+            designFetchInit(
+              {
+                scope: targetArtboard.scope,
+                fileName: targetArtboard.fileName,
+                preset,
+                width: presetDimensions.width,
+                height: presetDimensions.height,
+                workspaceRoot: activeWorkspaceRoot ?? null,
+              },
+              designAuthHeaders,
+            ),
+          ),
+        )
         .then(async (res) => {
           if (!res.ok) return;
           const data = (await res.json().catch(() => null)) as {
@@ -3397,7 +3598,10 @@ export function PreviewView({
                         variant="ghost-muted"
                         size="xs"
                         type="button"
-                        onClick={() => setDesignWorkspaceMode("design")}
+                        onClick={() => {
+                          setDesignReturnThreadRef(threadRef);
+                          setDesignWorkspaceMode("design");
+                        }}
                         aria-label={gt`Edit in Design`}
                       />
                     }
@@ -3485,24 +3689,6 @@ export function PreviewView({
         </div>
       ) : null}
       <div className="flex min-h-0 flex-1 overflow-hidden">
-        {designMode && !designFullPreview && !showEmptyState && activeArtboard ? (
-          <div className="flex shrink-0 items-center bg-muted/35 pl-2.5">
-            <Suspense fallback={null}>
-              <DesignToolRail
-                activeTool={activeCanvasTool}
-                onSelectTool={setActiveCanvasTool}
-                onInsertText={() => insertDesignElement("heading")}
-                onInsertShape={() => insertDesignElement("shape")}
-                onInsertImage={(imageSrc) => insertDesignElement("image", undefined, { imageSrc })}
-                onSelectBackground={() => {
-                  handleServerDesignSelectLayer('[data-sandbox-artboard="true"]');
-                }}
-                onExportPng={() => void exportActiveArtboard("png")}
-                onFitCanvas={() => applyArtboardViewportPreset("fit")}
-              />
-            </Suspense>
-          </div>
-        ) : null}
         <div
           className={cn(
             "flex min-h-0 min-w-0 flex-1 flex-col",
@@ -3572,9 +3758,23 @@ export function PreviewView({
                           designSiblingLayout: loading ? null : designSelectedSiblingLayout,
                           designElementLocked: Boolean(selectedDesignElement?.locked),
                           onDesignClick: handleServerDesignClick,
+                          onDesignDeselect: clearDesignSelection,
+                          onDesignDoubleClick: handleServerDesignDoubleClick,
                           onDesignHover: handleServerDesignHover,
                           onDesignDragEnd: handleServerDesignDragEnd,
                           onDesignResizeEnd: handleServerDesignResizeEnd,
+                          designInlineTextEdit: inlineTextEdit
+                            ? {
+                                initialText: inlineTextEdit.initialText,
+                                onCommit: (nextText) => {
+                                  setInlineTextEdit(null);
+                                  if (nextText !== inlineTextEdit.initialText) {
+                                    applyDesignText(nextText);
+                                  }
+                                },
+                                onCancel: () => setInlineTextEdit(null),
+                              }
+                            : null,
                           onDesignBlockReorder: ({ fromIndex, toIndex }) =>
                             applyDesignBlockReorder(fromIndex, toIndex),
                           onDesignReorderBlocked: handleDesignReorderBlocked,
@@ -3713,10 +3913,36 @@ export function PreviewView({
                 )}
               </div>
             ) : null}
-            {designMode && !designFullPreview && !showEmptyState ? (
-              <Suspense fallback={null}>
-                <DesignFloatingComposer />
-              </Suspense>
+            {designMode && !designFullPreview && !showEmptyState && activeArtboard ? (
+              <div className="pointer-events-none absolute inset-x-0 bottom-3 z-30 flex justify-center px-3">
+                <Suspense fallback={null}>
+                  <DesignToolRail
+                    activeTool={activeCanvasTool}
+                    onSelectTool={setActiveCanvasTool}
+                    onInsertText={() => insertDesignElement("heading")}
+                    onInsertShape={(variant) => insertDesignElement(variant ?? "shape-rect")}
+                    onInsertImage={(imageSrc) =>
+                      insertDesignElement("image", undefined, { imageSrc })
+                    }
+                    onSelectBackground={() => {
+                      handleServerDesignSelectLayer('[data-sandbox-artboard="true"]');
+                    }}
+                    onExportPng={() => void exportActiveArtboard("png")}
+                    onFitCanvas={() => applyArtboardViewportPreset("fit")}
+                    onNewArtboard={() => {
+                      const current = activeArtboard ?? getDesignWorkspaceState().activeArtboard;
+                      void createAndOpenArtboard({
+                        ...(current ? { scope: current.scope } : {}),
+                        preset: "custom",
+                        width: current?.width ?? 1080,
+                        height: current?.height ?? 1080,
+                        title: current ? gt`${current.title} Copy` : gt`Untitled Artboard`,
+                      });
+                    }}
+                    onAskAgent={() => setDesignRightTab("agent")}
+                  />
+                </Suspense>
+              </div>
             ) : null}
           </div>
           {designMode && !designFullPreview && !showEmptyState ? (
@@ -3745,59 +3971,61 @@ export function PreviewView({
         </div>
         {designMode && !designFullPreview && !showEmptyState ? (
           <Suspense fallback={null}>
-            <DesignInspectorBar
-              selectedKey={selectedDesignElement?.selector ?? selectedDesignElement?.label ?? null}
-              selectedSource={effectiveDesignSource}
-              selectedLabel={selectedDesignElement?.label ?? null}
-              selectedDisplayName={selectedDesignElement?.displayName ?? null}
-              selectedComponentName={selectedDesignElement?.componentName ?? null}
-              selectedText={selectedDesignElement?.textContent ?? null}
-              selectedStyles={selectedDesignElement?.computedStyles ?? null}
-              selectedTagName={selectedDesignElement?.tagName ?? null}
-              selectedLocked={Boolean(selectedDesignElement?.locked)}
-              selectedHidden={Boolean(selectedDesignElement?.hidden)}
-              selectedImageSrc={selectedDesignElement?.imageSrc ?? null}
-              isArtboard={Boolean(activeArtboard)}
-              artboardDimensions={
-                activeArtboard
+            <DesignRightPanel
+              activeTab={designRightTab}
+              onTabChange={setDesignRightTab}
+              inspectorProps={{
+                selectedKey:
+                  selectedDesignElement?.selector ?? selectedDesignElement?.label ?? null,
+                selectedSource: effectiveDesignSource,
+                selectedLabel: selectedDesignElement?.label ?? null,
+                selectedDisplayName: selectedDesignElement?.displayName ?? null,
+                selectedComponentName: selectedDesignElement?.componentName ?? null,
+                selectedText: selectedDesignElement?.textContent ?? null,
+                selectedStyles: selectedDesignElement?.computedStyles ?? null,
+                selectedTagName: selectedDesignElement?.tagName ?? null,
+                selectedLocked: Boolean(selectedDesignElement?.locked),
+                selectedHidden: Boolean(selectedDesignElement?.hidden),
+                selectedImageSrc: selectedDesignElement?.imageSrc ?? null,
+                isArtboard: Boolean(activeArtboard),
+                artboardDimensions: activeArtboard
                   ? { width: activeArtboard.width, height: activeArtboard.height }
-                  : null
-              }
-              {...(selectedDesignElement?.breadcrumb
-                ? { selectedBreadcrumb: selectedDesignElement.breadcrumb }
-                : {})}
-              pickActive={
-                pickActive ||
-                (designMode &&
-                  effectiveDesignInteractionMode === "design" &&
-                  (isServerTab || isNativeDesktopDesign))
-              }
-              activeWorkspaceRoot={activeWorkspaceRoot}
-              saveError={designSaveError}
-              onDismissSaveError={() => setDesignSaveError(null)}
-              gitDiffSummary={designGitDiff || null}
-              onRefreshDiff={refreshDesignDiff}
-              onPickElement={() => {
-                if (previewBridge && tabId && !isServerTab && !isNativeDesktopDesign) {
-                  handlePickElement();
-                } else {
-                  setDesignInteractionMode("design");
-                }
-              }}
-              onApplyCss={applyDesignCss}
-              onApplyText={applyDesignText}
-              onReorderSibling={applyDesignReorder}
-              onLayerAction={(action) => {
-                const selector = selectedDesignElement?.selector;
-                if (selector) applyDesignLayerAction(selector, action);
-              }}
-              onReplaceImage={applyDesignImageSrc}
-              onConvertToEditableLayers={({ cleanPlate }) => {
-                handleConvertImageToEditableLayers(cleanPlate);
-              }}
-              onClose={() => {
-                setDesignWorkspaceMode("code");
-                useRightPanelStore.getState().setMaximized(threadRef, false);
+                  : null,
+                ...(selectedDesignElement?.breadcrumb
+                  ? { selectedBreadcrumb: selectedDesignElement.breadcrumb }
+                  : {}),
+                pickActive:
+                  pickActive ||
+                  (designMode &&
+                    effectiveDesignInteractionMode === "design" &&
+                    (isServerTab || isNativeDesktopDesign)),
+                activeWorkspaceRoot,
+                saveError: designSaveError,
+                onDismissSaveError: () => setDesignSaveError(null),
+                gitDiffSummary: designGitDiff || null,
+                onRefreshDiff: refreshDesignDiff,
+                onPickElement: () => {
+                  if (previewBridge && tabId && !isServerTab && !isNativeDesktopDesign) {
+                    handlePickElement();
+                  } else {
+                    setDesignInteractionMode("design");
+                  }
+                },
+                onApplyCss: applyDesignCss,
+                onApplyText: applyDesignText,
+                onReorderSibling: applyDesignReorder,
+                onLayerAction: (action) => {
+                  const selector = selectedDesignElement?.selector;
+                  if (selector) applyDesignLayerAction(selector, action);
+                },
+                onReplaceImage: applyDesignImageSrc,
+                onConvertToEditableLayers: ({ cleanPlate }) => {
+                  handleConvertImageToEditableLayers(cleanPlate);
+                },
+                onClose: () => {
+                  setDesignWorkspaceMode("code");
+                  useRightPanelStore.getState().setMaximized(threadRef, false);
+                },
               }}
             />
           </Suspense>

@@ -9,6 +9,10 @@ export type DesignInsertPresetKind =
   | "card"
   | "input"
   | "shape"
+  | "shape-rect"
+  | "shape-circle"
+  | "shape-pill"
+  | "shape-line"
   | "image";
 
 export interface BuildInsertSnippetOptions {
@@ -59,6 +63,10 @@ export function isKnownInsertKind(kind: string): kind is DesignInsertPresetKind 
     kind === "card" ||
     kind === "input" ||
     kind === "shape" ||
+    kind === "shape-rect" ||
+    kind === "shape-circle" ||
+    kind === "shape-pill" ||
+    kind === "shape-line" ||
     kind === "image"
   );
 }
@@ -95,7 +103,14 @@ export function buildInsertSnippet(
       case "input":
         return `<div style={{ display: "flex", flexDirection: "column", gap: "6px" }}><label style={{ fontSize: "13px", fontWeight: 500 }}>Label</label><input type="text" placeholder="Enter value..." style={{ height: "36px", padding: "0 12px", borderRadius: "8px", border: "1px solid rgba(128,128,128,0.3)" }} /></div>`;
       case "shape":
-        return `<div style={{ width: "160px", height: "160px", borderRadius: "18px", background: "linear-gradient(135deg, #6366f1, #8b5cf6)" }} />`;
+      case "shape-rect":
+        return `<div style={{ width: "160px", height: "120px", borderRadius: "12px", background: "rgba(148, 163, 184, 0.24)", border: "1px solid rgba(148, 163, 184, 0.45)" }} />`;
+      case "shape-circle":
+        return `<div style={{ width: "120px", height: "120px", borderRadius: "9999px", background: "rgba(99, 102, 241, 0.22)", border: "1px solid rgba(99, 102, 241, 0.48)" }} />`;
+      case "shape-pill":
+        return `<div style={{ width: "180px", height: "48px", borderRadius: "9999px", background: "rgba(148, 163, 184, 0.22)", border: "1px solid rgba(148, 163, 184, 0.45)" }} />`;
+      case "shape-line":
+        return `<div style={{ width: "200px", height: "2px", borderRadius: "9999px", background: "rgba(148, 163, 184, 0.65)" }} />`;
       case "image":
         return `<img src="${imageSrc}" alt="Inserted image" style={{ width: "320px", height: "auto", borderRadius: "12px", objectFit: "cover", display: "block" }} />`;
       default:
@@ -123,7 +138,14 @@ export function buildInsertSnippet(
     case "input":
       return `<div style="display: flex; flex-direction: column; gap: 6px;"><label style="font-size: 13px; font-weight: 500;">Label</label><input type="text" placeholder="Enter value..." style="height: 36px; padding: 0 12px; border-radius: 8px; border: 1px solid rgba(128,128,128,0.3);" /></div>`;
     case "shape":
-      return `<div style="width: 160px; height: 160px; border-radius: 18px; background: linear-gradient(135deg, #6366f1, #8b5cf6);"></div>`;
+    case "shape-rect":
+      return `<div style="width: 160px; height: 120px; border-radius: 12px; background: rgba(148, 163, 184, 0.24); border: 1px solid rgba(148, 163, 184, 0.45);"></div>`;
+    case "shape-circle":
+      return `<div style="width: 120px; height: 120px; border-radius: 9999px; background: rgba(99, 102, 241, 0.22); border: 1px solid rgba(99, 102, 241, 0.48);"></div>`;
+    case "shape-pill":
+      return `<div style="width: 180px; height: 48px; border-radius: 9999px; background: rgba(148, 163, 184, 0.22); border: 1px solid rgba(148, 163, 184, 0.45);"></div>`;
+    case "shape-line":
+      return `<div style="width: 200px; height: 2px; border-radius: 9999px; background: rgba(148, 163, 184, 0.65);"></div>`;
     case "image":
       return `<img src="${imageSrc}" alt="Inserted image" style="width: 320px; height: auto; border-radius: 12px; object-fit: cover; display: block;" />`;
     default:

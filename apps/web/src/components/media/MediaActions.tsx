@@ -1,4 +1,6 @@
 import { GENERIC_MIME_TYPES, imageMimeTypeFromBytes } from "@t3tools/shared/image";
+import { FrameIcon } from "lucide-react";
+import { T } from "gt-react";
 import { thrownErrorMessage } from "@t3tools/client-runtime/errors";
 import {
   requestDesignCreateArtboard,
@@ -209,12 +211,33 @@ export function useMediaActions(source: MediaActionSource) {
       img.onerror = () => resolve(null);
       img.src = dataUrl;
     });
+    const fittedDims = (() => {
+      if (!dims) return { width: 1080, height: 1350 };
+      let width = dims.width;
+      let height = dims.height;
+      const largest = Math.max(width, height);
+      if (largest > 2048) {
+        const scale = 2048 / largest;
+        width = Math.round(width * scale);
+        height = Math.round(height * scale);
+      }
+      const smallest = Math.min(width, height);
+      if (smallest < 120) {
+        const scale = 120 / smallest;
+        width = Math.round(width * scale);
+        height = Math.round(height * scale);
+      }
+      return {
+        width: Math.max(120, Math.min(4096, width)),
+        height: Math.max(120, Math.min(4096, height)),
+      };
+    })();
     requestDesignCreateArtboard({
       scope: resolvedScope,
       title,
       preset: "custom",
-      width: dims ? Math.max(240, Math.min(2400, dims.width)) : 1080,
-      height: dims ? Math.max(240, Math.min(2400, dims.height)) : 1350,
+      width: fittedDims.width,
+      height: fittedDims.height,
       initialImageSrc: dataUrl,
     });
     setDesignWorkspaceMode("design");
@@ -373,36 +396,67 @@ export function MediaActions({
     menuOpen.current = false;
   };
 
+  const unavailable = !canReadMedia || (source.src === null && source.asset === undefined);
+
   return (
-    <Tooltip disabled={!showTooltip} open={tooltipOpen} onOpenChange={setTooltipOpen}>
-      <TooltipTrigger
-        render={children}
-        tabIndex={0}
-        onContextMenu={(event) => {
-          if (event.defaultPrevented) return;
-          event.preventDefault();
-          event.stopPropagation();
-          const bounds = event.currentTarget.getBoundingClientRect();
-          void showMenu(
-            event.clientX === 0 && event.clientY === 0
-              ? { x: bounds.left, y: bounds.bottom }
-              : { x: event.clientX, y: event.clientY },
-            contextMenuSourceOf(event),
-          );
-        }}
-        onKeyDown={(event) => {
-          if (
-            event.defaultPrevented ||
-            !(event.key === "ContextMenu" || (event.shiftKey && event.key === "F10"))
-          )
-            return;
-          event.preventDefault();
-          event.stopPropagation();
-          const bounds = event.currentTarget.getBoundingClientRect();
-          void showMenu({ x: bounds.left, y: bounds.bottom }, "keyboard");
-        }}
-      />
-      <TooltipPopup variant={reference?.kind === "file" ? "path" : "code"}>{tooltip}</TooltipPopup>
-    </Tooltip>
+    <div className="group/media relative inline-flex max-w-full">
+      <Tooltip disabled={!showTooltip} open={tooltipOpen} onOpenChange={setTooltipOpen}>
+        <TooltipTrigger
+          render={children}
+          tabIndex={0}
+          onContextMenu={(event) => {
+            if (event.defaultPrevented) return;
+            event.preventDefault();
+            event.stopPropagation();
+            const bounds = event.currentTarget.getBoundingClientRect();
+            void showMenu(
+              event.clientX === 0 && event.clientY === 0
+                ? { x: bounds.left, y: bounds.bottom }
+                : { x: event.clientX, y: event.clientY },
+              contextMenuSourceOf(event),
+            );
+          }}
+          onKeyDown={(event) => {
+            if (
+              event.defaultPrevented ||
+              !(event.key === "ContextMenu" || (event.shiftKey && event.key === "F10"))
+            )
+              return;
+            event.preventDefault();
+            event.stopPropagation();
+            const bounds = event.currentTarget.getBoundingClientRect();
+            void showMenu({ x: bounds.left, y: bounds.bottom }, "keyboard");
+          }}
+        />
+        <TooltipPopup variant={reference?.kind === "file" ? "path" : "code"}>
+          {tooltip}
+        </TooltipPopup>
+      </Tooltip>
+      {source.kind === "image" && !unavailable ? (
+        <button
+          type="button"
+          data-sandbox-open-in-design
+          onClick={(event) => {
+            event.preventDefault();
+            event.stopPropagation();
+            void editInDesignMode().catch((error) => {
+              toastManager.add(
+                stackedThreadToast({
+                  type: "error",
+                  title: m(msg("Could not open in Design Mode")),
+                  description: thrownErrorMessage(error, m) ?? m(msg("The media action failed.")),
+                }),
+              );
+            });
+          }}
+          className="absolute right-2 bottom-2 z-10 inline-flex h-6 cursor-pointer items-center gap-1 rounded-full border border-border/80 bg-card/95 px-2.5 text-2xs font-medium text-foreground opacity-0 shadow-md backdrop-blur-sm transition-opacity group-hover/media:opacity-100 hover:border-primary/60 hover:bg-card focus-visible:opacity-100"
+        >
+          <FrameIcon className="size-3 text-primary" />
+          <span>
+            <T>Open in Design</T>
+          </span>
+        </button>
+      ) : null}
+    </div>
   );
 }

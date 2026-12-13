@@ -111,6 +111,34 @@ export interface DesignAiReviewState {
   readonly baselineDiff: string;
 }
 
+export interface DesignDiagnosticEntry {
+  readonly id: string;
+  readonly timestamp: number;
+  readonly source: "persist" | "artboard" | "preview" | "inspector";
+  readonly message: string;
+  readonly detail?: string | undefined;
+}
+
+export interface DesignReturnThreadRef {
+  readonly environmentId: string;
+  readonly threadId: string;
+}
+
+export interface DesignActor {
+  readonly kind: "user" | "agent";
+  readonly id: string;
+  readonly name?: string | undefined;
+}
+
+export interface DesignCommentPin {
+  readonly id: string;
+  readonly x: number;
+  readonly y: number;
+  readonly text: string;
+  readonly actor: DesignActor;
+  readonly resolved?: boolean | undefined;
+}
+
 export interface DesignWorkspaceState {
   readonly mode: SandboxWorkspaceMode;
   readonly interactionMode: SandboxDesignInteractionMode;
@@ -189,6 +217,125 @@ let state: DesignWorkspaceState = {
 };
 
 let selectedSummaryCache: DesignSelectedSummary | null = null;
+const MAX_DIAGNOSTICS = 30;
+let diagnosticsLog: ReadonlyArray<DesignDiagnosticEntry> = [];
+const diagnosticsListeners = new Set<() => void>();
+
+export function recordDesignDiagnostic(entry: {
+  readonly source: DesignDiagnosticEntry["source"];
+  readonly message: string;
+  readonly detail?: string | undefined;
+}): void {
+  const next: DesignDiagnosticEntry = {
+    id: `${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
+    timestamp: Date.now(),
+    source: entry.source,
+    message: entry.message,
+    ...(entry.detail ? { detail: entry.detail } : {}),
+  };
+  diagnosticsLog = [next, ...diagnosticsLog].slice(0, MAX_DIAGNOSTICS);
+  for (const listener of diagnosticsListeners) {
+    listener();
+  }
+}
+
+export function clearDesignDiagnostics(): void {
+  if (diagnosticsLog.length === 0) return;
+  diagnosticsLog = [];
+  for (const listener of diagnosticsListeners) {
+    listener();
+  }
+}
+
+export function useDesignDiagnostics(): ReadonlyArray<DesignDiagnosticEntry> {
+  return useSyncExternalStore(
+    (listener) => {
+      diagnosticsListeners.add(listener);
+      return () => {
+        diagnosticsListeners.delete(listener);
+      };
+    },
+    () => diagnosticsLog,
+    () => diagnosticsLog,
+  );
+}
+
+let returnThreadRef: DesignReturnThreadRef | null = null;
+const returnThreadRefListeners = new Set<() => void>();
+
+export function setDesignReturnThreadRef(ref: DesignReturnThreadRef | null): void {
+  if (
+    returnThreadRef?.environmentId === ref?.environmentId &&
+    returnThreadRef?.threadId === ref?.threadId
+  ) {
+    return;
+  }
+  returnThreadRef = ref;
+  for (const listener of returnThreadRefListeners) {
+    listener();
+  }
+}
+
+export function useDesignReturnThreadRef(): DesignReturnThreadRef | null {
+  return useSyncExternalStore(
+    (listener) => {
+      returnThreadRefListeners.add(listener);
+      return () => {
+        returnThreadRefListeners.delete(listener);
+      };
+    },
+    () => returnThreadRef,
+    () => returnThreadRef,
+  );
+}
+
+let commentPins: ReadonlyArray<DesignCommentPin> = [];
+const commentPinsListeners = new Set<() => void>();
+
+function emitCommentPins(): void {
+  for (const listener of commentPinsListeners) {
+    listener();
+  }
+}
+
+export function addDesignCommentPin(pin: Omit<DesignCommentPin, "id">): DesignCommentPin {
+  const next: DesignCommentPin = {
+    id: `${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
+    x: pin.x,
+    y: pin.y,
+    text: pin.text,
+    actor: pin.actor,
+    ...(pin.resolved !== undefined ? { resolved: pin.resolved } : {}),
+  };
+  commentPins = [...commentPins, next];
+  emitCommentPins();
+  return next;
+}
+
+export function resolveDesignCommentPin(id: string): void {
+  let changed = false;
+  const next = commentPins.map((pin) => {
+    if (pin.id !== id || pin.resolved) return pin;
+    changed = true;
+    return { ...pin, resolved: true };
+  });
+  if (!changed) return;
+  commentPins = next;
+  emitCommentPins();
+}
+
+export function useDesignCommentPins(): ReadonlyArray<DesignCommentPin> {
+  return useSyncExternalStore(
+    (listener) => {
+      commentPinsListeners.add(listener);
+      return () => {
+        commentPinsListeners.delete(listener);
+      };
+    },
+    () => commentPins,
+    () => commentPins,
+  );
+}
 
 function syncSelectedSummary(nextSelected: DesignSelectedElement | null): void {
   if (!nextSelected) {
