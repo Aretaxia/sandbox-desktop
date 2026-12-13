@@ -386,8 +386,33 @@ export interface PendingDesignCreateArtboardInput {
   readonly initialImageSrc?: string;
 }
 
+export type DesignSidebarTarget =
+  | {
+      readonly kind: "project";
+      readonly projectKey: string;
+      readonly environmentId: string;
+      readonly projectId: string;
+      readonly workspaceRoot: string;
+      readonly title: string;
+    }
+  | {
+      readonly kind: "studio";
+      readonly projectKey: "__studio__";
+      readonly workspaceRoot: null;
+      readonly title: string;
+    };
+
+export interface DesignLiveServerSummary {
+  readonly workspaceRoot: string | null;
+  readonly status: "idle" | "starting" | "running" | "error" | "no-script";
+  readonly url: string | null;
+}
+
 const selectLayerListeners = new Set<(selector: string) => void>();
 const modeChangeListeners = new Set<(mode: SandboxWorkspaceMode) => void>();
+const selectTargetListeners = new Set<(target: DesignSidebarTarget) => void>();
+const openLiveAppListeners = new Set<(target: DesignSidebarTarget) => void>();
+const returnHomeListeners = new Set<() => void>();
 const createArtboardListeners = new Set<(input: PendingDesignCreateArtboardInput) => void>();
 let pendingCreateArtboard: PendingDesignCreateArtboardInput | null = null;
 const openArtboardListeners = new Set<(artboard: DesignArtboardSummary) => void>();
@@ -1001,4 +1026,101 @@ export function useDesignIsLayerSelected(
     },
     () => false,
   );
+}
+
+let activeHomeTargetKey: string | null = null;
+const activeHomeTargetKeyListeners = new Set<() => void>();
+
+export function setDesignActiveHomeTargetKey(key: string | null): void {
+  if (activeHomeTargetKey === key) return;
+  activeHomeTargetKey = key;
+  for (const listener of activeHomeTargetKeyListeners) {
+    listener();
+  }
+}
+
+export function useDesignActiveHomeTargetKey(): string | null {
+  return useSyncExternalStore(
+    (listener) => {
+      activeHomeTargetKeyListeners.add(listener);
+      return () => {
+        activeHomeTargetKeyListeners.delete(listener);
+      };
+    },
+    () => activeHomeTargetKey,
+    () => null,
+  );
+}
+
+let activeLiveServerSummary: DesignLiveServerSummary | null = null;
+const activeLiveServerListeners = new Set<() => void>();
+
+export function setDesignActiveLiveServerSummary(next: DesignLiveServerSummary | null): void {
+  if (
+    activeLiveServerSummary?.workspaceRoot === next?.workspaceRoot &&
+    activeLiveServerSummary?.status === next?.status &&
+    activeLiveServerSummary?.url === next?.url
+  ) {
+    return;
+  }
+  activeLiveServerSummary = next;
+  for (const listener of activeLiveServerListeners) {
+    listener();
+  }
+}
+
+export function useDesignActiveLiveServerSummary(): DesignLiveServerSummary | null {
+  return useSyncExternalStore(
+    (listener) => {
+      activeLiveServerListeners.add(listener);
+      return () => {
+        activeLiveServerListeners.delete(listener);
+      };
+    },
+    () => activeLiveServerSummary,
+    () => null,
+  );
+}
+
+export function requestDesignSelectTarget(target: DesignSidebarTarget): void {
+  for (const listener of selectTargetListeners) {
+    listener(target);
+  }
+}
+
+export function subscribeDesignSelectTarget(
+  listener: (target: DesignSidebarTarget) => void,
+): () => void {
+  selectTargetListeners.add(listener);
+  return () => {
+    selectTargetListeners.delete(listener);
+  };
+}
+
+export function requestDesignOpenLiveApp(target: DesignSidebarTarget): void {
+  for (const listener of openLiveAppListeners) {
+    listener(target);
+  }
+}
+
+export function subscribeDesignOpenLiveApp(
+  listener: (target: DesignSidebarTarget) => void,
+): () => void {
+  openLiveAppListeners.add(listener);
+  return () => {
+    openLiveAppListeners.delete(listener);
+  };
+}
+
+export function requestDesignReturnHome(): void {
+  for (const listener of returnHomeListeners) {
+    listener();
+  }
+}
+
+export function subscribeDesignReturnHome(listener: () => void): () => void {
+  returnHomeListeners.add(listener);
+  return () => {
+    returnHomeListeners.delete(listener);
+  };
 }

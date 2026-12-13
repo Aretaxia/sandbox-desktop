@@ -3446,6 +3446,7 @@ export default function ChatView(props: ChatViewProps) {
   useEffect(() => {
     if (embedded) return;
     const sendDesignText = (text: string) => {
+      promptRef.current = text;
       useComposerDraftStore.getState().setPrompt(composerDraftTarget, text);
       void onComposerSendStable(undefined, "auto", "foreground");
     };

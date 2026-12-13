@@ -11,17 +11,16 @@ import {
   groupIconFallbacks,
   pickableProjectGroups,
 } from "@t3tools/client-runtime/state/project-grouping";
-import type {
-  DesignArtboardSummary,
-  PendingDesignCreateArtboardInput,
+import {
+  type PendingDesignCreateArtboardInput,
+  requestDesignPrompt,
 } from "@sandbox/design/react/designWorkspaceStore";
 import { T, Var, useGT } from "gt-react";
 import {
   ArrowLeftIcon,
-  CopyPlusIcon,
+  ArrowUpIcon,
   FrameIcon,
   GlobeIcon,
-  HistoryIcon,
   ImagePlusIcon,
   Loader2Icon,
   PaletteIcon,
@@ -32,17 +31,20 @@ import {
 
 import { useOrderWhileOpen } from "~/hooks/useOrderWhileOpen";
 import { useScratchProject } from "~/hooks/useScratchProject";
+import { cn } from "~/lib/utils";
 import {
   buildSidebarProjectPickerEntries,
   type SidebarProjectPickerEntry,
 } from "~/sidebarProjectGrouping";
 import { useEnvironments, usePrimaryEnvironmentId } from "~/state/environments";
+import { COLLAPSED_SIDEBAR_TITLEBAR_INSET_CLASS } from "~/workspaceTitlebar";
 import { useEnvironmentLookups, useSortedProjectGroups } from "../CommandPaletteLookups";
 import { DraftProjectName } from "../chat/DraftProjectName";
 import { ProjectEnvironmentBadge } from "../ProjectEnvironmentBadge";
 import { ProjectFavicon } from "../ProjectFavicon";
 import { SidebarBrand } from "../sidebar/SidebarChrome";
 import { Button, InlineButton } from "../ui/button";
+import { useSidebar } from "../ui/sidebar";
 import {
   Combobox,
   ComboboxEmpty,
@@ -85,7 +87,6 @@ interface DesignHomeProps {
   readonly onSelectTarget: (target: DesignHomeTarget) => void;
   readonly onBackToBuild: () => void;
   readonly managedServer: DesignHomeManagedServerState | null;
-  readonly artboards: ReadonlyArray<DesignArtboardSummary>;
   readonly lastAppUrl: string | null;
   readonly configuredUrls?: ReadonlyArray<string> | undefined;
   readonly projectRecentUrls: ReadonlyArray<string>;
@@ -93,7 +94,6 @@ interface DesignHomeProps {
   readonly onServerAction: (action: "ensure" | "restart", command?: string) => void;
   readonly onCreateArtboard: (input: PendingDesignCreateArtboardInput) => void;
   readonly creatingArtboard?: boolean;
-  readonly onOpenArtboard: (artboard: DesignArtboardSummary) => void;
 }
 
 const STUDIO_PICKER_VALUE = "__studio__";
@@ -131,7 +131,6 @@ export function DesignHome({
   onSelectTarget,
   onBackToBuild,
   managedServer,
-  artboards,
   lastAppUrl,
   configuredUrls,
   projectRecentUrls,
@@ -139,12 +138,13 @@ export function DesignHome({
   onServerAction,
   onCreateArtboard,
   creatingArtboard = false,
-  onOpenArtboard,
 }: DesignHomeProps) {
   const gt = useGT();
+  const { open: sidebarOpen, isMobile } = useSidebar();
   const [pickerOpen, setPickerOpen] = useState(false);
   const [pickerQuery, setPickerQuery] = useState("");
   const [urlDraft, setUrlDraft] = useState("");
+  const [promptDraft, setPromptDraft] = useState("");
   const imageUploadRef = useRef<HTMLInputElement | null>(null);
   const pickerFilter = useComboboxFilter();
 
@@ -240,9 +240,6 @@ export function DesignHome({
   );
 
   const artboardScope = target.kind === "studio" ? "studio" : "project";
-  const scopedArtboards = artboards
-    .filter((artboard) => artboard.scope === artboardScope)
-    .slice(0, 6);
   const recentUrls =
     target.kind === "project"
       ? dedupeProjectRecentUrls([lastAppUrl, ...(configuredUrls ?? []), ...projectRecentUrls], 3)
@@ -253,6 +250,23 @@ export function DesignHome({
     const normalized = normalizeQuickLocalUrl(urlDraft);
     if (!normalized) return;
     onOpenAppUrl(normalized);
+  };
+
+  const handleSubmitDesignPrompt = (event: FormEvent) => {
+    event.preventDefault();
+    const trimmed = promptDraft.trim();
+    if (!trimmed) return;
+    setPromptDraft("");
+    if (target.kind === "project" && serverRunningUrl) {
+      onOpenAppUrl(serverRunningUrl);
+    } else {
+      onCreateArtboard({
+        scope: artboardScope,
+        preset: "1:1",
+        title: trimmed.length > 42 ? `${trimmed.slice(0, 39)}…` : trimmed,
+      });
+    }
+    requestDesignPrompt(trimmed);
   };
 
   const serverRunningUrl =
@@ -355,10 +369,21 @@ export function DesignHome({
     </Combobox>
   );
 
+  const showCollapsedBrand = !sidebarOpen || isMobile;
+
   return (
     <div className="flex h-full min-h-0 flex-1 flex-col bg-background text-foreground">
-      <header className="drag-region flex h-(--workspace-topbar-height) shrink-0 items-center justify-between gap-3 pl-(--workspace-controls-left) pr-(--workspace-controls-right)">
-        <SidebarBrand onBackdrop={false} className="ml-0 md:ml-0" />
+      <header
+        className={cn(
+          "drag-region flex h-(--workspace-topbar-height) shrink-0 items-center justify-between gap-3 pr-(--workspace-controls-right)",
+          showCollapsedBrand ? COLLAPSED_SIDEBAR_TITLEBAR_INSET_CLASS : "pl-4",
+        )}
+      >
+        {showCollapsedBrand ? (
+          <SidebarBrand onBackdrop={false} className="ml-0 md:ml-0" />
+        ) : (
+          <div />
+        )}
         <div className="[-webkit-app-region:no-drag]">
           <Button variant="ghost-muted" size="xs" onClick={onBackToBuild}>
             <ArrowLeftIcon className="size-3.5" />
@@ -385,18 +410,12 @@ export function DesignHome({
           onChange={handleOpenImageUpload}
         />
 
-        <div className="my-auto flex w-full max-w-2xl flex-col items-center gap-5">
+        <div className="my-auto flex w-full max-w-2xl flex-col items-center gap-6">
           <div className="flex flex-col items-center gap-1.5 text-center">
             <h1 className="text-xl font-medium tracking-tight text-foreground sm:text-2xl">
-              {target.kind === "studio" ? (
-                <T>
-                  Canvas in <Var>{projectPicker}</Var>
-                </T>
-              ) : (
-                <T>
-                  Design Canvas · <Var>{projectPicker}</Var>
-                </T>
-              )}
+              <T>
+                What do you want to design in <Var>{projectPicker}</Var>?
+              </T>
             </h1>
             <p className="max-w-md text-xs text-muted-foreground/85">
               {target.kind === "studio" ? (
@@ -404,209 +423,226 @@ export function DesignHome({
                   Start a blank artboard or drop an image to create an exact-fit editable canvas.
                 </T>
               ) : (
-                <T>Open a Live Frame for your app, start a blank artboard, or drop an image.</T>
+                <T>Work on your live website or app, or start a new artboard.</T>
               )}
             </p>
           </div>
 
           <div
             data-sandbox-design-starter-bar
-            className="flex flex-wrap items-center justify-center gap-1 rounded-xl border border-border/60 bg-popover/90 p-1.5 shadow-md backdrop-blur-md"
+            className={cn(
+              "grid w-full gap-3",
+              target.kind === "project" ? "grid-cols-1 sm:grid-cols-2" : "max-w-md grid-cols-1",
+            )}
           >
             {target.kind === "project" ? (
-              serverRunningUrl ? (
-                <Button size="compact" onClick={() => onOpenAppUrl(serverRunningUrl)}>
-                  <GlobeIcon className="size-3.5" />
-                  <span>
-                    <T>Open Live Frame</T>
-                  </span>
-                </Button>
-              ) : managedServer?.status === "starting" ? (
-                <Button size="compact" disabled>
-                  <Loader2Icon className="size-3.5 animate-spin" />
-                  <span>
-                    <T>Starting dev server…</T>
-                  </span>
-                </Button>
-              ) : (
-                <Button size="compact" onClick={() => onServerAction("ensure")}>
-                  <PlayIcon className="size-3.5" />
-                  <span>
-                    {managedServer?.status === "error" ? (
-                      <T>Retry Live Frame</T>
-                    ) : (
-                      <T>Add Live Frame</T>
-                    )}
-                  </span>
-                </Button>
-              )
+              <div className="flex flex-col justify-between gap-4 rounded-xl border border-border/60 bg-popover/85 p-4 shadow-sm backdrop-blur-md">
+                <div className="flex flex-col gap-1.5">
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="inline-flex items-center gap-1.5 text-sm font-medium text-foreground">
+                      <GlobeIcon className="size-4 text-primary" />
+                      <T>Live App</T>
+                    </span>
+                    {serverRunningUrl ? (
+                      <span className="inline-flex items-center gap-1.5 rounded-full bg-success/10 px-2 py-0.5 font-mono text-3xs text-success">
+                        <span className="size-1.5 rounded-full bg-success" />
+                        {formatRecentUrlLabel(serverRunningUrl)}
+                      </span>
+                    ) : null}
+                  </div>
+                  <p className="text-xs text-muted-foreground">
+                    <T>Inspect and edit your running website or app visually.</T>
+                  </p>
+                </div>
+
+                <div className="flex flex-col gap-2">
+                  {serverRunningUrl ? (
+                    <Button className="w-full" onClick={() => onOpenAppUrl(serverRunningUrl)}>
+                      <GlobeIcon className="size-3.5" />
+                      <span>
+                        <T>Open Live App</T>
+                      </span>
+                    </Button>
+                  ) : managedServer?.status === "starting" ? (
+                    <Button className="w-full" disabled>
+                      <Loader2Icon className="size-3.5 animate-spin" />
+                      <span>
+                        <T>Starting dev server…</T>
+                      </span>
+                    </Button>
+                  ) : (
+                    <Button className="w-full" onClick={() => onServerAction("ensure")}>
+                      <PlayIcon className="size-3.5" />
+                      <span>
+                        {managedServer?.status === "error" ? (
+                          <T>Retry Live App</T>
+                        ) : (
+                          <T>Start & Open App</T>
+                        )}
+                      </span>
+                    </Button>
+                  )}
+
+                  <form
+                    onSubmit={handleOpenCustomUrl}
+                    className="flex w-full items-center gap-1.5 rounded-lg border border-border/50 bg-background/60 px-2 py-1 transition-colors focus-within:border-border"
+                  >
+                    <input
+                      type="text"
+                      value={urlDraft}
+                      onChange={(event) => setUrlDraft(event.target.value)}
+                      placeholder={serverRunningUrl ?? lastAppUrl ?? gt`http://localhost:3000`}
+                      aria-label={gt`Local app URL`}
+                      className="h-5 min-w-0 flex-1 bg-transparent font-mono text-2xs text-foreground outline-none placeholder:text-muted-foreground/65"
+                    />
+                    <Button
+                      variant="ghost"
+                      size="xs"
+                      type="submit"
+                      disabled={urlDraft.trim().length === 0 && !lastAppUrl}
+                      onClick={(event) => {
+                        if (urlDraft.trim().length === 0 && lastAppUrl) {
+                          event.preventDefault();
+                          onOpenAppUrl(lastAppUrl);
+                        }
+                      }}
+                    >
+                      <T>Open</T>
+                    </Button>
+                    {serverRunningUrl ? (
+                      <Button
+                        variant="ghost-muted"
+                        size="icon-xs"
+                        type="button"
+                        onClick={() => onServerAction("restart")}
+                        aria-label={gt`Restart dev server`}
+                      >
+                        <RotateCwIcon className="size-3" />
+                      </Button>
+                    ) : null}
+                  </form>
+
+                  {recentUrls.length > 0 ? (
+                    <div className="flex flex-wrap gap-1 pt-0.5">
+                      {recentUrls.map((recentUrl) => (
+                        <button
+                          key={recentUrl}
+                          type="button"
+                          onClick={() => onOpenAppUrl(recentUrl)}
+                          className="inline-flex max-w-full cursor-pointer items-center gap-1 rounded-md border border-border/40 bg-background/50 px-1.5 py-0.5 font-mono text-3xs text-muted-foreground transition-colors hover:border-border/80 hover:text-foreground"
+                        >
+                          <span className="truncate">{formatRecentUrlLabel(recentUrl)}</span>
+                        </button>
+                      ))}
+                    </div>
+                  ) : null}
+
+                  {managedServer?.error ? (
+                    <p role="alert" className="text-2xs text-destructive">
+                      {managedServer.error}
+                    </p>
+                  ) : null}
+                </div>
+              </div>
             ) : null}
 
-            <Button
-              variant={target.kind === "studio" ? "default" : "secondary"}
-              size="compact"
-              disabled={creatingArtboard}
-              onClick={() =>
-                onCreateArtboard({
-                  scope: artboardScope,
-                  preset: "1:1",
-                  title: gt`Untitled Artboard`,
-                })
-              }
-            >
-              <PlusIcon className="size-3.5" />
-              <span>
-                <T>Blank Artboard</T>
-              </span>
-            </Button>
-
-            <Button
-              variant="ghost"
-              size="compact"
-              disabled={creatingArtboard}
-              onClick={() => imageUploadRef.current?.click()}
-            >
-              <ImagePlusIcon className="size-3.5" />
-              <span>
-                <T>Open Image</T>
-              </span>
-            </Button>
-
-            <div className="flex items-center gap-0.5 border-l border-border/50 pl-1.5">
-              {(
-                [
-                  { preset: "1:1", label: "1:1", title: gt`Square 1:1` },
-                  { preset: "4:5", label: "4:5", title: gt`Poster 4:5` },
-                  { preset: "16:9", label: "16:9", title: gt`Slide 16:9` },
-                  { preset: "og", label: "OG", title: gt`OG Card` },
-                ] as const
-              ).map((item) => (
-                <Button
-                  key={item.preset}
-                  variant="ghost-muted"
-                  size="xs"
-                  disabled={creatingArtboard}
-                  onClick={() =>
-                    onCreateArtboard({
-                      scope: artboardScope,
-                      preset: item.preset,
-                      title: item.title,
-                    })
-                  }
-                >
-                  {item.label}
-                </Button>
-              ))}
-            </div>
-          </div>
-
-          {target.kind === "project" ? (
-            <div className="flex w-full max-w-md flex-col items-center gap-1.5">
-              <form
-                onSubmit={handleOpenCustomUrl}
-                className="flex w-full items-center gap-1.5 rounded-lg border border-border/50 bg-background/60 px-2.5 py-1 transition-colors focus-within:border-border"
-              >
-                <GlobeIcon className="size-3.5 shrink-0 text-muted-foreground/80" />
-                <input
-                  type="text"
-                  value={urlDraft}
-                  onChange={(event) => setUrlDraft(event.target.value)}
-                  placeholder={serverRunningUrl ?? lastAppUrl ?? gt`http://localhost:3000`}
-                  aria-label={gt`Local app URL`}
-                  className="h-6 min-w-0 flex-1 bg-transparent font-mono text-xs text-foreground outline-none placeholder:text-muted-foreground/65"
-                />
-                <Button
-                  variant="ghost"
-                  size="xs"
-                  type="submit"
-                  disabled={urlDraft.trim().length === 0 && !lastAppUrl}
-                  onClick={(event) => {
-                    if (urlDraft.trim().length === 0 && lastAppUrl) {
-                      event.preventDefault();
-                      onOpenAppUrl(lastAppUrl);
-                    }
-                  }}
-                >
-                  <T>Open</T>
-                </Button>
-                {serverRunningUrl ? (
-                  <Button
-                    variant="ghost-muted"
-                    size="icon-xs"
-                    type="button"
-                    onClick={() => onServerAction("restart")}
-                    aria-label={gt`Restart dev server`}
-                  >
-                    <RotateCwIcon className="size-3" />
-                  </Button>
-                ) : null}
-              </form>
-              {managedServer?.error ? (
-                <p role="alert" className="max-w-md text-center text-2xs text-destructive">
-                  {managedServer.error}
-                </p>
-              ) : null}
-            </div>
-          ) : null}
-
-          {scopedArtboards.length > 0 || recentUrls.length > 0 ? (
-            <section className="flex w-full flex-col gap-2 border-t border-border/50 pt-4">
-              <div className="flex items-center gap-1.5 text-3xs font-medium uppercase tracking-wider text-muted-foreground/80">
-                <HistoryIcon className="size-3" />
-                <span>
-                  <T>Frames & Artboards</T>
+            <div className="flex flex-col justify-between gap-4 rounded-xl border border-border/60 bg-popover/85 p-4 shadow-sm backdrop-blur-md">
+              <div className="flex flex-col gap-1.5">
+                <span className="inline-flex items-center gap-1.5 text-sm font-medium text-foreground">
+                  <FrameIcon className="size-4 text-primary" />
+                  <T>New Artboard</T>
                 </span>
+                <p className="text-xs text-muted-foreground">
+                  <T>Create a blank canvas, poster, slide, or import an image.</T>
+                </p>
               </div>
-              <div className="flex flex-wrap gap-1.5">
-                {recentUrls.map((recentUrl) => (
-                  <button
-                    key={recentUrl}
-                    type="button"
-                    onClick={() => onOpenAppUrl(recentUrl)}
-                    className="inline-flex h-8 max-w-xs cursor-pointer items-center gap-2 rounded-lg border border-border/50 bg-background/60 px-2.5 text-xs text-foreground transition-colors hover:border-border/80 hover:bg-accent/50"
+
+              <div className="flex flex-col gap-2">
+                <div className="flex items-center gap-2">
+                  <Button
+                    variant={target.kind === "studio" ? "default" : "secondary"}
+                    className="flex-1"
+                    disabled={creatingArtboard}
+                    onClick={() =>
+                      onCreateArtboard({
+                        scope: artboardScope,
+                        preset: "1:1",
+                        title: gt`Untitled Artboard`,
+                      })
+                    }
                   >
-                    <GlobeIcon className="size-3.5 shrink-0 text-muted-foreground" />
-                    <span className="truncate font-mono">{formatRecentUrlLabel(recentUrl)}</span>
-                  </button>
-                ))}
-                {scopedArtboards.map((artboard) => (
-                  <div
-                    key={artboard.id}
-                    className="inline-flex h-8 max-w-xs items-center overflow-hidden rounded-lg border border-border/50 bg-background/60 text-xs text-foreground transition-colors hover:border-border/80"
+                    <PlusIcon className="size-3.5" />
+                    <span>
+                      <T>Blank Artboard</T>
+                    </span>
+                  </Button>
+                  <Button
+                    variant="outline"
+                    disabled={creatingArtboard}
+                    onClick={() => imageUploadRef.current?.click()}
                   >
-                    <button
-                      type="button"
-                      onClick={() => onOpenArtboard(artboard)}
-                      className="inline-flex h-full min-w-0 cursor-pointer items-center gap-2 px-2.5 transition-colors hover:bg-accent/50"
-                    >
-                      <FrameIcon className="size-3.5 shrink-0 text-muted-foreground/80" />
-                      <span className="truncate font-medium">{artboard.title}</span>
-                      <span className="shrink-0 font-mono text-3xs text-muted-foreground">
-                        {artboard.width}×{artboard.height}
-                      </span>
-                    </button>
-                    <button
-                      type="button"
+                    <ImagePlusIcon className="size-3.5" />
+                    <span>
+                      <T>Open Image</T>
+                    </span>
+                  </Button>
+                </div>
+
+                <div className="flex items-center gap-1 pt-0.5">
+                  <span className="mr-1 text-3xs text-muted-foreground">
+                    <T>Presets:</T>
+                  </span>
+                  {(
+                    [
+                      { preset: "1:1", label: "1:1", title: gt`Square 1:1` },
+                      { preset: "4:5", label: "4:5", title: gt`Poster 4:5` },
+                      { preset: "16:9", label: "16:9", title: gt`Slide 16:9` },
+                      { preset: "og", label: "OG", title: gt`OG Card` },
+                    ] as const
+                  ).map((item) => (
+                    <Button
+                      key={item.preset}
+                      variant="ghost-muted"
+                      size="xs"
                       disabled={creatingArtboard}
-                      aria-label={gt`New artboard (${artboard.width}×${artboard.height})`}
                       onClick={() =>
                         onCreateArtboard({
                           scope: artboardScope,
-                          preset: "custom",
-                          width: artboard.width,
-                          height: artboard.height,
-                          title: gt`${artboard.title} Copy`,
+                          preset: item.preset,
+                          title: item.title,
                         })
                       }
-                      className="flex h-full cursor-pointer items-center border-l border-border/50 px-2 text-muted-foreground/75 transition-colors hover:bg-accent/50 hover:text-foreground disabled:pointer-events-none disabled:opacity-50"
                     >
-                      <CopyPlusIcon className="size-3" />
-                    </button>
-                  </div>
-                ))}
+                      {item.label}
+                    </Button>
+                  ))}
+                </div>
               </div>
-            </section>
-          ) : null}
+            </div>
+          </div>
+
+          <form
+            onSubmit={handleSubmitDesignPrompt}
+            className="flex w-full items-center gap-2 rounded-xl border border-border/60 bg-popover/85 px-3 py-2 shadow-sm backdrop-blur-md transition-colors focus-within:border-border"
+          >
+            <PaletteIcon className="size-4 shrink-0 text-primary" />
+            <input
+              type="text"
+              value={promptDraft}
+              onChange={(event) => setPromptDraft(event.currentTarget.value)}
+              placeholder={gt`Describe what you want to design…`}
+              aria-label={gt`Describe what you want to design`}
+              className="h-7 min-w-0 flex-1 bg-transparent text-xs text-foreground outline-none placeholder:text-muted-foreground/75"
+            />
+            <Button
+              type="submit"
+              size="icon-xs"
+              disabled={promptDraft.trim().length === 0 || creatingArtboard}
+              aria-label={gt`Start designing`}
+            >
+              <ArrowUpIcon className="size-3.5" />
+            </Button>
+          </form>
         </div>
       </main>
     </div>

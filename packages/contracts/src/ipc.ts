@@ -1423,7 +1423,7 @@ export const DesktopPreviewDesignDragModeSchema = Schema.Literals(["blocks", "fr
 export type DesktopPreviewDesignDragMode = typeof DesktopPreviewDesignDragModeSchema.Type;
 
 export const DesktopPreviewDesignDragCommitEventSchema = Schema.Struct({
-  kind: Schema.optional(Schema.Literals(["translate", "reorder", "reorder-blocked"])),
+  kind: Schema.optional(Schema.Literals(["translate", "reorder", "reorder-blocked", "text"])),
   selector: Schema.String,
   translateX: Schema.Number,
   translateY: Schema.Number,

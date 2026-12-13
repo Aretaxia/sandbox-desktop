@@ -1,4 +1,5 @@
 import {
+  ArrowLeftIcon,
   BoxIcon,
   ChevronDownIcon,
   ChevronRightIcon,
@@ -45,6 +46,7 @@ import {
   requestDesignLayersRefresh,
   requestDesignNavigate,
   requestDesignOpenArtboard,
+  requestDesignReturnHome,
   requestDesignSelectLayer,
   setDesignInsertDrag,
   setDesignSelectedElement,
@@ -52,6 +54,7 @@ import {
   useDesignActiveArtboard,
   useDesignActiveUrl,
   useDesignArtboards,
+  useDesignHasActiveCanvas,
   useDesignHasProjectWorkspace,
   useDesignIsLayerSelected,
   useDesignLayers,
@@ -64,6 +67,7 @@ import { isElectron } from "~/env";
 import { cn } from "~/lib/utils";
 import { SidebarChromeHeader } from "../sidebar/SidebarChrome";
 import { SidebarContent } from "../ui/sidebar";
+import { DesignHomeSidebar } from "./DesignHomeSidebar";
 
 type DesignLeftTab = "layers" | "pages" | "insert";
 
@@ -391,6 +395,14 @@ function filterLayerTree(
 }
 
 export function DesignLeftSidebar() {
+  const hasActiveCanvas = useDesignHasActiveCanvas();
+  if (!hasActiveCanvas) {
+    return <DesignHomeSidebar />;
+  }
+  return <DesignCanvasSidebar />;
+}
+
+function DesignCanvasSidebar() {
   const gt = useGT();
   const m = useMessages();
   const [activeTab, setActiveTab] = useState<DesignLeftTab>("layers");
@@ -463,6 +475,18 @@ export function DesignLeftSidebar() {
   return (
     <div className="flex h-full min-h-0 flex-col" data-sandbox-design-left-sidebar>
       <SidebarChromeHeader isElectron={isElectron} />
+      <div className="px-2.5 pb-1">
+        <button
+          type="button"
+          onClick={() => requestDesignReturnHome()}
+          className="inline-flex h-6 items-center gap-1 rounded-md px-1.5 text-2xs font-medium text-muted-foreground transition-colors hover:bg-muted/50 hover:text-foreground"
+        >
+          <ArrowLeftIcon className="size-3" />
+          <span>
+            <T>Projects</T>
+          </span>
+        </button>
+      </div>
       <div className="flex items-center justify-between gap-1 px-2.5 pb-1">
         <Menu>
           <MenuTrigger

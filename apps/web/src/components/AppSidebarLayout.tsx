@@ -48,7 +48,6 @@ import {
   getDesignWorkspaceState,
   setDesignWorkspaceMode,
   useDesignFullPreview,
-  useDesignHasActiveCanvas,
   useDesignWorkspaceMode,
 } from "@sandbox/design/react/designWorkspaceStore";
 const DesignLeftSidebar = lazy(() =>
@@ -448,10 +447,7 @@ export function AppSidebarLayout({
   const navigateToMainApp = useNavigateToMainApp();
   const designMode = useDesignWorkspaceMode() === "design";
   const designFullPreview = useDesignFullPreview();
-  const designHasActiveCanvas = useDesignHasActiveCanvas();
-  const designEmptyHome = designMode && !designHasActiveCanvas;
-  const effectiveShowSidebar =
-    showSidebar && !(designMode && (designFullPreview || designEmptyHome));
+  const effectiveShowSidebar = showSidebar && !(designMode && designFullPreview);
 
   const handleNavigateToMainApp = useEffectEvent(() => {
     void navigateToMainApp().catch(() => router.navigate({ to: "/" }));

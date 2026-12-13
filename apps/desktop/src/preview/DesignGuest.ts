@@ -730,8 +730,142 @@ function isPointInsideElement(el: Element, x: number, y: number): boolean {
   return x >= r.left && x <= r.right && y >= r.top && y <= r.bottom;
 }
 
+let inlineEditState: {
+  readonly el: HTMLElement;
+  readonly initialText: string;
+  readonly prevContentEditable: string | null;
+  readonly prevOutline: string;
+  readonly prevCursor: string;
+  readonly previousHtml?: string | undefined;
+} | null = null;
+
+const INLINE_TEXT_TAGS = new Set([
+  "H1",
+  "H2",
+  "H3",
+  "H4",
+  "H5",
+  "H6",
+  "P",
+  "SPAN",
+  "A",
+  "BUTTON",
+  "LABEL",
+  "LI",
+  "STRONG",
+  "EM",
+  "SMALL",
+  "B",
+  "I",
+]);
+
+function isInlineEditableTextElement(el: Element): el is HTMLElement {
+  if (!(el instanceof HTMLElement)) return false;
+  if (el.hasAttribute("data-sandbox-artboard") || el.hasAttribute("data-sandbox-artboard-canvas")) {
+    return false;
+  }
+  if (INLINE_TEXT_TAGS.has(el.tagName)) return true;
+  return (
+    el.children.length === 0 &&
+    typeof el.textContent === "string" &&
+    el.textContent.trim().length > 0 &&
+    el.textContent.trim().length <= 240
+  );
+}
+
+function finishInlineTextEdit(commit: boolean): void {
+  const current = inlineEditState;
+  if (!current) return;
+  inlineEditState = null;
+  current.el.removeEventListener("keydown", onInlineEditKeyDown, true);
+  current.el.removeEventListener("blur", onInlineEditBlur, true);
+  if (current.prevContentEditable === null) {
+    current.el.removeAttribute("contenteditable");
+  } else {
+    current.el.setAttribute("contenteditable", current.prevContentEditable);
+  }
+  current.el.style.outline = current.prevOutline;
+  current.el.style.cursor = current.prevCursor;
+  if (!commit) {
+    current.el.textContent = current.initialText;
+    scheduleOverlaySync();
+    return;
+  }
+  const nextText = (current.el.textContent ?? "").trim();
+  if (nextText === current.initialText) {
+    scheduleOverlaySync();
+    return;
+  }
+  setSelectedElement(current.el);
+  scheduleOverlaySync();
+  const documentHtml = serializeArtboardDocumentHtml();
+  ipcRenderer.send(DESIGN_DRAG_COMMIT_CHANNEL, {
+    kind: "text",
+    selector: buildSelector(current.el),
+    translateX: 0,
+    translateY: 0,
+    ...(current.previousHtml ? { previousHtml: current.previousHtml } : {}),
+    ...(documentHtml ? { documentHtml } : {}),
+    element: buildElementPayload(current.el),
+  });
+}
+
+function onInlineEditBlur(): void {
+  finishInlineTextEdit(true);
+}
+
+function onInlineEditKeyDown(event: KeyboardEvent): void {
+  if (!inlineEditState) return;
+  event.stopPropagation();
+  if (event.key === "Escape") {
+    event.preventDefault();
+    finishInlineTextEdit(false);
+    return;
+  }
+  const isSingleLine = inlineEditState.el.tagName !== "P";
+  if (event.key === "Enter" && (isSingleLine || event.metaKey || event.ctrlKey)) {
+    event.preventDefault();
+    finishInlineTextEdit(true);
+  }
+}
+
+function startInlineTextEdit(el: HTMLElement): void {
+  if (inlineEditState?.el === el) return;
+  if (inlineEditState) finishInlineTextEdit(true);
+  const previousHtml = serializeArtboardDocumentHtml();
+  const initialText = el.textContent ?? "";
+  const prevContentEditable = el.getAttribute("contenteditable");
+  const prevOutline = el.style.outline;
+  const prevCursor = el.style.cursor;
+  inlineEditState = {
+    el,
+    initialText,
+    prevContentEditable,
+    prevOutline,
+    prevCursor,
+    previousHtml,
+  };
+  el.setAttribute("contenteditable", "true");
+  el.style.outline = "none";
+  el.style.cursor = "text";
+  el.addEventListener("keydown", onInlineEditKeyDown, true);
+  el.addEventListener("blur", onInlineEditBlur, true);
+  el.focus();
+  try {
+    const range = document.createRange();
+    range.selectNodeContents(el);
+    const sel = window.getSelection();
+    sel?.removeAllRanges();
+    sel?.addRange(range);
+  } catch {
+    // ignore selection errors
+  }
+  scheduleOverlaySync();
+}
+
 function onPointerMove(event: PointerEvent): void {
   if (!designActive) return;
+  if (inlineEditState) return;
   if (dragState) {
     const dx = event.clientX - dragState.startX;
     const dy = event.clientY - dragState.startY;
@@ -779,18 +913,34 @@ function onPointerMove(event: PointerEvent): void {
 
 function onPointerDown(event: PointerEvent): void {
   if (!designActive || event.button !== 0) return;
+  if (inlineEditState) {
+    const targetNode = event.target;
+    if (targetNode instanceof Node && inlineEditState.el.contains(targetNode)) {
+      return;
+    }
+    finishInlineTextEdit(true);
+  }
   event.preventDefault();
   event.stopPropagation();
 
   if (event.detail >= 2) {
     dragState = null;
     hideBlockDragOverlays();
-    const innerHit = elementAtPoint(event.clientX, event.clientY, true);
+    const innerHit =
+      selectedEl &&
+      selectedEl.isConnected &&
+      isPointInsideElement(selectedEl, event.clientX, event.clientY) &&
+      isInlineEditableTextElement(selectedEl)
+        ? selectedEl
+        : elementAtPoint(event.clientX, event.clientY, true);
     if (innerHit) {
       setSelectedElement(innerHit);
       hoveredEl = null;
       scheduleOverlaySync();
       ipcRenderer.send(DESIGN_SELECTED_CHANNEL, buildElementPayload(innerHit));
+      if (isInlineEditableTextElement(innerHit)) {
+        startInlineTextEdit(innerHit);
+      }
     }
     return;
   }
@@ -876,7 +1026,14 @@ function reorderVisualChild(parent: Element, el: Element, toIndex: number): void
 }
 
 function onPointerUp(event: PointerEvent): void {
-  if (!designActive || !dragState) return;
+  if (!designActive) return;
+  if (inlineEditState) {
+    const targetNode = event.target;
+    if (targetNode instanceof Node && inlineEditState.el.contains(targetNode)) {
+      return;
+    }
+  }
+  if (!dragState) return;
   const finished = dragState;
   dragState = null;
   hideBlockDragOverlays();
@@ -947,12 +1104,28 @@ function onPointerUp(event: PointerEvent): void {
 
 function onClickCapture(event: MouseEvent): void {
   if (!designActive) return;
+  if (
+    inlineEditState &&
+    event.target instanceof Node &&
+    inlineEditState.el.contains(event.target)
+  ) {
+    event.stopPropagation();
+    return;
+  }
   event.preventDefault();
   event.stopPropagation();
 }
 
 function onDoubleClickCapture(event: MouseEvent): void {
   if (!designActive) return;
+  if (
+    inlineEditState &&
+    event.target instanceof Node &&
+    inlineEditState.el.contains(event.target)
+  ) {
+    event.stopPropagation();
+    return;
+  }
   event.preventDefault();
   event.stopPropagation();
 }
@@ -1052,6 +1225,9 @@ function setDesignModeActive(active: boolean): void {
     if (syncRafId !== null) {
       window.cancelAnimationFrame(syncRafId);
       syncRafId = null;
+    }
+    if (inlineEditState) {
+      finishInlineTextEdit(false);
     }
     dragState = null;
     hoveredEl = null;

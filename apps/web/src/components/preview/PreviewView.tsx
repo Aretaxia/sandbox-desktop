@@ -12,6 +12,7 @@ import type {
   DesktopPreviewAnnotationVoiceConfig,
   DesktopPreviewRecordingArtifact,
   DesktopPreviewScreenshotArtifact,
+  EnvironmentId,
 } from "@t3tools/contracts";
 import { previewStreamDownloadUrl } from "@t3tools/client-runtime/preview/server-browser-stream";
 import {
@@ -67,6 +68,8 @@ import {
   requestDesignLayersRefresh,
   requestDesignPrompt,
   setDesignActiveArtboard,
+  setDesignActiveHomeTargetKey,
+  setDesignActiveLiveServerSummary,
   setDesignActiveUrl,
   setDesignArtboards,
   setDesignDragMode,
@@ -89,8 +92,12 @@ import {
   subscribeDesignLayersRefresh,
   subscribeDesignNavigate,
   subscribeDesignOpenArtboard,
+  subscribeDesignOpenLiveApp,
+  subscribeDesignReturnHome,
   subscribeDesignSelectLayer,
+  subscribeDesignSelectTarget,
   type DesignInsertOptions,
+  type DesignSidebarTarget,
   useDesignAgentWorking,
   useDesignAiReview,
   useDesignArtboards,
@@ -744,15 +751,33 @@ export function PreviewView({
   const designEditingActive =
     designMode && !designFullPreview && effectiveDesignInteractionMode === "design";
 
-  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- syncs project workspace presence and active artboard into shared Design store
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- syncs project workspace presence, active home target, and active artboard into shared Design store
   useEffect(() => {
     setDesignHasProjectWorkspace(Boolean(activeWorkspaceRoot));
     setDesignActiveArtboard(activeArtboard);
     setDesignHasActiveCanvas(designMode && !showEmptyState);
+    setDesignActiveHomeTargetKey(designMode ? activeDesignHomeTarget.projectKey : null);
+    setDesignActiveLiveServerSummary(
+      designMode && activeWorkspaceRoot
+        ? {
+            workspaceRoot: activeWorkspaceRoot,
+            status: managedServer?.status ?? "idle",
+            url: managedServer?.url ?? null,
+          }
+        : null,
+    );
     if (showEmptyState) {
       clearDesignCanvasDocumentState();
     }
-  }, [activeWorkspaceRoot, activeArtboard, designMode, showEmptyState]);
+  }, [
+    activeDesignHomeTarget.projectKey,
+    activeWorkspaceRoot,
+    activeArtboard,
+    designMode,
+    managedServer?.status,
+    managedServer?.url,
+    showEmptyState,
+  ]);
 
   const browserDefaults = useBrowserDefaults();
   // IPC interprets undefined profile ids as all profiles.
@@ -1975,6 +2000,20 @@ export function PreviewView({
     return subscribeDesignLayersRefresh(refreshDesignLayers);
   }, []);
 
+  const handleSidebarOpenLiveApp = useEffectEvent((nextTarget: DesignHomeTarget) => {
+    setDesignHomeTargetOverride(nextTarget);
+    if (nextTarget.kind !== "project") return;
+    if (
+      nextTarget.workspaceRoot === activeWorkspaceRoot &&
+      managedServer?.status === "running" &&
+      managedServer.url
+    ) {
+      openManagedServerUrl(managedServer.url);
+    } else {
+      handleUserServerAction("ensure", undefined, true);
+    }
+  });
+
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- subscribes to artboard & layer actions from sidebar, toolbar, and chat handoff
   useEffect(() => {
     const unsubCreate = subscribeDesignCreateArtboard((input) => {
@@ -2004,12 +2043,31 @@ export function PreviewView({
     const unsubDecompose = subscribeDesignDecomposeLayers(({ cleanPlate }) => {
       handleConvertImageToEditableLayers(cleanPlate);
     });
+    const toDesignHomeTarget = (target: DesignSidebarTarget): DesignHomeTarget =>
+      target.kind === "studio"
+        ? target
+        : {
+            kind: "project",
+            projectKey: target.projectKey,
+            environmentId: target.environmentId as EnvironmentId,
+            projectId: target.projectId as ProjectId,
+            workspaceRoot: target.workspaceRoot,
+            title: target.title,
+          };
+    const unsubSelectTarget = subscribeDesignSelectTarget((target) => {
+      setDesignHomeTargetOverride(toDesignHomeTarget(target));
+    });
+    const unsubOpenLiveApp = subscribeDesignOpenLiveApp((target) => {
+      handleSidebarOpenLiveApp(toDesignHomeTarget(target));
+    });
     return () => {
       unsubCreate();
       unsubOpen();
       unsubDelete();
       unsubExport();
       unsubDecompose();
+      unsubSelectTarget();
+      unsubOpenLiveApp();
     };
   }, []);
 
@@ -2329,6 +2387,13 @@ export function PreviewView({
     autoNavigatedServerUrlRef.current = managedServer?.url ?? "__home__";
     setForceDesignHome(true);
   });
+
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- subscribes to Design sidebar back-to-projects action
+  useEffect(() => {
+    return subscribeDesignReturnHome(() => {
+      returnToDesignHome();
+    });
+  }, []);
 
   const handleServerDesignSelectLayer = useEffectEvent((selector: string) => {
     if (!selector) return;
@@ -2915,7 +2980,7 @@ export function PreviewView({
 
   const handleNativeDesktopDragCommit = useEffectEvent(
     (payload: {
-      readonly kind?: "translate" | "reorder" | "reorder-blocked" | undefined;
+      readonly kind?: "translate" | "reorder" | "reorder-blocked" | "text" | undefined;
       readonly selector: string;
       readonly translateX: number;
       readonly translateY: number;
@@ -2955,6 +3020,71 @@ export function PreviewView({
         };
         applyPickedElement({ ...payload.element, rect: null });
         applyDesignBlockReorder(payload.fromIndex, payload.toIndex, preMoveTarget, true);
+        return;
+      }
+      if (payload.kind === "text") {
+        applyPickedElement({ ...payload.element, rect: null });
+        const el = getDesignWorkspaceState().selectedElement;
+        if (!el) return;
+        const nextText = payload.element.textContent ?? el.textContent ?? "";
+        if (isArtboardDesignSession()) {
+          const currentArtboard = activeArtboard ?? getDesignWorkspaceState().activeArtboard;
+          if (payload.documentHtml && currentArtboard) {
+            void saveArtboardHtmlContent(currentArtboard, payload.documentHtml);
+            if (payload.previousHtml && payload.previousHtml !== payload.documentHtml) {
+              pushDesignEditHistory({
+                summary: humanizeDesignChange(
+                  "text",
+                  el.displayName ?? el.label ?? el.tagName ?? null,
+                ),
+                files: [
+                  {
+                    path: `__artboard__:${currentArtboard.scope}:${currentArtboard.fileName}`,
+                    before: payload.previousHtml,
+                    after: payload.documentHtml,
+                  },
+                ],
+              });
+            }
+          }
+          const elementLabel = el.displayName ?? el.label ?? undefined;
+          recordVisualEdit({
+            file: currentArtboard?.fileName ?? "artboard",
+            line: 1,
+            summary: `text: ${nextText.slice(0, 40)}`,
+            technicalSummary: `text -> ${JSON.stringify(nextText.slice(0, 40))}`,
+            ...(elementLabel ? { elementLabel } : {}),
+          });
+          setTimeout(() => refreshDesignLayers(), 120);
+          return;
+        }
+        if (!activeWorkspaceRoot) {
+          notifyPreviewOnlyNoWorkspace();
+          return;
+        }
+        const at = el.source ?? selectedDesignSource;
+        postDesignApply(
+          environmentHttpBaseUrl,
+          {
+            kind: "text",
+            workspaceRoot: activeWorkspaceRoot,
+            ...(url ? { previewUrl: url } : {}),
+            ...(at ? { at: { file: at.file, line: at.line, col: at.col } } : {}),
+            target: buildDesignTarget(el),
+            text: nextText,
+          },
+          (outcome) =>
+            recordDesignPersistOutcome(
+              `text: ${nextText.slice(0, 40)}`,
+              at,
+              outcome,
+              false,
+              false,
+              el.displayName ?? el.label ?? el.tagName ?? null,
+            ),
+          designAuthHeaders,
+          setDesignSaveError,
+        );
         return;
       }
       applyPickedElement({ ...payload.element, rect: null });
@@ -4153,7 +4283,6 @@ export function PreviewView({
                       }}
                       onBackToBuild={() => setDesignWorkspaceMode("code")}
                       managedServer={managedServer}
-                      artboards={artboards}
                       lastAppUrl={designTargetState.lastAppUrl}
                       configuredUrls={configuredUrls}
                       projectRecentUrls={projectRecentHistory.map((entry) => entry.url)}
@@ -4163,7 +4292,6 @@ export function PreviewView({
                       }
                       onCreateArtboard={(input) => void createAndOpenArtboard(input)}
                       creatingArtboard={creatingArtboard}
-                      onOpenArtboard={(artboard) => openArtboard(artboard)}
                     />
                   </Suspense>
                 ) : (
