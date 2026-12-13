@@ -423,15 +423,17 @@ export function ServerBrowserSurface(props: {
     }
   }
   const inlineTextInputRef = useRef<HTMLTextAreaElement | null>(null);
+  const lastDesignDoubleClickAtRef = useRef(0);
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- focuses inline canvas text input when double-click editing opens
   useEffect(() => {
     if (!designInlineTextEdit) return;
-    requestAnimationFrame(() => {
+    const rafId = requestAnimationFrame(() => {
       const el = inlineTextInputRef.current;
       if (!el) return;
       el.focus();
       el.select();
     });
+    return () => cancelAnimationFrame(rafId);
   }, [designInlineTextEdit]);
   const [designBlockDrop, setDesignBlockDrop] = useState<{
     readonly layout: DesignSiblingLayout;
@@ -986,7 +988,8 @@ export function ServerBrowserSurface(props: {
           designDragRef.current = null;
           setDesignPendingDrop(null);
           setDesignBlockDrop(null);
-          if (inSelected && onDesignDoubleClick) {
+          if (onDesignDoubleClick) {
+            lastDesignDoubleClickAtRef.current = performance.now();
             onDesignDoubleClick(point);
           } else {
             onDesignClick({ ...point, drillDown: true });
@@ -1462,6 +1465,14 @@ export function ServerBrowserSurface(props: {
           onPointerUp={handlePointer}
           onPointerCancel={handlePointer}
           onPointerLeave={() => onDesignHover?.(null)}
+          onDoubleClick={(event) => {
+            if (!onDesignDoubleClick || designInlineTextEdit) return;
+            if (performance.now() - lastDesignDoubleClickAtRef.current < 350) return;
+            const point = normalizedPagePoint(event.clientX, event.clientY);
+            if (!point) return;
+            lastDesignDoubleClickAtRef.current = performance.now();
+            onDesignDoubleClick(point);
+          }}
           onMouseDown={(event) => event.preventDefault()}
           onContextMenu={(event) => event.preventDefault()}
           onDragOver={(event) => {
@@ -1674,9 +1685,12 @@ export function ServerBrowserSurface(props: {
                     <textarea
                       ref={inlineTextInputRef}
                       data-sandbox-inline-text-editor
+                      autoFocus
                       value={inlineDraftText}
                       onChange={(e) => setInlineDraftText(e.target.value)}
                       onPointerDown={(e) => e.stopPropagation()}
+                      onMouseDown={(e) => e.stopPropagation()}
+                      onDoubleClick={(e) => e.stopPropagation()}
                       onKeyDown={(e) => {
                         e.stopPropagation();
                         if (e.key === "Escape") {

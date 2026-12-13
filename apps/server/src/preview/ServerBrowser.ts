@@ -620,6 +620,14 @@ const DESIGN_PAGE_HELPERS = `
   const escapeId = (id) => (typeof CSS !== "undefined" && CSS.escape ? CSS.escape(id) : id);
 
   const buildSelector = (el) => {
+    if (el && el.nodeType === 1) {
+      if (el.getAttribute("data-sandbox-artboard") === "true") {
+        return '[data-sandbox-artboard="true"]';
+      }
+      if (el.getAttribute("data-sandbox-artboard-canvas") === "true") {
+        return '[data-sandbox-artboard-canvas="true"]';
+      }
+    }
     const parts = [];
     let cur = el;
     while (cur && cur.nodeType === 1 && cur.tagName !== "HTML" && parts.length < 12) {

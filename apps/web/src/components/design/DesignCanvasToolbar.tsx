@@ -7,6 +7,7 @@ import {
   EyeOffIcon,
   FileImageIcon,
   GlobeIcon,
+  HomeIcon,
   LaptopIcon,
   Link2Icon,
   Maximize2Icon,
@@ -77,6 +78,7 @@ export interface DesignCanvasToolbarProps {
   readonly onUndo: () => void;
   readonly onRedo: () => void;
   readonly onRefineWithAi?: (() => void) | undefined;
+  readonly onReturnToHome?: (() => void) | undefined;
   readonly onStartServer?: (() => void) | undefined;
   readonly onRestartServer?: (() => void) | undefined;
   readonly onStopServer?: (() => void) | undefined;
@@ -128,6 +130,7 @@ export function DesignCanvasToolbar({
   onUndo,
   onRedo,
   onRefineWithAi,
+  onReturnToHome,
   onStartServer,
   onRestartServer,
   onStopServer,
@@ -210,6 +213,21 @@ export function DesignCanvasToolbar({
             <T>Back to Build</T>
           </span>
         </button>
+        {onReturnToHome ? (
+          <SharedTooltipTrigger
+            label={gt`Canvas Home`}
+            render={
+              <button
+                type="button"
+                onClick={onReturnToHome}
+                aria-label={gt`Canvas Home`}
+                className="inline-flex size-7 shrink-0 items-center justify-center rounded-lg border border-border/70 bg-muted/50 text-muted-foreground transition-colors hover:bg-muted hover:text-foreground"
+              />
+            }
+          >
+            <HomeIcon className="size-3.5" />
+          </SharedTooltipTrigger>
+        ) : null}
         {fullPreview ? (
           <button
             type="button"

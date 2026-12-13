@@ -2158,7 +2158,8 @@ export function PreviewView({
           }
           if (
             isArtboardDesignSession() &&
-            data.element.selector === '[data-sandbox-artboard="true"]' &&
+            (data.element.selector === '[data-sandbox-artboard="true"]' ||
+              data.element.selector === '[data-sandbox-artboard-canvas="true"]') &&
             activeCanvasTool !== "background"
           ) {
             clearDesignSelection();
@@ -2170,39 +2171,124 @@ export function PreviewView({
     },
   );
 
+  const isInlineEditableElement = (
+    el:
+      | {
+          readonly selector?: string | null;
+          readonly locked?: boolean;
+          readonly tagName?: string | null;
+          readonly textContent?: string | null;
+        }
+      | null
+      | undefined,
+  ): el is {
+    readonly selector: string;
+    readonly locked?: boolean;
+    readonly tagName?: string | null;
+    readonly textContent?: string | null;
+  } => {
+    if (!el?.selector || el.locked) return false;
+    const tag = el.tagName?.toLowerCase() ?? "";
+    const isTextTag =
+      tag === "h1" ||
+      tag === "h2" ||
+      tag === "h3" ||
+      tag === "h4" ||
+      tag === "h5" ||
+      tag === "h6" ||
+      tag === "p" ||
+      tag === "span" ||
+      tag === "a" ||
+      tag === "button" ||
+      tag === "label" ||
+      tag === "li";
+    if (isTextTag) return true;
+    return (
+      typeof el.textContent === "string" &&
+      el.textContent.trim().length > 0 &&
+      el.textContent.trim().length <= 240
+    );
+  };
+
   const handleServerDesignDoubleClick = useEffectEvent(
     (point: { readonly x: number; readonly y: number }) => {
       const el = getDesignWorkspaceState().selectedElement ?? selectedDesignElement;
-      const tag = el?.tagName?.toLowerCase() ?? "";
-      const isTextTag =
-        tag === "h1" ||
-        tag === "h2" ||
-        tag === "h3" ||
-        tag === "h4" ||
-        tag === "h5" ||
-        tag === "h6" ||
-        tag === "p" ||
-        tag === "span" ||
-        tag === "a" ||
-        tag === "button" ||
-        tag === "label" ||
-        tag === "li";
-      const hasInlineText =
-        el?.selector &&
-        !el.locked &&
-        typeof el.textContent === "string" &&
-        el.textContent.trim().length > 0 &&
-        (isTextTag || el.textContent.trim().length <= 240);
-      if (hasInlineText && el?.selector) {
+      const inSelectedBox = Boolean(
+        designSelectedBox &&
+        point.x >= designSelectedBox.left &&
+        point.x <= designSelectedBox.left + designSelectedBox.width &&
+        point.y >= designSelectedBox.top &&
+        point.y <= designSelectedBox.top + designSelectedBox.height,
+      );
+      if (inSelectedBox && isInlineEditableElement(el)) {
         setInlineTextEdit({
           selector: el.selector,
-          initialText: el.textContent ?? "",
+          initialText: el.textContent ?? el.label ?? "",
         });
         return;
       }
-      handleServerDesignClick({ ...point, drillDown: true });
+      if (!environmentHttpBaseUrl || !snapshot) return;
+      void fetch(
+        designEndpointUrl(environmentHttpBaseUrl, "/api/sandbox-design/pick"),
+        designFetchInit(
+          {
+            threadId: threadRef.threadId,
+            tabId: snapshot.tabId,
+            x: point.x,
+            y: point.y,
+            drillDown: true,
+          },
+          designAuthHeaders,
+        ),
+      )
+        .then(async (res) => {
+          if (!res.ok) return;
+          const data = (await res.json().catch(() => null)) as {
+            ok?: boolean;
+            element?: ServerPickedDesignElement | null;
+          } | null;
+          if (!data?.ok || !data.element) {
+            clearDesignSelection();
+            return;
+          }
+          const tag = data.element.tagName?.toLowerCase();
+          if (tag === "html" || tag === "body") {
+            clearDesignSelection();
+            return;
+          }
+          if (
+            isArtboardDesignSession() &&
+            (data.element.selector === '[data-sandbox-artboard="true"]' ||
+              data.element.selector === '[data-sandbox-artboard-canvas="true"]') &&
+            activeCanvasTool !== "background"
+          ) {
+            clearDesignSelection();
+            return;
+          }
+          applyPickedElement(data.element);
+          if (isInlineEditableElement(data.element)) {
+            setInlineTextEdit({
+              selector: data.element.selector,
+              initialText: data.element.textContent ?? data.element.label ?? "",
+            });
+          }
+        })
+        .catch(() => undefined);
     },
   );
+
+  const returnToDesignHome = useEffectEvent(() => {
+    clearDesignSelection();
+    setDesignFullPreview(false);
+    setDesignActiveArtboard(null);
+    clearDesignCanvasDocumentState();
+    if (managedServer?.url) {
+      autoNavigatedServerUrlRef.current = managedServer.url;
+    }
+    if (tabId) {
+      void closePreviewSession({ closePreview, snapshot, tabId, threadRef }).catch(() => undefined);
+    }
+  });
 
   const handleServerDesignSelectLayer = useEffectEvent((selector: string) => {
     if (!selector) return;
@@ -3434,6 +3520,7 @@ export function PreviewView({
               canRedo={canRedo}
               agentWorking={agentWorking}
               managedServerStatus={managedServer?.status ?? "idle"}
+              onReturnToHome={returnToDesignHome}
               onStartServer={
                 activeWorkspaceRoot
                   ? () => {
@@ -3690,6 +3777,11 @@ export function PreviewView({
       ) : null}
       <div className="flex min-h-0 flex-1 overflow-hidden">
         <div
+          onClick={(event) => {
+            if (designEditingActive && event.target === event.currentTarget) {
+              clearDesignSelection();
+            }
+          }}
           className={cn(
             "flex min-h-0 min-w-0 flex-1 flex-col",
             designMode && !designFullPreview && !showEmptyState && "bg-muted/35 p-2.5",
@@ -3697,6 +3789,11 @@ export function PreviewView({
         >
           <div
             ref={serverBodyRef}
+            onClick={(event) => {
+              if (designEditingActive && event.target === event.currentTarget) {
+                clearDesignSelection();
+              }
+            }}
             className={cn(
               "relative min-h-0 flex-1 overflow-hidden",
               designMode &&

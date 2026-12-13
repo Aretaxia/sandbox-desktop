@@ -182,18 +182,37 @@ export async function findAvailablePreviewPort(
   return startPort;
 }
 
+const PROBE_TIMEOUT_MS = 2500;
+
+async function probeSingleHttpUrl(url: string, signal: AbortSignal): Promise<void> {
+  const response = await fetch(url, { method: "GET", signal });
+  if (response.status < 100) {
+    throw new Error(`Unexpected status ${response.status}`);
+  }
+}
+
 export async function probeHttpServerReady(url: string): Promise<boolean> {
+  const urls = [url];
   try {
-    const controller = new AbortController();
-    const timer = setTimeout(() => controller.abort(), 600);
-    try {
-      const response = await fetch(url, { method: "GET", signal: controller.signal });
-      return response.status >= 100;
-    } finally {
-      clearTimeout(timer);
+    const parsed = new URL(url);
+    if (parsed.hostname === "localhost") {
+      parsed.hostname = "127.0.0.1";
+      urls.push(parsed.toString());
     }
   } catch {
+    // keep original url
+  }
+
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), PROBE_TIMEOUT_MS);
+  try {
+    await Promise.any(urls.map((candidate) => probeSingleHttpUrl(candidate, controller.signal)));
+    controller.abort();
+    return true;
+  } catch {
     return false;
+  } finally {
+    clearTimeout(timer);
   }
 }
 

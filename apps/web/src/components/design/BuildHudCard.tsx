@@ -49,7 +49,7 @@ export function BuildHudCard({
   }
 
   return (
-    <div className={cn("relative inline-flex flex-col items-end", className)}>
+    <div className={cn("pointer-events-auto relative inline-flex flex-col items-end", className)}>
       <div
         className={cn(
           "inline-flex items-center gap-2 rounded-full border border-border bg-card/95 text-xs text-foreground shadow-sm backdrop-blur-sm",

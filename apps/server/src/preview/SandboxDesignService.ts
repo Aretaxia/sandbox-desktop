@@ -175,44 +175,13 @@ function buildStarterArtboardHtml(input: {
 }): string {
   const safeTitle = escapeHtmlText(input.title);
   const safePreset = escapeHtmlText(input.preset);
-  const minDim = Math.min(input.width, input.height);
-  const scale = Math.max(0.55, Math.min(1.15, minDim / 1080));
-  const outerPadding = Math.round(64 * scale);
-  const badgePadY = Math.round(8 * Math.max(0.75, scale));
-  const badgePadX = Math.round(14 * Math.max(0.8, scale));
-  const badgeFont = Math.round(16 * Math.max(0.75, scale));
-  const contentGap = Math.round(20 * Math.max(0.65, scale));
-  const headingSize = Math.round(64 * Math.max(0.68, scale));
-  const bodySize = Math.round(26 * Math.max(0.72, scale));
-  const footerPadTop = Math.round(24 * Math.max(0.65, scale));
-  const footerFont = Math.round(18 * Math.max(0.75, scale));
   const bodyContent = input.initialImageSrc
     ? `    <img
       src="${escapeHtmlText(input.initialImageSrc)}"
       alt="${safeTitle}"
       style="position:relative;display:block;width:100%;height:100%;object-fit:contain;"
     />`
-    : `    <div
-      style="display:flex;flex-direction:column;justify-content:space-between;width:100%;height:100%;padding:${outerPadding}px;box-sizing:border-box;background:linear-gradient(155deg,#ffffff 0%,#f4f5f7 100%);"
-    >
-      <span
-        style="display:inline-flex;align-self:flex-start;padding:${badgePadY}px ${badgePadX}px;border-radius:999px;background:#111827;color:#ffffff;font-size:${badgeFont}px;font-weight:600;letter-spacing:0.04em;text-transform:uppercase;"
-      >
-        Studio Draft
-      </span>
-      <div style="display:flex;flex-direction:column;gap:${contentGap}px;max-width:85%;">
-        <h1 style="margin:0;font-size:${headingSize}px;line-height:1.05;font-weight:700;letter-spacing:-0.03em;color:#111827;">
-          ${safeTitle}
-        </h1>
-        <p style="margin:0;font-size:${bodySize}px;line-height:1.45;color:#4b5563;">
-          Select any text or layer to edit, drag freely, or refine with AI.
-        </p>
-      </div>
-      <div style="display:flex;align-items:center;justify-content:space-between;border-top:1px solid #e5e7eb;padding-top:${footerPadTop}px;font-size:${footerFont}px;color:#6b7280;">
-        <span>${input.width} × ${input.height}</span>
-        <span>${safePreset}</span>
-      </div>
-    </div>`;
+    : `    <div data-sandbox-artboard-canvas="true" style="position:relative;width:100%;height:100%;box-sizing:border-box;"></div>`;
 
   return `<!doctype html>
 <html lang="en">
@@ -846,7 +815,10 @@ export const make = Effect.gen(function* () {
             entry.outputTail = [...entry.outputTail, ...cleanLines].slice(-12);
           }
           if (!entry.detectedUrl) {
-            const foundUrl = extractLocalPreviewUrl(chunk);
+            const foundUrl =
+              extractLocalPreviewUrl(chunk) ??
+              extractLocalPreviewUrl(entry.outputTail.slice(-3).join(" ")) ??
+              extractLocalPreviewUrl(entry.outputTail.slice(-3).join(""));
             if (foundUrl) {
               entry.detectedUrl = foundUrl;
             }
@@ -876,10 +848,20 @@ export const make = Effect.gen(function* () {
             const ready = await probeHttpServerReady(candidateUrl);
             if (entry.launchToken !== token || entry.exited) return;
             if (ready) {
+              let resolvedPort = entry.snapshot.port;
+              try {
+                const parsedPort = Number(new URL(candidateUrl).port);
+                if (Number.isInteger(parsedPort) && parsedPort > 0) {
+                  resolvedPort = parsedPort;
+                }
+              } catch {
+                // keep existing port
+              }
               entry.snapshot = {
                 ...entry.snapshot,
                 status: "running",
                 url: candidateUrl,
+                port: resolvedPort,
                 error: null,
               };
               return;
