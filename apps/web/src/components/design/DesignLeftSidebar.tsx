@@ -258,7 +258,7 @@ function LayerTreeRow(props: {
     <div>
       <div
         className={cn(
-          "group flex h-7 w-full items-center gap-1 rounded-lg pr-1 text-left text-xs transition-colors",
+          "group flex h-7 w-full items-center gap-1 rounded-md pr-1 text-left text-xs transition-colors",
           props.node.hidden && "opacity-50",
           isSelected
             ? "bg-sidebar-row-selected font-medium text-sidebar-foreground"
@@ -462,27 +462,27 @@ export function DesignLeftSidebar() {
   return (
     <div className="flex h-full min-h-0 flex-col" data-sandbox-design-left-sidebar>
       <SidebarChromeHeader isElectron={isElectron} />
-      <div className="flex items-center gap-1 px-2.5 pb-1.5">
+      <div className="flex items-center justify-between gap-1 px-2.5 pb-1">
         <Menu>
           <MenuTrigger
             render={
               <button
                 type="button"
                 aria-label={gt`Design workspace scope`}
-                className="inline-flex h-7 min-w-0 flex-1 items-center gap-1.5 rounded-lg border border-border/70 bg-background/70 px-2 text-2xs font-medium text-foreground transition-colors hover:bg-muted/60"
+                className="inline-flex h-7 min-w-0 flex-1 items-center gap-1.5 rounded-md px-1.5 text-xs font-medium text-foreground transition-colors hover:bg-muted/50"
               />
             }
           >
             {studioScope === "project" ? (
-              <FolderIcon className="size-3 shrink-0 text-muted-foreground" />
+              <FolderIcon className="size-3.5 shrink-0 text-muted-foreground" />
             ) : (
-              <PaletteIcon className="size-3 shrink-0 text-muted-foreground" />
+              <PaletteIcon className="size-3.5 shrink-0 text-muted-foreground" />
             )}
             <span className="truncate">
               {studioScope === "project" ? <T>Project</T> : <T>Studio</T>}
             </span>
             {hasProjectWorkspace ? (
-              <ChevronDownIcon className="ml-auto size-3 shrink-0 text-muted-foreground" />
+              <ChevronDownIcon className="size-3 shrink-0 text-muted-foreground" />
             ) : null}
           </MenuTrigger>
           {hasProjectWorkspace ? (
@@ -505,13 +505,13 @@ export function DesignLeftSidebar() {
               <button
                 type="button"
                 aria-label={gt`New artboard`}
-                className="inline-flex h-7 shrink-0 items-center gap-1 rounded-lg border border-border/70 bg-primary/10 px-2 text-2xs font-medium text-primary transition-colors hover:bg-primary/20"
+                className="inline-flex h-7 shrink-0 items-center gap-1 rounded-md px-2 text-2xs font-medium text-muted-foreground transition-colors hover:bg-muted/50 hover:text-foreground"
               />
             }
           >
             <PlusIcon className="size-3" />
             <span>
-              <T>New Artboard</T>
+              <T>New</T>
             </span>
           </MenuTrigger>
           <MenuPopup align="end">
@@ -535,45 +535,45 @@ export function DesignLeftSidebar() {
           </MenuPopup>
         </Menu>
       </div>
-      <div className="flex flex-col gap-1.5 px-2.5 pb-2">
-        {!activeArtboard ? (
-          <div
-            role="tablist"
-            aria-label={gt`Design panels`}
-            className="grid grid-cols-3 rounded-lg border border-border/70 bg-muted/40 p-0.5 text-2xs font-medium"
-          >
-            {(
-              [
-                { id: "layers", label: gt`Layers`, icon: LayersIcon },
-                { id: "pages", label: gt`Pages`, icon: FileTextIcon },
-                { id: "insert", label: gt`Insert`, icon: PlusIcon },
-              ] as const
-            ).map((tab) => {
-              const Icon = tab.icon;
-              const selected = activeTab === tab.id;
-              return (
-                <button
-                  key={tab.id}
-                  type="button"
-                  role="tab"
-                  aria-selected={selected}
-                  onClick={() => setActiveTab(tab.id)}
-                  className={cn(
-                    "flex h-6 items-center justify-center gap-1 rounded-md transition-colors",
-                    selected
-                      ? "bg-background text-foreground shadow-xs"
-                      : "text-muted-foreground hover:text-foreground",
-                  )}
-                >
-                  <Icon className="size-3" />
-                  <span>{tab.label}</span>
-                </button>
-              );
-            })}
-          </div>
-        ) : null}
-        <div className="flex h-7 items-center gap-1.5 rounded-md border border-border/60 bg-background/60 px-2 text-xs text-muted-foreground focus-within:border-primary/60 focus-within:text-foreground">
-          <SearchIcon className="size-3.5 shrink-0 opacity-70" />
+      {!activeArtboard ? (
+        <div
+          role="tablist"
+          aria-label={gt`Design panels`}
+          className="flex h-8 shrink-0 items-center gap-3.5 border-b border-border/50 px-3 text-2xs font-medium"
+        >
+          {(
+            [
+              { id: "layers", label: gt`Layers`, icon: LayersIcon },
+              { id: "pages", label: gt`Pages`, icon: FileTextIcon },
+              { id: "insert", label: gt`Insert`, icon: PlusIcon },
+            ] as const
+          ).map((tab) => {
+            const Icon = tab.icon;
+            const selected = activeTab === tab.id;
+            return (
+              <button
+                key={tab.id}
+                type="button"
+                role="tab"
+                aria-selected={selected}
+                onClick={() => setActiveTab(tab.id)}
+                className={cn(
+                  "inline-flex h-full items-center gap-1 border-b-2 transition-colors",
+                  selected
+                    ? "border-foreground text-foreground"
+                    : "border-transparent text-muted-foreground hover:text-foreground",
+                )}
+              >
+                <Icon className="size-3" />
+                <span>{tab.label}</span>
+              </button>
+            );
+          })}
+        </div>
+      ) : null}
+      <div className="px-2.5 py-2">
+        <div className="flex h-7 items-center gap-1.5 rounded-md bg-muted/40 px-2 text-2xs text-muted-foreground transition-colors focus-within:bg-muted/70 focus-within:text-foreground">
+          <SearchIcon className="size-3 shrink-0 opacity-70" />
           <input
             type="search"
             value={searchQuery}
@@ -586,7 +586,7 @@ export function DesignLeftSidebar() {
                   : gt`Search blocks…`
             }
             aria-label={gt`Filter design panel`}
-            className="min-w-0 flex-1 bg-transparent text-xs text-foreground placeholder:text-muted-foreground outline-none"
+            className="min-w-0 flex-1 bg-transparent text-2xs text-foreground placeholder:text-muted-foreground outline-none"
           />
           {searchQuery ? (
             <button
@@ -621,10 +621,10 @@ export function DesignLeftSidebar() {
                     type="button"
                     onClick={() => setRawDom((prev) => !prev)}
                     className={cn(
-                      "rounded border border-border/70 px-1.5 py-0.5 text-3xs font-medium normal-case transition-colors",
+                      "rounded px-1.5 py-0.5 text-3xs font-medium normal-case transition-colors",
                       rawDom
-                        ? "bg-accent text-accent-foreground"
-                        : "bg-muted/40 text-muted-foreground hover:text-foreground",
+                        ? "bg-muted text-foreground"
+                        : "text-muted-foreground hover:bg-muted/50 hover:text-foreground",
                     )}
                   >
                     {rawDom ? <T>Raw</T> : <T>Clean</T>}
@@ -755,11 +755,11 @@ export function DesignLeftSidebar() {
                       onChange={(event) => setCustomRoute(event.target.value)}
                       placeholder={gt`/route or URL…`}
                       aria-label={gt`Navigate to route`}
-                      className="h-7 min-w-0 flex-1 rounded-md border border-border bg-background px-2 font-mono text-2xs text-foreground outline-none focus:border-primary"
+                      className="h-7 min-w-0 flex-1 rounded-md bg-muted/40 px-2 font-mono text-2xs text-foreground outline-none transition-colors focus:bg-muted/70"
                     />
                     <button
                       type="submit"
-                      className="h-7 rounded-md border border-border bg-muted/50 px-2 text-2xs font-medium text-foreground hover:bg-muted"
+                      className="h-7 rounded-md px-2 text-2xs font-medium text-muted-foreground transition-colors hover:bg-muted/60 hover:text-foreground"
                     >
                       <T>Go</T>
                     </button>
@@ -829,13 +829,11 @@ export function DesignLeftSidebar() {
                               );
                             }}
                             onClick={() => requestDesignInsert(item.id, item.promptHint)}
-                            className="flex items-center gap-2 rounded-md border border-border/60 bg-background/70 px-2 py-1.5 text-left transition-colors hover:border-primary/50 hover:bg-muted/50"
+                            className="flex items-center gap-2 rounded-md px-2 py-1.5 text-left transition-colors hover:bg-muted/50"
                           >
-                            <span className="flex size-6 shrink-0 items-center justify-center rounded bg-muted/70 text-muted-foreground">
-                              <Icon className="size-3.5" />
-                            </span>
+                            <Icon className="size-3.5 shrink-0 text-muted-foreground" />
                             <span className="min-w-0 flex-1">
-                              <span className="block truncate text-xs font-medium text-foreground">
+                              <span className="block truncate text-2xs font-medium text-foreground">
                                 {m(item.label)}
                               </span>
                               <span className="block truncate text-3xs text-muted-foreground">

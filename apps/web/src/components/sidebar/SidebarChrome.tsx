@@ -235,8 +235,8 @@ export function SidebarBrand({
           <button
             type="button"
             className={cn(
-              "relative z-10 ml-1 flex h-7 w-fit min-w-0 shrink-0 cursor-pointer items-center overflow-hidden rounded-md px-1 outline-hidden ring-ring transition-colors [-webkit-app-region:no-drag] focus-visible:ring-2 focus-visible:ring-inset md:ml-[var(--workspace-titlebar-content-left)]",
-              onBackdrop ? "text-white hover:bg-white/15" : "text-foreground hover:bg-muted/70",
+              "relative z-10 ml-1 flex h-7 w-fit min-w-0 shrink-0 cursor-pointer items-center overflow-hidden rounded-md px-1.5 outline-hidden ring-ring transition-colors [-webkit-app-region:no-drag] focus-visible:ring-2 focus-visible:ring-inset md:ml-[var(--workspace-titlebar-content-left)]",
+              onBackdrop ? "text-white hover:bg-white/15" : "text-foreground hover:bg-accent/50",
               className,
             )}
           />
@@ -276,14 +276,14 @@ function SidebarBrandMark({ mode, onBackdrop }: { mode: StudioSurfaceMode; onBac
   const gt = useGT();
   const modeLabel = mode === "build" ? gt`Build` : mode === "design" ? gt`Design` : gt`Discover`;
   return (
-    <span className="inline-flex min-w-0 items-center gap-1.5 text-sm font-medium tracking-tight">
+    <span className="inline-flex min-w-0 items-center gap-1.5 text-xs leading-none tracking-tight">
       <T3Wordmark
         className={cn("size-3.5 shrink-0", onBackdrop ? "text-white" : "text-foreground")}
         aria-hidden
       />
       <span
         className={cn(
-          "truncate font-semibold [text-box:trim-both_cap_alphabetic] supports-[text-box:trim-both_cap_alphabetic]:py-1",
+          "truncate font-medium [text-box:trim-both_cap_alphabetic] supports-[text-box:trim-both_cap_alphabetic]:py-1",
           onBackdrop ? "text-white" : "text-foreground",
         )}
       >
@@ -292,15 +292,16 @@ function SidebarBrandMark({ mode, onBackdrop }: { mode: StudioSurfaceMode; onBac
       </span>
       <span
         className={cn(
-          "inline-flex shrink-0 items-center gap-0.5 rounded-md border px-1.5 py-0.5 text-2xs font-medium leading-none",
-          onBackdrop
-            ? "border-white/25 bg-white/15 text-white"
-            : "border-border/80 bg-muted/60 text-muted-foreground",
+          "shrink-0 text-xs font-normal",
+          onBackdrop ? "text-white/70" : "text-muted-foreground",
         )}
       >
-        <span>{modeLabel}</span>
-        <ChevronDownIcon className="size-3 opacity-75" aria-hidden="true" />
+        {modeLabel}
       </span>
+      <ChevronDownIcon
+        className={cn("size-3 shrink-0", onBackdrop ? "text-white/60" : "text-muted-foreground/70")}
+        aria-hidden="true"
+      />
     </span>
   );
 }

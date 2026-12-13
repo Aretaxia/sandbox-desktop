@@ -60,13 +60,13 @@ export function DesignRightPanel({
   return (
     <aside
       data-sandbox-design-right-panel
-      className="flex h-full w-72 shrink-0 flex-col border-l border-border/75 bg-card/95"
+      className="flex h-full w-64 shrink-0 flex-col border-l border-border/50 bg-sidebar/95"
     >
-      <div className="flex shrink-0 items-center justify-between gap-2 border-b border-border/70 px-2.5 py-2">
+      <div className="flex h-9 shrink-0 items-center justify-between gap-2 border-b border-border/50 px-3">
         <div
           role="tablist"
           aria-label={gt`Design inspector mode`}
-          className="grid flex-1 grid-cols-2 gap-1 rounded-lg bg-muted/60 p-0.5"
+          className="flex h-full items-center gap-4"
         >
           <button
             type="button"
@@ -74,10 +74,10 @@ export function DesignRightPanel({
             aria-selected={activeTab === "design"}
             onClick={() => setTab("design")}
             className={cn(
-              "inline-flex h-7 cursor-pointer items-center justify-center gap-1.5 rounded-md text-xs font-medium transition-colors",
+              "inline-flex h-full cursor-pointer items-center gap-1.5 border-b-2 text-xs font-medium transition-colors",
               activeTab === "design"
-                ? "bg-background text-foreground shadow-2xs"
-                : "text-muted-foreground hover:text-foreground",
+                ? "border-foreground text-foreground"
+                : "border-transparent text-muted-foreground hover:text-foreground",
             )}
           >
             <SlidersHorizontalIcon className="size-3.5" />
@@ -91,13 +91,13 @@ export function DesignRightPanel({
             aria-selected={activeTab === "agent"}
             onClick={() => setTab("agent")}
             className={cn(
-              "inline-flex h-7 cursor-pointer items-center justify-center gap-1.5 rounded-md text-xs font-medium transition-colors",
+              "inline-flex h-full cursor-pointer items-center gap-1.5 border-b-2 text-xs font-medium transition-colors",
               activeTab === "agent"
-                ? "bg-background text-foreground shadow-2xs"
-                : "text-muted-foreground hover:text-foreground",
+                ? "border-foreground text-foreground"
+                : "border-transparent text-muted-foreground hover:text-foreground",
             )}
           >
-            <BotIcon className={cn("size-3.5", agentWorking && "animate-pulse text-primary")} />
+            <BotIcon className={cn("size-3.5", agentWorking && "text-primary")} />
             <span>
               <T>Agent</T>
             </span>
@@ -110,10 +110,10 @@ export function DesignRightPanel({
             onClick={() => setDiagnosticsOpen((prev) => !prev)}
             aria-label={gt`Design diagnostics log`}
             className={cn(
-              "inline-flex h-7 shrink-0 cursor-pointer items-center gap-1 rounded-md border px-2 text-3xs font-medium transition-colors",
+              "inline-flex h-6 shrink-0 cursor-pointer items-center gap-1 rounded-md px-1.5 text-3xs font-medium transition-colors",
               diagnosticsOpen
-                ? "border-destructive/60 bg-destructive/15 text-destructive"
-                : "border-border/70 bg-muted/40 text-destructive hover:bg-muted",
+                ? "bg-destructive/15 text-destructive"
+                : "text-destructive hover:bg-muted/60",
             )}
           >
             <AlertTriangleIcon className="size-3" />

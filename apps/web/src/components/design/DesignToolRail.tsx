@@ -223,7 +223,7 @@ export function DesignToolRail({
     <aside
       data-sandbox-tool-rail
       aria-label={gt`Canvas tools`}
-      className="pointer-events-auto relative flex items-center gap-1 rounded-2xl border border-border/80 bg-card/95 px-1.5 py-1.5 shadow-lg backdrop-blur-md"
+      className="pointer-events-auto relative flex items-center gap-0.5 rounded-xl border border-border/60 bg-popover/90 px-1 py-1 shadow-md backdrop-blur-md"
     >
       <input
         ref={fileInputRef}
@@ -236,7 +236,7 @@ export function DesignToolRail({
       {shapeMenuOpen ? (
         <div
           data-sandbox-shape-menu
-          className="absolute bottom-full left-1/2 mb-2 flex -translate-x-1/2 items-center gap-1 rounded-xl border border-border/80 bg-popover/95 p-1 shadow-lg backdrop-blur-md"
+          className="absolute bottom-full left-1/2 mb-2 flex -translate-x-1/2 items-center gap-0.5 rounded-xl border border-border/60 bg-popover/95 p-1 shadow-md backdrop-blur-md"
         >
           {shapeVariants.map((variant) => {
             const VariantIcon = variant.icon;
@@ -249,7 +249,7 @@ export function DesignToolRail({
                   onSelectTool("select");
                   onInsertShape(variant.id);
                 }}
-                className="flex cursor-pointer items-center gap-1.5 rounded-lg px-2.5 py-1.5 text-xs font-medium text-foreground transition-colors hover:bg-muted"
+                className="flex h-7 cursor-pointer items-center gap-1.5 rounded-lg px-2 text-2xs font-medium text-foreground transition-colors hover:bg-muted/70"
               >
                 <VariantIcon className="size-3.5 text-muted-foreground" />
                 <span>{variant.label}</span>
@@ -259,7 +259,7 @@ export function DesignToolRail({
         </div>
       ) : null}
 
-      <div className="flex items-center gap-1">
+      <div className="flex items-center gap-0.5">
         {tools.map((tool) => {
           const Icon = tool.icon;
           const active = activeTool === tool.id;
@@ -279,22 +279,23 @@ export function DesignToolRail({
                   aria-pressed={active}
                   onClick={() => handleToolClick(tool.id)}
                   className={cn(
-                    "relative flex h-8 cursor-pointer items-center justify-center gap-0.5 rounded-xl px-2 transition-colors",
+                    "relative flex cursor-pointer items-center justify-center gap-0.5 rounded-lg transition-colors",
+                    tool.id === "shape" ? "h-7 px-1.5" : "size-7",
                     active
                       ? "bg-primary/15 text-primary"
-                      : "text-muted-foreground hover:bg-muted hover:text-foreground",
+                      : "text-muted-foreground hover:bg-muted/70 hover:text-foreground",
                   )}
                 />
               }
             >
-              <Icon className="size-4" />
-              {tool.id === "shape" ? <ChevronUpIcon className="size-3 opacity-65" /> : null}
+              <Icon className="size-3.5" />
+              {tool.id === "shape" ? <ChevronUpIcon className="size-2.5 opacity-65" /> : null}
             </SharedTooltipTrigger>
           );
         })}
       </div>
 
-      <div className="flex items-center gap-1 border-l border-border/60 pl-1.5">
+      <div className="ml-0.5 flex items-center gap-0.5 border-l border-border/50 pl-1">
         {onNewArtboard ? (
           <SharedTooltipTrigger
             side="top"
@@ -304,11 +305,11 @@ export function DesignToolRail({
                 type="button"
                 aria-label={gt`New Artboard`}
                 onClick={onNewArtboard}
-                className="flex size-8 cursor-pointer items-center justify-center rounded-xl text-muted-foreground transition-colors hover:bg-muted hover:text-foreground"
+                className="flex size-7 cursor-pointer items-center justify-center rounded-lg text-muted-foreground transition-colors hover:bg-muted/70 hover:text-foreground"
               />
             }
           >
-            <FrameIcon className="size-4" />
+            <FrameIcon className="size-3.5" />
           </SharedTooltipTrigger>
         ) : null}
         {onAskAgent ? (
@@ -320,11 +321,11 @@ export function DesignToolRail({
                 type="button"
                 aria-label={gt`Ask Agent`}
                 onClick={onAskAgent}
-                className="flex size-8 cursor-pointer items-center justify-center rounded-xl text-muted-foreground transition-colors hover:bg-muted hover:text-foreground"
+                className="flex size-7 cursor-pointer items-center justify-center rounded-lg text-muted-foreground transition-colors hover:bg-muted/70 hover:text-foreground"
               />
             }
           >
-            <BotIcon className="size-4" />
+            <BotIcon className="size-3.5" />
           </SharedTooltipTrigger>
         ) : null}
         <SharedTooltipTrigger
@@ -339,11 +340,11 @@ export function DesignToolRail({
               type="button"
               aria-label={gt`Export PNG`}
               onClick={onExportPng}
-              className="flex size-8 cursor-pointer items-center justify-center rounded-xl text-muted-foreground transition-colors hover:bg-muted hover:text-foreground"
+              className="flex size-7 cursor-pointer items-center justify-center rounded-lg text-muted-foreground transition-colors hover:bg-muted/70 hover:text-foreground"
             />
           }
         >
-          <DownloadIcon className="size-4" />
+          <DownloadIcon className="size-3.5" />
         </SharedTooltipTrigger>
         <SharedTooltipTrigger
           side="top"
@@ -357,11 +358,11 @@ export function DesignToolRail({
               type="button"
               aria-label={gt`Fit Canvas`}
               onClick={onFitCanvas}
-              className="flex size-8 cursor-pointer items-center justify-center rounded-xl text-muted-foreground transition-colors hover:bg-muted hover:text-foreground"
+              className="flex size-7 cursor-pointer items-center justify-center rounded-lg text-muted-foreground transition-colors hover:bg-muted/70 hover:text-foreground"
             />
           }
         >
-          <Maximize2Icon className="size-4" />
+          <Maximize2Icon className="size-3.5" />
         </SharedTooltipTrigger>
       </div>
     </aside>

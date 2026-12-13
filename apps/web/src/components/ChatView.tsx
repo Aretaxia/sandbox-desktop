@@ -365,7 +365,6 @@ import { ProviderSubagentBar } from "./chat/ProviderSubagentBar";
 import { getTriggerDisplayModelName } from "./chat/providerIconUtils";
 import { resolveScrollToEndClearance } from "./composerFooterLayout";
 import { ChatHeader } from "./chat/ChatHeader";
-import { BuildHudCard } from "./design/BuildHudCard";
 import { useSideChat } from "./chat/useSideChat";
 import { sideThreadComposer, sideThreadKindOf } from "@t3tools/client-runtime/side-thread";
 import { useOpenSurfaceInMainView } from "../hooks/useOpenSurfaceInMainView";
@@ -2311,17 +2310,6 @@ export default function ChatView(props: ChatViewProps) {
       threadPanelPresentation,
     ),
   );
-  const buildHudRightOffset = useStore(chatCanvasStore, (state) => {
-    if (!threadPanelInlineOpen) return 12;
-    const placement = resolveChatCanvasModel({
-      measurements: selectCanvasMeasurements(state, rightPanelOpen),
-      detailsCardMeasurement: state.detailsCardMeasurement,
-      threadRef: detailsCardThread,
-      preview: canvasPreview,
-      detailsCardInlineOpen: threadPanelInlineOpen,
-    }).detailsCardPlacement;
-    return placement ? placement.right + placement.width + 12 : 12;
-  });
   const supportsThreadPullRequests = serverConfig !== null;
   const visiblePullRequests = visibleThreadPullRequests(
     (activeThreadShell ?? activeThread)?.pullRequests ?? [],
@@ -4106,34 +4094,6 @@ export default function ChatView(props: ChatViewProps) {
             onDragLeave={workspaceFileDropHandlers.onDragLeave}
             onDrop={workspaceFileDropHandlers.onDrop}
           >
-            {!designMode &&
-            !embedded &&
-            activeProject &&
-            !activeProject.isScratch &&
-            !(threadPanelPresentation === "popover" && threadPanelOpen) ? (
-              <div
-                className="pointer-events-none absolute z-20 hidden md:block"
-                style={{
-                  top: (isThreadFindActive ? THREAD_FIND_BAR_RESERVED_HEIGHT : 0) + 12,
-                  right: buildHudRightOffset,
-                }}
-              >
-                <BuildHudCard
-                  environmentLabel={activeProject.title}
-                  branchName={gitStatusQuery.data?.refName ?? activeThreadBranch ?? null}
-                  compact={rightPanelOpen}
-                  onOpenPreview={() => {
-                    if (activeThreadRef) {
-                      useRightPanelStore.getState().open(activeThreadRef, "preview");
-                    }
-                  }}
-                  onOpenDesign={() => {
-                    setDesignWorkspaceMode("design");
-                    applyDesignModeLayout(true);
-                  }}
-                />
-              </div>
-            ) : null}
             <ThreadFind onClose={focusComposerStable} />
             {isWorkspaceFileDragActive ? <WorkspaceFileDropOverlay /> : null}
             <ChatBannerLane
