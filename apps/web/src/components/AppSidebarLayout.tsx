@@ -453,7 +453,7 @@ export function AppSidebarLayout({
     void navigateToMainApp().catch(() => router.navigate({ to: "/" }));
   });
 
-  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- global keyboard shortcuts (Cmd+1/2/3, Cmd+Shift+D) to switch Build, Design, and Discover
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- global keyboard shortcuts (Cmd+1/2, Cmd+Shift+D) to switch Build and Design
   useEffect(() => {
     const onKeyDown = (event: KeyboardEvent) => {
       if (
@@ -474,24 +474,19 @@ export function AppSidebarLayout({
       if (!hasPrimaryMod) return;
 
       const pathname = router.state.location.pathname;
-      const inDiscover = pathname === "/discover";
       const currentMode = getDesignWorkspaceState().mode;
 
-      const switchTo = (target: "build" | "design" | "discover") => {
+      const switchTo = (target: "build" | "design") => {
         event.preventDefault();
         event.stopPropagation();
-        if (target === "discover") {
-          void router.navigate({ to: "/discover" });
-          return;
-        }
         setDesignWorkspaceMode(target === "design" ? "design" : "code");
-        if (inDiscover || isSidebarUtilityPage(pathname) || isAppModalPage(pathname)) {
+        if (isSidebarUtilityPage(pathname) || isAppModalPage(pathname)) {
           handleNavigateToMainApp();
         }
       };
 
       if (event.shiftKey && !event.altKey && event.code === "KeyD" && !isEditableFocused()) {
-        switchTo(currentMode === "design" && !inDiscover ? "build" : "design");
+        switchTo(currentMode === "design" ? "build" : "design");
         return;
       }
 
@@ -500,8 +495,6 @@ export function AppSidebarLayout({
           switchTo("build");
         } else if (event.code === "Digit2") {
           switchTo("design");
-        } else if (event.code === "Digit3") {
-          switchTo("discover");
         }
       }
     };

@@ -5,7 +5,20 @@ export type SandboxWorkspaceMode = "code" | "design";
 export type SandboxDesignInteractionMode = "design" | "navigate";
 export type SandboxDesignDragMode = "blocks" | "freeform";
 export type DesignArtboardScope = "project" | "studio";
-export type DesignArtboardPresetId = "1:1" | "4:5" | "16:9" | "og" | "a4" | "custom";
+export type DesignArtboardPresetId =
+  | "1:1"
+  | "4:5"
+  | "16:9"
+  | "og"
+  | "a4"
+  | "desktop"
+  | "tablet"
+  | "mobile"
+  | "custom";
+
+export function isDesignPrototypePreset(preset: string | null | undefined): boolean {
+  return preset === "desktop" || preset === "tablet" || preset === "mobile";
+}
 export type DesignArtboardExportFormat = "png" | "svg" | "pdf";
 export type DesignLayerActionKind = "lock" | "hide" | "duplicate" | "delete";
 export type DesignAlignDirection = "left" | "center-h" | "right" | "top" | "center-v" | "bottom";
@@ -173,6 +186,7 @@ export interface DesignDiagnosticEntry {
   readonly reason: string;
   readonly message: string;
   readonly detail?: string | undefined;
+  readonly count?: number | undefined;
 }
 
 export interface DesignDiagnosticInput {
@@ -330,21 +344,46 @@ export function recordDesignDiagnostic(entry: DesignDiagnosticInput): void {
   const line =
     typeof entry.line === "number" && Number.isFinite(entry.line) ? entry.line : undefined;
   const message = entry.message?.trim() || `${action}: ${reason}`;
-  const next: DesignDiagnosticEntry = {
-    id: `${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
-    timestamp: Date.now(),
-    source: entry.source,
-    status,
-    action,
-    ...(targetLabel ? { targetLabel } : {}),
-    ...(selector ? { selector } : {}),
-    ...(file ? { file } : {}),
-    ...(line !== undefined ? { line } : {}),
-    reason,
-    message,
-    ...(entry.detail ? { detail: entry.detail } : {}),
-  };
-  diagnosticsLog = [next, ...diagnosticsLog].slice(0, MAX_DIAGNOSTICS);
+  const now = Date.now();
+  const existingIndex = diagnosticsLog.findIndex(
+    (item) =>
+      item.status === status &&
+      item.action === action &&
+      item.targetLabel === targetLabel &&
+      item.selector === selector &&
+      item.file === file &&
+      item.line === line &&
+      item.reason === reason,
+  );
+  if (existingIndex >= 0) {
+    const existing = diagnosticsLog[existingIndex]!;
+    const updated: DesignDiagnosticEntry = {
+      ...existing,
+      timestamp: now,
+      count: (existing.count ?? 1) + 1,
+    };
+    diagnosticsLog = [
+      updated,
+      ...diagnosticsLog.slice(0, existingIndex),
+      ...diagnosticsLog.slice(existingIndex + 1),
+    ].slice(0, MAX_DIAGNOSTICS);
+  } else {
+    const next: DesignDiagnosticEntry = {
+      id: `${now}-${Math.random().toString(36).slice(2, 7)}`,
+      timestamp: now,
+      source: entry.source,
+      status,
+      action,
+      ...(targetLabel ? { targetLabel } : {}),
+      ...(selector ? { selector } : {}),
+      ...(file ? { file } : {}),
+      ...(line !== undefined ? { line } : {}),
+      reason,
+      message,
+      ...(entry.detail ? { detail: entry.detail } : {}),
+    };
+    diagnosticsLog = [next, ...diagnosticsLog].slice(0, MAX_DIAGNOSTICS);
+  }
   persistDiagnostics(diagnosticsLog);
   for (const listener of diagnosticsListeners) {
     listener();
@@ -428,8 +467,9 @@ export function formatDesignDiagnosticsReport(input: {
       const fileLine = entry.file
         ? `\`${entry.file}${entry.line !== undefined ? `:${entry.line}` : ""}\``
         : "Unresolved";
+      const countSuffix = (entry.count ?? 1) > 1 ? ` (×${entry.count})` : "";
       lines.push(
-        `${index + 1}. **[${statusLabel(entry.status)}] ${entry.action}**`,
+        `${index + 1}. **[${statusLabel(entry.status)}] ${entry.action}**${countSuffix}`,
         `   - **Target:** ${targetLine}`,
         `   - **File:** ${fileLine}`,
         `   - **Reason:** ${entry.reason}`,
@@ -581,6 +621,7 @@ export interface PendingDesignCreateArtboardInput {
   readonly width?: number;
   readonly height?: number;
   readonly initialImageSrc?: string;
+  readonly initialHtml?: string;
 }
 
 export type DesignSidebarTarget =

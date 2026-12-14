@@ -49,6 +49,7 @@ import {
   MenuTrigger,
 } from "~/components/ui/menu";
 import { SharedTooltipTrigger } from "~/components/ui/shared-tooltip";
+import { useSidebar } from "~/components/ui/sidebar";
 import { isElectron } from "~/env";
 import { cn } from "~/lib/utils";
 import { COLLAPSED_SIDEBAR_TITLEBAR_INSET_CLASS } from "~/workspaceTitlebar";
@@ -130,6 +131,7 @@ export function DesignCanvasToolbar({
   onStopServer,
 }: DesignCanvasToolbarProps) {
   const gt = useGT();
+  const { open: sidebarOpen, isMobile } = useSidebar();
   const interactionMode = useDesignInteractionMode();
   const dragMode = useDesignDragMode();
   const fullPreview = useDesignFullPreview();
@@ -219,22 +221,24 @@ export function DesignCanvasToolbar({
       )}
     >
       <div className="flex shrink-0 items-center gap-0.5 [-webkit-app-region:no-drag]">
-        <SharedTooltipTrigger
-          label={gt`Back to Build`}
-          render={
-            <button
-              type="button"
-              onClick={() => setDesignWorkspaceMode("code")}
-              aria-label={gt`Back to Build`}
-              className="inline-flex h-7 shrink-0 items-center gap-1 rounded-md px-1.5 text-2xs font-medium text-muted-foreground transition-colors hover:bg-muted/60 hover:text-foreground"
-            />
-          }
-        >
-          <ArrowLeftIcon className="size-3.5" />
-          <span className="hidden xl:inline">
-            <T>Back to Build</T>
-          </span>
-        </SharedTooltipTrigger>
+        {!sidebarOpen || isMobile ? (
+          <SharedTooltipTrigger
+            label={gt`Back to Build`}
+            render={
+              <button
+                type="button"
+                onClick={() => setDesignWorkspaceMode("code")}
+                aria-label={gt`Back to Build`}
+                className="inline-flex h-7 shrink-0 items-center gap-1 rounded-md px-1.5 text-2xs font-medium text-muted-foreground transition-colors hover:bg-muted/60 hover:text-foreground"
+              />
+            }
+          >
+            <ArrowLeftIcon className="size-3.5" />
+            <span className="hidden xl:inline">
+              <T>Back to Build</T>
+            </span>
+          </SharedTooltipTrigger>
+        ) : null}
 
         {onReturnToHome ? (
           <SharedTooltipTrigger

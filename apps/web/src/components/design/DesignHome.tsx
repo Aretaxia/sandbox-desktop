@@ -22,11 +22,15 @@ import {
   FrameIcon,
   GlobeIcon,
   ImagePlusIcon,
+  LayoutTemplateIcon,
   Loader2Icon,
+  MonitorIcon,
   PaletteIcon,
   PlayIcon,
   PlusIcon,
   RotateCwIcon,
+  SmartphoneIcon,
+  TabletIcon,
 } from "lucide-react";
 
 import { useOrderWhileOpen } from "~/hooks/useOrderWhileOpen";
@@ -145,6 +149,7 @@ export function DesignHome({
   const [pickerQuery, setPickerQuery] = useState("");
   const [urlDraft, setUrlDraft] = useState("");
   const [promptDraft, setPromptDraft] = useState("");
+  const [promptKind, setPromptKind] = useState<"prototype" | "artboard">("prototype");
   const imageUploadRef = useRef<HTMLInputElement | null>(null);
   const pickerFilter = useComboboxFilter();
 
@@ -257,17 +262,108 @@ export function DesignHome({
     const trimmed = promptDraft.trim();
     if (!trimmed) return;
     setPromptDraft("");
-    if (target.kind === "project" && serverRunningUrl) {
+    if (promptKind === "prototype" && target.kind === "project" && serverRunningUrl) {
       onOpenAppUrl(serverRunningUrl);
     } else {
       onCreateArtboard({
         scope: artboardScope,
-        preset: "1:1",
+        preset: promptKind === "prototype" ? "desktop" : "1:1",
         title: trimmed.length > 42 ? `${trimmed.slice(0, 39)}…` : trimmed,
       });
     }
     requestDesignPrompt(trimmed);
   };
+
+  const buildLandingPrototypeHtml = (title: string) => `<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>${title}</title>
+  <style>
+    *, *::before, *::after { box-sizing: border-box; }
+    body { margin: 0; font-family: Inter, system-ui, -apple-system, sans-serif; color: #0f172a; background: #ffffff; }
+    header { display: flex; align-items: center; justify-content: space-between; max-width: 1120px; margin: 0 auto; padding: 20px 24px; }
+    nav { display: flex; gap: 24px; font-size: 14px; color: #475569; }
+    .hero { max-width: 1120px; margin: 0 auto; padding: 72px 24px 56px; text-align: center; }
+    .pill { display: inline-block; padding: 6px 12px; border-radius: 999px; background: #eef2ff; color: #4f46e5; font-size: 12px; font-weight: 600; margin-bottom: 20px; }
+    h1 { margin: 0 0 18px; font-size: 52px; line-height: 1.08; letter-spacing: -0.03em; }
+    .sub { margin: 0 auto 32px; max-width: 580px; font-size: 18px; line-height: 1.6; color: #475569; }
+    .cta { display: inline-flex; gap: 12px; }
+    .btn { padding: 12px 22px; border-radius: 8px; font-size: 14px; font-weight: 600; text-decoration: none; }
+    .btn-primary { background: #0f172a; color: #ffffff; }
+    .btn-secondary { border: 1px solid #cbd5e1; color: #0f172a; }
+    .grid { max-width: 1120px; margin: 0 auto; padding: 24px 24px 80px; display: grid; grid-template-columns: repeat(auto-fit, minmax(240px, 1fr)); gap: 20px; }
+    .card { padding: 24px; border-radius: 12px; border: 1px solid #e2e8f0; background: #f8fafc; }
+    .card h3 { margin: 0 0 8px; font-size: 16px; }
+    .card p { margin: 0; font-size: 14px; line-height: 1.5; color: #64748b; }
+  </style>
+</head>
+<body>
+  <header>
+    <strong>${title}</strong>
+    <nav><span>Features</span><span>Pricing</span><span>Docs</span></nav>
+  </header>
+  <section class="hero">
+    <span class="pill">Now in Beta</span>
+    <h1>Build faster with clarity</h1>
+    <p class="sub">A clean, responsive landing page prototype. Double-click any copy to edit, or prompt the agent to customize.</p>
+    <div class="cta">
+      <a href="#start" class="btn btn-primary">Get Started</a>
+      <a href="#demo" class="btn btn-secondary">Live Demo</a>
+    </div>
+  </section>
+  <section class="grid">
+    <div class="card"><h3>Fast Iteration</h3><p>Edit layout, spacing, and copy directly on the canvas.</p></div>
+    <div class="card"><h3>Responsive Frames</h3><p>Preview desktop, tablet, and mobile breakpoints instantly.</p></div>
+    <div class="card"><h3>Ship to Code</h3><p>Hand off your finished prototype straight into Build mode.</p></div>
+  </section>
+</body>
+</html>`;
+
+  const buildAppShellPrototypeHtml = (title: string) => `<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>${title}</title>
+  <style>
+    *, *::before, *::after { box-sizing: border-box; }
+    body { margin: 0; font-family: Inter, system-ui, -apple-system, sans-serif; color: #0f172a; background: #f8fafc; display: flex; min-height: 100vh; }
+    aside { width: 230px; background: #ffffff; border-right: 1px solid #e2e8f0; padding: 20px 14px; display: flex; flex-direction: column; gap: 6px; }
+    .brand { font-weight: 700; font-size: 15px; padding: 0 10px 12px; }
+    .nav-item { padding: 8px 10px; border-radius: 7px; font-size: 13px; color: #475569; }
+    .nav-item.active { background: #f1f5f9; color: #0f172a; font-weight: 600; }
+    main { flex: 1; padding: 28px 32px; }
+    h1 { margin: 0 0 6px; font-size: 22px; }
+    .muted { margin: 0 0 24px; font-size: 13px; color: #64748b; }
+    .stats { display: grid; grid-template-columns: repeat(auto-fit, minmax(180px, 1fr)); gap: 16px; margin-bottom: 24px; }
+    .stat { background: #ffffff; border: 1px solid #e2e8f0; border-radius: 10px; padding: 16px; }
+    .stat-label { font-size: 12px; color: #64748b; }
+    .stat-val { font-size: 24px; font-weight: 700; margin-top: 4px; }
+    .panel { background: #ffffff; border: 1px solid #e2e8f0; border-radius: 10px; padding: 24px; min-height: 220px; }
+  </style>
+</head>
+<body>
+  <aside>
+    <div class="brand">${title}</div>
+    <div class="nav-item active">Overview</div>
+    <div class="nav-item">Projects</div>
+    <div class="nav-item">Activity</div>
+    <div class="nav-item">Settings</div>
+  </aside>
+  <main>
+    <h1>Dashboard Overview</h1>
+    <p class="muted">App shell prototype — edit blocks or send to Build when ready.</p>
+    <div class="stats">
+      <div class="stat"><div class="stat-label">Active Users</div><div class="stat-val">1,420</div></div>
+      <div class="stat"><div class="stat-label">Shipped Builds</div><div class="stat-val">38</div></div>
+      <div class="stat"><div class="stat-label">Conversion</div><div class="stat-val">4.8%</div></div>
+    </div>
+    <div class="panel"><strong>Recent Activity</strong></div>
+  </main>
+</body>
+</html>`;
 
   const serverRunningUrl =
     managedServer?.status === "running" && managedServer.url ? managedServer.url : null;
@@ -384,14 +480,16 @@ export function DesignHome({
         ) : (
           <div />
         )}
-        <div className="[-webkit-app-region:no-drag]">
-          <Button variant="ghost-muted" size="xs" onClick={onBackToBuild}>
-            <ArrowLeftIcon className="size-3.5" />
-            <span>
-              <T>Back to Build</T>
-            </span>
-          </Button>
-        </div>
+        {showCollapsedBrand ? (
+          <div className="[-webkit-app-region:no-drag]">
+            <Button variant="ghost-muted" size="xs" onClick={onBackToBuild}>
+              <ArrowLeftIcon className="size-3.5" />
+              <span>
+                <T>Back to Build</T>
+              </span>
+            </Button>
+          </div>
+        ) : null}
       </header>
 
       <main
@@ -410,7 +508,7 @@ export function DesignHome({
           onChange={handleOpenImageUpload}
         />
 
-        <div className="my-auto flex w-full max-w-2xl flex-col items-center gap-6">
+        <div className="my-auto flex w-full max-w-3xl flex-col items-center gap-6">
           <div className="flex flex-col items-center gap-1.5 text-center">
             <h1 className="text-xl font-medium tracking-tight text-foreground sm:text-2xl">
               <T>
@@ -419,11 +517,9 @@ export function DesignHome({
             </h1>
             <p className="max-w-md text-xs text-muted-foreground/85">
               {target.kind === "studio" ? (
-                <T>
-                  Start a blank artboard or drop an image to create an exact-fit editable canvas.
-                </T>
+                <T>Start a responsive UI prototype, a blank artboard, or drop an image to edit.</T>
               ) : (
-                <T>Work on your live website or app, or start a new artboard.</T>
+                <T>Prototype a new UI, connect to your live app, or start a graphic artboard.</T>
               )}
             </p>
           </div>
@@ -432,9 +528,114 @@ export function DesignHome({
             data-sandbox-design-starter-bar
             className={cn(
               "grid w-full gap-3",
-              target.kind === "project" ? "grid-cols-1 sm:grid-cols-2" : "max-w-md grid-cols-1",
+              target.kind === "project"
+                ? "grid-cols-1 md:grid-cols-3"
+                : "grid-cols-1 sm:grid-cols-2",
             )}
           >
+            <div className="flex flex-col justify-between gap-4 rounded-xl border border-border/60 bg-popover/85 p-4 shadow-sm backdrop-blur-md">
+              <div className="flex flex-col gap-1.5">
+                <span className="inline-flex items-center gap-1.5 text-sm font-medium text-foreground">
+                  <LayoutTemplateIcon className="size-4 text-primary" />
+                  <T>UI Prototype</T>
+                </span>
+                <p className="text-xs text-muted-foreground">
+                  <T>Design website or app mockups with responsive frames—no server needed.</T>
+                </p>
+              </div>
+
+              <div className="flex flex-col gap-2">
+                <div className="grid grid-cols-3 gap-1.5">
+                  <Button
+                    variant="secondary"
+                    size="xs"
+                    disabled={creatingArtboard}
+                    onClick={() =>
+                      onCreateArtboard({
+                        scope: artboardScope,
+                        preset: "desktop",
+                        title: gt`Desktop Prototype`,
+                      })
+                    }
+                  >
+                    <MonitorIcon className="size-3" />
+                    <span>
+                      <T>Desktop</T>
+                    </span>
+                  </Button>
+                  <Button
+                    variant="secondary"
+                    size="xs"
+                    disabled={creatingArtboard}
+                    onClick={() =>
+                      onCreateArtboard({
+                        scope: artboardScope,
+                        preset: "tablet",
+                        title: gt`Tablet Prototype`,
+                      })
+                    }
+                  >
+                    <TabletIcon className="size-3" />
+                    <span>
+                      <T>Tablet</T>
+                    </span>
+                  </Button>
+                  <Button
+                    variant="secondary"
+                    size="xs"
+                    disabled={creatingArtboard}
+                    onClick={() =>
+                      onCreateArtboard({
+                        scope: artboardScope,
+                        preset: "mobile",
+                        title: gt`Mobile Prototype`,
+                      })
+                    }
+                  >
+                    <SmartphoneIcon className="size-3" />
+                    <span>
+                      <T>Mobile</T>
+                    </span>
+                  </Button>
+                </div>
+
+                <div className="flex items-center gap-1 pt-0.5">
+                  <span className="mr-1 text-3xs text-muted-foreground">
+                    <T>Templates:</T>
+                  </span>
+                  <Button
+                    variant="ghost-muted"
+                    size="xs"
+                    disabled={creatingArtboard}
+                    onClick={() =>
+                      onCreateArtboard({
+                        scope: artboardScope,
+                        preset: "desktop",
+                        title: gt`Landing Page`,
+                        initialHtml: buildLandingPrototypeHtml(gt`Landing Page`),
+                      })
+                    }
+                  >
+                    <T>Landing</T>
+                  </Button>
+                  <Button
+                    variant="ghost-muted"
+                    size="xs"
+                    disabled={creatingArtboard}
+                    onClick={() =>
+                      onCreateArtboard({
+                        scope: artboardScope,
+                        preset: "desktop",
+                        title: gt`App Shell`,
+                        initialHtml: buildAppShellPrototypeHtml(gt`App Shell`),
+                      })
+                    }
+                  >
+                    <T>App Shell</T>
+                  </Button>
+                </div>
+              </div>
+            </div>
             {target.kind === "project" ? (
               <div className="flex flex-col justify-between gap-4 rounded-xl border border-border/60 bg-popover/85 p-4 shadow-sm backdrop-blur-md">
                 <div className="flex flex-col gap-1.5">
@@ -634,6 +835,32 @@ export function DesignHome({
               aria-label={gt`Describe what you want to design`}
               className="h-7 min-w-0 flex-1 bg-transparent text-xs text-foreground outline-none placeholder:text-muted-foreground/75"
             />
+            <div className="flex shrink-0 items-center rounded-md border border-border/60 bg-muted/40 p-0.5 text-3xs">
+              <button
+                type="button"
+                onClick={() => setPromptKind("prototype")}
+                className={cn(
+                  "rounded px-2 py-0.5 font-medium transition-colors",
+                  promptKind === "prototype"
+                    ? "bg-background text-foreground shadow-2xs"
+                    : "text-muted-foreground hover:text-foreground",
+                )}
+              >
+                <T>UI Prototype</T>
+              </button>
+              <button
+                type="button"
+                onClick={() => setPromptKind("artboard")}
+                className={cn(
+                  "rounded px-2 py-0.5 font-medium transition-colors",
+                  promptKind === "artboard"
+                    ? "bg-background text-foreground shadow-2xs"
+                    : "text-muted-foreground hover:text-foreground",
+                )}
+              >
+                <T>Artboard</T>
+              </button>
+            </div>
             <Button
               type="submit"
               size="icon-xs"

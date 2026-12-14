@@ -60,7 +60,16 @@ export class SandboxDesignArtboardError extends Schema.TaggedError<SandboxDesign
 }
 
 export type DesignArtboardScope = "project" | "studio";
-export type DesignArtboardPresetId = "1:1" | "4:5" | "16:9" | "og" | "a4" | "custom";
+export type DesignArtboardPresetId =
+  | "1:1"
+  | "4:5"
+  | "16:9"
+  | "og"
+  | "a4"
+  | "desktop"
+  | "tablet"
+  | "mobile"
+  | "custom";
 
 export interface DesignArtboardSummary {
   readonly id: string;
@@ -98,6 +107,9 @@ const ARTBOARD_PRESETS: Record<
   "16:9": { width: 1920, height: 1080, label: "16:9 Slide" },
   og: { width: 1200, height: 630, label: "OG 1200×630" },
   a4: { width: 794, height: 1123, label: "A4 Print" },
+  desktop: { width: 1440, height: 900, label: "Desktop 1440×900" },
+  tablet: { width: 768, height: 1024, label: "Tablet 768×1024" },
+  mobile: { width: 390, height: 844, label: "Mobile 390×844" },
 };
 
 const MAX_ACTIVE_MANAGED_SERVERS = 1;
@@ -175,6 +187,52 @@ function buildStarterArtboardHtml(input: {
 }): string {
   const safeTitle = escapeHtmlText(input.title);
   const safePreset = escapeHtmlText(input.preset);
+  if (input.preset === "desktop" || input.preset === "tablet" || input.preset === "mobile") {
+    return `<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>${safeTitle}</title>
+  <style>
+    *, *::before, *::after { box-sizing: border-box; }
+    html, body {
+      margin: 0;
+      padding: 0;
+      min-height: 100%;
+      background: #ffffff;
+      color: #111827;
+      font-family: Inter, system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+      -webkit-font-smoothing: antialiased;
+    }
+    [data-sandbox-hidden="true"] {
+      display: none !important;
+    }
+  </style>
+</head>
+<body>
+  <main
+    data-sandbox-artboard="true"
+    data-artboard-kind="prototype"
+    data-artboard-preset="${safePreset}"
+    data-artboard-width="${input.width}"
+    data-artboard-height="${input.height}"
+    style="min-height:100vh;width:100%;"
+  >
+    <section data-sandbox-block="hero" style="max-width:960px;margin:0 auto;padding:72px 24px;">
+      <p style="margin:0 0 12px;font-size:13px;font-weight:600;letter-spacing:0.06em;text-transform:uppercase;color:#6366f1;">UI Prototype</p>
+      <h1 style="margin:0 0 16px;font-size:44px;line-height:1.1;letter-spacing:-0.03em;">${safeTitle}</h1>
+      <p style="margin:0 0 28px;font-size:17px;line-height:1.6;color:#4b5563;max-width:560px;">Double-click any text to edit inline, insert blocks from the left sidebar, or prompt the agent below.</p>
+      <div style="display:flex;gap:12px;flex-wrap:wrap;">
+        <a href="#get-started" style="display:inline-flex;align-items:center;padding:10px 18px;border-radius:8px;background:#111827;color:#ffffff;font-size:14px;font-weight:600;text-decoration:none;">Get Started</a>
+        <a href="#learn-more" style="display:inline-flex;align-items:center;padding:10px 18px;border-radius:8px;border:1px solid #d1d5db;color:#111827;font-size:14px;font-weight:600;text-decoration:none;">Learn More</a>
+      </div>
+    </section>
+  </main>
+</body>
+</html>
+`;
+  }
   const bodyContent = input.initialImageSrc
     ? `    <img
       src="${escapeHtmlText(input.initialImageSrc)}"

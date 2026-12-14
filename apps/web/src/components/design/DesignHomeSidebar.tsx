@@ -24,6 +24,7 @@ import {
   PaletteIcon,
   PlusIcon,
   SearchIcon,
+  SquarePenIcon,
   Trash2Icon,
   XIcon,
 } from "lucide-react";
@@ -42,7 +43,8 @@ import { DraftProjectName } from "../chat/DraftProjectName";
 import { ProjectFavicon } from "../ProjectFavicon";
 import { designCredentials, designEndpointUrl } from "../preview/designFetch";
 import { SidebarChromeHeader } from "../sidebar/SidebarChrome";
-import { SidebarContent } from "../ui/sidebar";
+import { SidebarHeaderIconButton } from "../sidebar/SidebarThreadHeader";
+import { SidebarContent, SidebarGroup, SidebarInput } from "../ui/sidebar";
 
 interface DesignSidebarAsset {
   readonly id: string;
@@ -208,29 +210,51 @@ export function DesignHomeSidebar() {
     <div className="flex h-full min-h-0 flex-col" data-sandbox-design-left-sidebar>
       <SidebarChromeHeader isElectron={isElectron} />
 
-      <div className="px-2.5 pt-1 pb-2">
-        <div className="flex h-7 items-center gap-1.5 rounded-md bg-muted/40 px-2 text-2xs text-muted-foreground transition-colors focus-within:bg-muted/70 focus-within:text-foreground">
-          <SearchIcon className="size-3 shrink-0 opacity-70" />
-          <input
-            type="search"
-            value={searchQuery}
-            onChange={(event) => setSearchQuery(event.currentTarget.value)}
-            placeholder={gt`Search projects & designs…`}
-            aria-label={gt`Search projects and designs`}
-            className="min-w-0 flex-1 bg-transparent text-2xs text-foreground placeholder:text-muted-foreground outline-none"
-          />
-          {searchQuery ? (
-            <button
-              type="button"
-              onClick={() => setSearchQuery("")}
-              aria-label={gt`Clear search`}
-              className="rounded p-0.5 text-muted-foreground hover:bg-muted hover:text-foreground"
+      <SidebarGroup className="z-[1] pt-0 pb-1.5">
+        <div className="isolate flex items-center gap-1">
+          <div className="flex h-8 min-w-0 flex-1 items-center gap-2 rounded-md px-2 py-1.5 text-sm font-medium text-sidebar-muted-foreground hover:bg-sidebar-row-hover hover:text-sidebar-foreground focus-within:bg-sidebar-row-hover focus-within:text-sidebar-foreground focus-within:ring-1 focus-within:ring-inset focus-within:ring-ring/70">
+            <SearchIcon className="size-4 shrink-0 text-(--sidebar-icon-color)" />
+            <SidebarInput
+              nativeInput
+              type="search"
+              value={searchQuery}
+              onChange={(event) => setSearchQuery(event.currentTarget.value)}
+              placeholder={gt`Search`}
+              aria-label={gt`Search projects and designs`}
+              className="min-w-0 flex-1"
+            />
+            {searchQuery ? (
+              <button
+                type="button"
+                onClick={() => setSearchQuery("")}
+                aria-label={gt`Clear search`}
+                className="rounded p-0.5 text-muted-foreground hover:bg-muted hover:text-foreground"
+              >
+                <XIcon className="size-3" />
+              </button>
+            ) : null}
+          </div>
+          <div className="flex shrink-0 items-center">
+            <SidebarHeaderIconButton
+              label={gt`New artboard`}
+              tooltip={gt`New artboard`}
+              onClick={() => {
+                const isProjectScope = activeTargetKey && activeTargetKey !== "__studio__";
+                if (!isProjectScope) {
+                  requestDesignSelectTarget(studioTarget);
+                }
+                requestDesignCreateArtboard({
+                  scope: isProjectScope ? "project" : "studio",
+                  preset: "1:1",
+                  title: gt`Untitled Artboard`,
+                });
+              }}
             >
-              <XIcon className="size-3" />
-            </button>
-          ) : null}
+              <SquarePenIcon />
+            </SidebarHeaderIconButton>
+          </div>
         </div>
-      </div>
+      </SidebarGroup>
 
       <SidebarContent>
         <div className="flex flex-col gap-1 px-2 pb-4">

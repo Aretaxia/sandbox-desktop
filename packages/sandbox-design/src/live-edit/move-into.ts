@@ -149,6 +149,13 @@ export async function moveAcross(
   if (!rawMoving || !rawTarget) {
     return { ok: false, reason: `${from.file}: the elements are not where the page says` };
   }
+  if (rawTarget.start === rawMoving.start && rawTarget.end === rawMoving.end) {
+    return {
+      ok: false,
+      reason:
+        "Repeated component or same element: drag-and-drop cannot reorder instances from the same JSX tag. Ask AI to change structure.",
+    };
+  }
   if (rawTarget.start >= rawMoving.start && rawTarget.end <= rawMoving.end) {
     return { ok: false, reason: "an element cannot move relative to itself" };
   }

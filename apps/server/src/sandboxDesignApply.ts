@@ -16,6 +16,7 @@ import {
   type LiveChange,
 } from "@sandbox/design/live-edit/class-patch";
 import { literalText } from "@sandbox/design/live-edit/literal-text";
+import { patchImageSrc } from "@sandbox/design/live-edit/image-src";
 import { moveAcross } from "@sandbox/design/live-edit/move-into";
 import {
   insertSnippetAt,
@@ -153,6 +154,14 @@ export const SandboxDesignApplyRequestSchema = Schema.Union([
     at: Schema.optional(LiveAtSchema),
     target: Schema.optional(LiveTargetSchema),
     className: Schema.String,
+  }),
+  Schema.Struct({
+    kind: Schema.Literal("image"),
+    workspaceRoot: Schema.String,
+    previewUrl: Schema.optional(Schema.String),
+    at: Schema.optional(LiveAtSchema),
+    target: Schema.optional(LiveTargetSchema),
+    imageSrc: Schema.String,
   }),
   Schema.Struct({
     kind: Schema.Literal("restore"),
@@ -2103,6 +2112,45 @@ export const applySandboxDesignEdit = Effect.fnUntraced(function* (
       }
     }
     return { ok: false as const, status: "unmatched" as const, reason: UNRESOLVED_SOURCE_REASON };
+  }
+
+  if (payload.kind === "image") {
+    const resolution = yield* resolveExplicitOrWorkspaceTarget(
+      payload.at,
+      payload.target,
+      payload.previewUrl,
+    );
+    if (resolution?.kind === "mismatch") {
+      return {
+        ok: false as const,
+        status: "unmatched" as const,
+        reason: formatWorkspaceMismatchReason(resolution.reportedFile),
+      };
+    }
+    const resolved = resolution?.target ?? null;
+    if (!resolved) {
+      return { ok: false as const, status: "unmatched" as const, reason: UNRESOLVED_SOURCE_REASON };
+    }
+    const result = yield* Effect.tryPromise({
+      try: () => patchImageSrc(read, resolved.at, payload.imageSrc),
+      catch: (cause) =>
+        new SandboxDesignApplyError({
+          message: cause instanceof Error ? cause.message : String(cause),
+          cause,
+        }),
+    });
+    if (!result.ok) {
+      return { ok: false as const, status: "skipped" as const, reason: result.reason };
+    }
+    const { written, snapshots } = yield* writeChanges(realRoot, [result.change]);
+    return {
+      ok: true as const,
+      status: "saved" as const,
+      mode: "jsx" as const,
+      written,
+      snapshots,
+      resolvedAt: resolved.at,
+    };
   }
 
   if (payload.kind === "insert") {

@@ -122,6 +122,7 @@ import {
   type DesignLayerActionKind,
   type DesignLayerNode,
   type DesignPageEntry,
+  isDesignPrototypePreset,
 } from "@sandbox/design/react/designWorkspaceStore";
 import type {
   DesignViewportPreset,
@@ -133,10 +134,17 @@ import { readDesignTargetState, writeDesignTargetState } from "./designTargetSta
 import { subscribeDesignEvents } from "./designEventsClient";
 
 import type { FabricArtboardHandle } from "../design/FabricArtboardCanvas";
+import type { PrototypeCanvasHandle } from "../design/PrototypeCanvas";
 
 const FabricArtboardCanvas = lazy(() =>
   import("../design/FabricArtboardCanvas").then((mod) => ({
     default: mod.FabricArtboardCanvas,
+  })),
+);
+
+const PrototypeCanvas = lazy(() =>
+  import("../design/PrototypeCanvas").then((mod) => ({
+    default: mod.PrototypeCanvas,
   })),
 );
 
@@ -797,6 +805,7 @@ export function PreviewView({
   );
   const addPreviewAnnotation = useComposerDraftStore((store) => store.addPreviewAnnotation);
   const addImage = useComposerDraftStore((store) => store.addImage);
+  const setComposerPrompt = useComposerDraftStore((store) => store.setPrompt);
   const composerRef = useComposerHandleContext();
   const environmentHttpBaseUrl = useEnvironmentHttpBaseUrl(threadRef.environmentId);
   const environmentBearerToken = useEnvironmentBearerToken(threadRef.environmentId);
@@ -946,6 +955,7 @@ export function PreviewView({
     setForceDesignHome(false);
   }
   const fabricCanvasRef = useRef<FabricArtboardHandle | null>(null);
+  const prototypeCanvasRef = useRef<PrototypeCanvasHandle | null>(null);
   const storeActiveArtboard = useDesignActiveArtboard();
   const urlResolvedArtboard = resolveArtboardFromUrl(url, artboards);
   const activeArtboard = storeActiveArtboard ?? urlResolvedArtboard;
@@ -1872,6 +1882,7 @@ export function PreviewView({
       readonly width?: number;
       readonly height?: number;
       readonly initialImageSrc?: string;
+      readonly initialHtml?: string;
     }) => {
       if (!environmentHttpBaseUrl) return;
       const resolvedScope: DesignArtboardScope =
@@ -1912,6 +1923,7 @@ export function PreviewView({
             ...(typeof resolvedWidth === "number" ? { width: resolvedWidth } : {}),
             ...(typeof resolvedHeight === "number" ? { height: resolvedHeight } : {}),
             ...(input.initialImageSrc ? { initialImageSrc: input.initialImageSrc } : {}),
+            ...(input.initialHtml ? { initialHtml: input.initialHtml } : {}),
           },
           designAuthHeaders,
         ),
@@ -2479,8 +2491,9 @@ export function PreviewView({
       window.clearTimeout(blockDragPreviewTrailingRef.current);
       blockDragPreviewTrailingRef.current = null;
     }
-    if (activeArtboard && fabricCanvasRef.current) {
-      fabricCanvasRef.current.clearSelection();
+    if (activeArtboard && (fabricCanvasRef.current || prototypeCanvasRef.current)) {
+      fabricCanvasRef.current?.clearSelection();
+      prototypeCanvasRef.current?.clearSelection();
     }
     setInlineTextEdit(null);
     setSelectedDesignSource(null);
@@ -2751,8 +2764,9 @@ export function PreviewView({
 
   const handleServerDesignSelectLayer = useEffectEvent((selector: string) => {
     if (!selector) return;
-    if (activeArtboard && fabricCanvasRef.current) {
-      fabricCanvasRef.current.selectLayer(selector);
+    if (activeArtboard && (fabricCanvasRef.current || prototypeCanvasRef.current)) {
+      fabricCanvasRef.current?.selectLayer(selector);
+      prototypeCanvasRef.current?.selectLayer(selector);
       return;
     }
     if (isNativeDesktopDesign && previewBridge?.design && runtimeTabId) {
@@ -3537,6 +3551,43 @@ export function PreviewView({
         });
         return;
       }
+      if (
+        fromAt &&
+        input.toAt &&
+        fromAt.file === input.toAt.file &&
+        fromAt.line === input.toAt.line &&
+        fromAt.col === input.toAt.col
+      ) {
+        const reason =
+          "Repeated component or same element: drag-and-drop cannot reorder instances from the same JSX tag. Ask AI to change structure.";
+        const targetLabel =
+          input.fromEl.displayName ?? input.fromEl.label ?? input.fromEl.tagName ?? null;
+        if (input.fromEl.selector && input.previousParentSelector) {
+          mutateDesignPreview(input.fromEl.selector, {
+            kind: "move-element",
+            targetSelector: input.previousParentSelector,
+            place: "inside",
+            ...(input.fromIndex !== undefined ? { toIndex: input.fromIndex } : {}),
+          });
+        }
+        recordDesignDiagnostic({
+          source: "persist",
+          status: "preview-only",
+          action: "Drag & drop",
+          targetLabel,
+          selector: input.fromEl.selector ?? null,
+          file: fromAt.file,
+          line: fromAt.line,
+          reason,
+        });
+        setDesignSaveError(reason);
+        toastManager.add({
+          type: "warning",
+          title: gt`Drag & drop: cannot reorder repeated component`,
+          description: reason,
+        });
+        return;
+      }
       postDesignApply(
         environmentHttpBaseUrl,
         {
@@ -4000,8 +4051,9 @@ export function PreviewView({
       toastManager.add({ type: "info", title: gt`Layer is locked. Unlock it to edit.` });
       return;
     }
-    if (activeArtboard && fabricCanvasRef.current) {
-      fabricCanvasRef.current.applyCss(css);
+    if (activeArtboard && (fabricCanvasRef.current || prototypeCanvasRef.current)) {
+      fabricCanvasRef.current?.applyCss(css);
+      prototypeCanvasRef.current?.applyCss(css);
       const elementLabel = el.displayName ?? el.label ?? el.tagName ?? null;
       recordVisualEdit({
         file: activeArtboard.fileName,
@@ -4068,8 +4120,9 @@ export function PreviewView({
       return;
     }
     const previousText = el.textContent ?? null;
-    if (activeArtboard && fabricCanvasRef.current) {
-      fabricCanvasRef.current.applyText(nextText);
+    if (activeArtboard && (fabricCanvasRef.current || prototypeCanvasRef.current)) {
+      fabricCanvasRef.current?.applyText(nextText);
+      prototypeCanvasRef.current?.applyText(nextText);
       const summary = `edit text -> "${nextText.slice(0, 40)}"`;
       const elementLabel = el.displayName ?? el.label ?? el.tagName ?? null;
       recordVisualEdit({
@@ -4194,8 +4247,9 @@ export function PreviewView({
     const at = el.source ?? selectedDesignSource;
     const elementLabel = el.displayName ?? el.label ?? el.tagName ?? null;
     setSelectedDesignSource(null);
-    if (activeArtboard && fabricCanvasRef.current) {
-      fabricCanvasRef.current.reorderLayer(direction);
+    if (activeArtboard && (fabricCanvasRef.current || prototypeCanvasRef.current)) {
+      fabricCanvasRef.current?.reorderLayer(direction);
+      prototypeCanvasRef.current?.reorderLayer(direction);
       const summary = `reorder sibling ${direction}`;
       recordVisualEdit({
         file: activeArtboard.fileName,
@@ -4253,8 +4307,9 @@ export function PreviewView({
   const applyDesignLayerAction = useEffectEvent(
     (selector: string, action: DesignLayerActionKind) => {
       if (!selector) return;
-      if (activeArtboard && fabricCanvasRef.current) {
-        fabricCanvasRef.current.performLayerAction(selector, action);
+      if (activeArtboard && (fabricCanvasRef.current || prototypeCanvasRef.current)) {
+        fabricCanvasRef.current?.performLayerAction(selector, action);
+        prototypeCanvasRef.current?.performLayerAction(selector, action);
         return;
       }
       const state = getDesignWorkspaceState();
@@ -4444,6 +4499,17 @@ export function PreviewView({
   const insertDesignElement = useEffectEvent(
     (elementKind: string, _promptHint?: string, options?: DesignInsertOptions) => {
       if (!designMode || showEmptyState) return;
+      if (activeArtboard && prototypeCanvasRef.current) {
+        prototypeCanvasRef.current.insertBlock(elementKind, _promptHint);
+        setActiveCanvasTool("select");
+        recordVisualEdit({
+          file: activeArtboard.fileName,
+          line: 1,
+          summary: gt`Inserted ${{ kind: elementKind }}`,
+          technicalSummary: `insert ${elementKind}`,
+        });
+        return;
+      }
       if (activeArtboard && fabricCanvasRef.current) {
         if (
           elementKind === "heading" ||
@@ -4693,31 +4759,40 @@ export function PreviewView({
     if (!el?.selector) return;
     mutateDesignPreview(el.selector, { kind: "image", imageSrc });
     if (!isArtboardDesignSession()) {
-      const reason = gt`Updated the image in the live preview only; automatic JSX image-source persistence is not enabled for live sites yet.`;
+      const at = el.source ?? selectedDesignSource;
       const targetLabel = el.displayName ?? el.label ?? el.tagName ?? null;
-      const description = formatDesignDiagnosticDetails({
-        targetLabel,
-        selector: el.selector,
-        file: el.source?.file ?? selectedDesignSource?.file ?? null,
-        line: el.source?.line ?? selectedDesignSource?.line ?? null,
-        reason,
-      });
-      recordDesignDiagnostic({
-        source: "persist",
-        status: "preview-only",
-        action: "Image edit",
-        targetLabel,
-        selector: el.selector,
-        file: el.source?.file ?? selectedDesignSource?.file ?? null,
-        line: el.source?.line ?? selectedDesignSource?.line ?? null,
-        reason,
-      });
-      setDesignSaveError(gt`Image edit (preview only): ${{ description }}`);
-      toastManager.add({
-        type: "warning",
-        title: gt`Image edit: preview only`,
-        description,
-      });
+      if (!activeWorkspaceRoot) {
+        notifyPreviewOnlyNoWorkspace({
+          action: "Image edit",
+          targetLabel,
+          selector: el.selector,
+          at,
+        });
+        return;
+      }
+      postDesignApply(
+        environmentHttpBaseUrl,
+        {
+          kind: "image",
+          workspaceRoot: activeWorkspaceRoot,
+          ...(url ? { previewUrl: url } : {}),
+          ...(at ? { at: { file: at.file, line: at.line, col: at.col } } : {}),
+          target: buildDesignTarget(el),
+          imageSrc,
+        },
+        (outcome) =>
+          recordDesignPersistOutcome("update image source", at, outcome, false, true, targetLabel),
+        designAuthHeaders,
+        (reason) => {
+          setDesignSaveError(reason);
+        },
+        {
+          action: "Image edit",
+          targetLabel,
+          selector: el.selector,
+          at,
+        },
+      );
     }
   };
 
@@ -5386,32 +5461,72 @@ export function PreviewView({
               )}
             >
               {activeArtboard && !showEmptyState && environmentHttpBaseUrl ? (
-                <Suspense fallback={null}>
-                  <FabricArtboardCanvas
-                    ref={fabricCanvasRef}
-                    artboard={activeArtboard}
-                    artboardUrl={designEndpointUrl(environmentHttpBaseUrl, activeArtboard.url)}
-                    fetchCredentials={designCredentials(designAuthHeaders)}
-                    fetchHeaders={designAuthHeaders}
-                    activeTool={activeCanvasTool}
-                    onSelectTool={setActiveCanvasTool}
-                    onLayersChange={(layers) => setDesignLayers(layers)}
-                    onSelectionChange={(selected) => setDesignSelectedElement(selected)}
-                    onPersistHtml={(nextHtml, previousHtml, summary) => {
-                      pushDesignEditHistory({
-                        summary,
-                        files: [
-                          {
-                            path: `__artboard__:${activeArtboard.fileName}`,
-                            before: previousHtml,
-                            after: nextHtml,
-                          },
-                        ],
-                      });
-                      void saveArtboardHtmlContent(activeArtboard, nextHtml);
-                    }}
-                  />
-                </Suspense>
+                isDesignPrototypePreset(activeArtboard.preset) ? (
+                  <Suspense fallback={null}>
+                    <PrototypeCanvas
+                      ref={prototypeCanvasRef}
+                      artboard={activeArtboard}
+                      artboardUrl={designEndpointUrl(environmentHttpBaseUrl, activeArtboard.url)}
+                      fetchCredentials={designCredentials(designAuthHeaders)}
+                      fetchHeaders={designAuthHeaders}
+                      onLayersChange={(layers) => setDesignLayers(layers)}
+                      onSelectionChange={(selected) => setDesignSelectedElement(selected)}
+                      onPersistHtml={(nextHtml, previousHtml, summary) => {
+                        pushDesignEditHistory({
+                          summary,
+                          files: [
+                            {
+                              path: `__artboard__:${activeArtboard.fileName}`,
+                              before: previousHtml,
+                              after: nextHtml,
+                            },
+                          ],
+                        });
+                        void saveArtboardHtmlContent(activeArtboard, nextHtml);
+                      }}
+                      onSendToBuild={(protoHtml, protoArtboard) => {
+                        const snippet = protoHtml.slice(0, 6000);
+                        setComposerPrompt(
+                          threadRef,
+                          `Build this UI prototype ("${protoArtboard.title}", ${protoArtboard.fileName}) into the app using our existing components and styling:\n\n\`\`\`html\n${snippet}\n\`\`\``,
+                        );
+                        setDesignWorkspaceMode("code");
+                        toastManager.add({
+                          type: "success",
+                          title: gt`Prototype sent to Build`,
+                          description: gt`Prompt is ready in the Build composer.`,
+                        });
+                      }}
+                    />
+                  </Suspense>
+                ) : (
+                  <Suspense fallback={null}>
+                    <FabricArtboardCanvas
+                      ref={fabricCanvasRef}
+                      artboard={activeArtboard}
+                      artboardUrl={designEndpointUrl(environmentHttpBaseUrl, activeArtboard.url)}
+                      fetchCredentials={designCredentials(designAuthHeaders)}
+                      fetchHeaders={designAuthHeaders}
+                      activeTool={activeCanvasTool}
+                      onSelectTool={setActiveCanvasTool}
+                      onLayersChange={(layers) => setDesignLayers(layers)}
+                      onSelectionChange={(selected) => setDesignSelectedElement(selected)}
+                      onPersistHtml={(nextHtml, previousHtml, summary) => {
+                        pushDesignEditHistory({
+                          summary,
+                          files: [
+                            {
+                              path: `__artboard__:${activeArtboard.fileName}`,
+                              before: previousHtml,
+                              after: nextHtml,
+                            },
+                          ],
+                        });
+                        void saveArtboardHtmlContent(activeArtboard, nextHtml);
+                      }}
+                    />
+                  </Suspense>
+                )
               ) : runtimeTabId && snapshot && isServerTab ? (
                 <>
                   {viewport._tag !== "fill" && !showEmptyState && !isUnreachable ? (

@@ -181,5 +181,21 @@ const ok = true;
       Place.Before,
     );
     expect(out.ok).toBe(false);
+    if (!out.ok) {
+      expect(out.reason).toBe("an element cannot move relative to itself");
+    }
+  });
+
+  it("explains repeated component or same-element drops clearly", async () => {
+    const out = await moveAcross(
+      async () => BOXES,
+      at("a.svelte", 3, 5),
+      at("a.svelte", 3, 5),
+      Place.Before,
+    );
+    expect(out.ok).toBe(false);
+    if (!out.ok) {
+      expect(out.reason).toContain("Repeated component or same element");
+    }
   });
 });

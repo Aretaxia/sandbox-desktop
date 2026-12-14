@@ -1155,3 +1155,47 @@ it.effect("persists duplicate, delete, and layout-preserving hide/show cleanly o
     );
   }).pipe(Effect.provide(NodeServices.layer)),
 );
+
+it.effect("persists static JSX image src edits and skips dynamic expressions", () =>
+  Effect.gen(function* () {
+    const fs = yield* FileSystem.FileSystem;
+    const path = yield* Path.Path;
+    const root = yield* fs.makeTempDirectoryScoped({ prefix: "sandbox-design-img-" });
+    const file = path.join(root, "Gallery.tsx");
+    yield* fs.writeFileString(
+      file,
+      [
+        "export function Gallery({ cover }: { cover: string }) {",
+        "  return (",
+        "    <div>",
+        '      <img src="/old.png" alt="Static" />',
+        '      <img src={cover} alt="Dynamic" />',
+        "    </div>",
+        "  );",
+        "}",
+        "",
+      ].join("\n"),
+    );
+
+    const staticSaved = yield* applySandboxDesignEdit({
+      kind: "image",
+      workspaceRoot: root,
+      at: { file: "Gallery.tsx", line: 4, col: 7 },
+      imageSrc: "/new.png",
+    });
+    expect(staticSaved.ok).toBe(true);
+    expect(yield* fs.readFileString(file)).toContain(`<img src="/new.png" alt="Static" />`);
+
+    const dynamicSkipped = yield* applySandboxDesignEdit({
+      kind: "image",
+      workspaceRoot: root,
+      at: { file: "Gallery.tsx", line: 5, col: 7 },
+      imageSrc: "/override.png",
+    });
+    expect(dynamicSkipped.ok).toBe(false);
+    if (!dynamicSkipped.ok) {
+      expect(dynamicSkipped.status).toBe("skipped");
+      expect(dynamicSkipped.reason).toContain("dynamic in code");
+    }
+  }).pipe(Effect.provide(NodeServices.layer)),
+);

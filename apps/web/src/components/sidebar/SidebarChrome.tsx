@@ -2,10 +2,7 @@ import {
   ArrowLeftIcon,
   ArrowRightIcon,
   ChartNoAxesColumnIcon,
-  CheckIcon,
-  ChevronDownIcon,
-  CompassIcon,
-  HammerIcon,
+  Code2Icon,
   PaletteIcon,
   SettingsIcon,
 } from "lucide-react";
@@ -40,15 +37,6 @@ import {
 } from "../SidebarStageBackdrop";
 import { Badge } from "../ui/badge";
 import { Button } from "../ui/button";
-import {
-  Menu,
-  MenuItem,
-  MenuItemLabel,
-  MenuPopup,
-  MenuSeparator,
-  MenuShortcut,
-  MenuTrigger,
-} from "../ui/menu";
 import {
   SidebarFooter,
   SidebarMenu,
@@ -86,38 +74,48 @@ export const SidebarChromeHeader = memo(function SidebarChromeHeader({
       ? resolveEnvironmentIdentificationPillLabel(stageLabel)
       : null;
 
+  const studioMode = useDesignWorkspaceMode() === "design" ? "design" : "build";
+
   return (
-    <div
-      className={cn(
-        "relative flex h-[var(--workspace-topbar-height)] shrink-0 flex-row items-center gap-2 pr-3",
-        isElectron && "drag-region",
-      )}
-    >
-      {backdropVariant ? <SidebarStageBackdrop variant={backdropVariant} /> : null}
-      <div className="relative top-[calc(var(--workspace-controls-top)-env(safe-area-inset-top))] z-10 ml-[calc(var(--workspace-controls-left)-env(safe-area-inset-left))] flex shrink-0 items-center md:hidden">
-        <SidebarTrigger
-          variant={backdropVariant ? "media-navigation" : "ghost"}
-          className="relative top-auto translate-y-0"
-          aria-label={gt`Toggle main sidebar`}
-        />
-      </div>
-      <div className="relative z-10 flex h-8 min-w-0 flex-1 flex-wrap content-start items-center gap-x-2 overflow-hidden py-0.5">
-        <div className="flex shrink-0 items-center gap-1">
-          <SidebarBrand onBackdrop={backdropVariant !== null} />
-          {isElectron ? (
-            <div className="hidden items-center md:flex">
-              <HistoryNavigationButton direction="back" onBackdrop={backdropVariant !== null} />
-              <HistoryNavigationButton direction="forward" onBackdrop={backdropVariant !== null} />
+    <div className="flex shrink-0 flex-col">
+      <div
+        className={cn(
+          "relative flex h-[var(--workspace-topbar-height)] shrink-0 flex-row items-center gap-2 pr-3",
+          isElectron && "drag-region",
+        )}
+      >
+        {backdropVariant ? <SidebarStageBackdrop variant={backdropVariant} /> : null}
+        <div className="relative top-[calc(var(--workspace-controls-top)-env(safe-area-inset-top))] z-10 ml-[calc(var(--workspace-controls-left)-env(safe-area-inset-left))] flex shrink-0 items-center md:hidden">
+          <SidebarTrigger
+            variant={backdropVariant ? "media-navigation" : "ghost"}
+            className="relative top-auto translate-y-0"
+            aria-label={gt`Toggle main sidebar`}
+          />
+        </div>
+        <div className="relative z-10 flex h-8 min-w-0 flex-1 flex-wrap content-start items-center gap-x-2 overflow-hidden py-0.5">
+          <div className="flex shrink-0 items-center gap-1">
+            <SidebarBrand onBackdrop={backdropVariant !== null} />
+            {isElectron ? (
+              <div className="hidden items-center md:flex">
+                <HistoryNavigationButton direction="back" onBackdrop={backdropVariant !== null} />
+                <HistoryNavigationButton
+                  direction="forward"
+                  onBackdrop={backdropVariant !== null}
+                />
+              </div>
+            ) : null}
+          </div>
+          {pillLabel ? (
+            <div className="ml-1 flex h-7 items-center">
+              <Badge data-environment-identification="pill" size="sm" variant="secondary">
+                {pillLabel}
+              </Badge>
             </div>
           ) : null}
         </div>
-        {pillLabel ? (
-          <div className="ml-1 flex h-7 items-center">
-            <Badge data-environment-identification="pill" size="sm" variant="secondary">
-              {pillLabel}
-            </Badge>
-          </div>
-        ) : null}
+      </div>
+      <div className="px-2 pb-1.5">
+        <SidebarStudioSwitch mode={studioMode} />
       </div>
     </div>
   );
@@ -143,7 +141,7 @@ export function SidebarBrandWidthProbe({
       ref={observeWidth}
     >
       <div className="ml-[var(--workspace-titlebar-content-left)] flex gap-1">
-        <SidebarBrandMark mode="discover" onBackdrop={false} />
+        <SidebarBrandMark onBackdrop={false} />
         {isElectron ? <div className="w-[calc(2*var(--workspace-titlebar-control-size))]" /> : null}
       </div>
     </div>
@@ -194,7 +192,81 @@ function HistoryNavigationButton({
   );
 }
 
-type StudioSurfaceMode = "build" | "design" | "discover";
+type StudioSurfaceMode = "build" | "design";
+
+export function SidebarStudioSwitch({
+  mode,
+  className,
+}: {
+  mode?: StudioSurfaceMode;
+  className?: string;
+}) {
+  const gt = useGT();
+  const navigate = useNavigate();
+  const navigateToMainApp = useNavigateToMainApp();
+  const storeMode: StudioSurfaceMode = useDesignWorkspaceMode() === "design" ? "design" : "build";
+  const activeMode = mode ?? storeMode;
+  const pathname = useLocation({ select: (location) => location.pathname });
+  const isMac = isMacPlatform(navigator.platform);
+  const { isMobile, setOpenMobile } = useSidebarMobile();
+
+  const selectStudioMode = (target: StudioSurfaceMode) => {
+    if (isMobile) setOpenMobile(false);
+    setDesignWorkspaceMode(target === "design" ? "design" : "code");
+    if (isSidebarUtilityPage(pathname) || isAppModalPage(pathname)) {
+      void navigateToMainApp().catch(() => navigate({ to: "/" }));
+    }
+  };
+
+  return (
+    <div
+      role="tablist"
+      aria-label={gt`Studio mode`}
+      data-sandbox-studio-switcher=""
+      className={cn(
+        "grid grid-cols-2 items-center gap-0.5 rounded-lg border border-sidebar-border/70 bg-muted/45 p-0.5 [-webkit-app-region:no-drag]",
+        className,
+      )}
+    >
+      <button
+        type="button"
+        role="tab"
+        aria-selected={activeMode === "build"}
+        title={isMac ? `${gt`Build`} (⌘1)` : `${gt`Build`} (Ctrl+1)`}
+        onClick={() => selectStudioMode("build")}
+        className={cn(
+          "flex h-6.5 cursor-pointer items-center justify-center gap-1.5 rounded-[6px] px-2 text-xs font-medium transition-all outline-hidden focus-visible:ring-2 focus-visible:ring-ring",
+          activeMode === "build"
+            ? "bg-background text-foreground shadow-xs ring-1 ring-border/50"
+            : "text-sidebar-muted-foreground hover:text-sidebar-foreground",
+        )}
+      >
+        <Code2Icon className="size-3.5 shrink-0" />
+        <span>
+          <T>Build</T>
+        </span>
+      </button>
+      <button
+        type="button"
+        role="tab"
+        aria-selected={activeMode === "design"}
+        title={isMac ? `${gt`Design`} (⌘2)` : `${gt`Design`} (Ctrl+2)`}
+        onClick={() => selectStudioMode("design")}
+        className={cn(
+          "flex h-6.5 cursor-pointer items-center justify-center gap-1.5 rounded-[6px] px-2 text-xs font-medium transition-all outline-hidden focus-visible:ring-2 focus-visible:ring-ring",
+          activeMode === "design"
+            ? "bg-background text-foreground shadow-xs ring-1 ring-border/50"
+            : "text-sidebar-muted-foreground hover:text-sidebar-foreground",
+        )}
+      >
+        <PaletteIcon className="size-3.5 shrink-0" />
+        <span>
+          <T>Design</T>
+        </span>
+      </button>
+    </div>
+  );
+}
 
 export function SidebarBrand({
   onBackdrop,
@@ -203,79 +275,20 @@ export function SidebarBrand({
   onBackdrop: boolean;
   className?: string;
 }) {
-  const gt = useGT();
-  const navigate = useNavigate();
-  const navigateToMainApp = useNavigateToMainApp();
-  const designMode = useDesignWorkspaceMode() === "design";
-  const pathname = useLocation({ select: (location) => location.pathname });
-  const activeMode: StudioSurfaceMode =
-    pathname === "/discover" ? "discover" : designMode ? "design" : "build";
-  const isMac = isMacPlatform(navigator.platform);
-  const { isMobile, setOpenMobile } = useSidebarMobile();
-
-  const selectStudioMode = (target: StudioSurfaceMode) => {
-    if (isMobile) setOpenMobile(false);
-    if (target === "discover") {
-      if (pathname !== "/discover") {
-        void navigate({ to: "/discover" });
-      }
-      return;
-    }
-    setDesignWorkspaceMode(target === "design" ? "design" : "code");
-    if (pathname === "/discover" || isSidebarUtilityPage(pathname) || isAppModalPage(pathname)) {
-      void navigateToMainApp().catch(() => navigate({ to: "/" }));
-    }
-  };
-
   return (
-    <Menu>
-      <MenuTrigger
-        aria-label={gt`Switch Sandbox Studio workspace`}
-        data-sandbox-studio-switcher=""
-        render={
-          <button
-            type="button"
-            className={cn(
-              "relative z-10 ml-1 flex h-7 w-fit min-w-0 shrink-0 cursor-pointer items-center overflow-hidden rounded-md px-1.5 outline-hidden ring-ring transition-colors [-webkit-app-region:no-drag] focus-visible:ring-2 focus-visible:ring-inset md:ml-[var(--workspace-titlebar-content-left)]",
-              onBackdrop ? "text-white hover:bg-white/15" : "text-foreground hover:bg-accent/50",
-              className,
-            )}
-          />
-        }
-      >
-        <SidebarBrandMark mode={activeMode} onBackdrop={onBackdrop} />
-      </MenuTrigger>
-      <MenuPopup align="start" className="w-56">
-        <MenuItem onClick={() => selectStudioMode("build")}>
-          <HammerIcon className="size-4" />
-          <MenuItemLabel>{gt`Build`}</MenuItemLabel>
-          {activeMode === "build" ? <CheckIcon className="size-3.5 text-primary" /> : null}
-          <MenuShortcut>{isMac ? "⌘1" : "Ctrl+1"}</MenuShortcut>
-        </MenuItem>
-        <MenuItem onClick={() => selectStudioMode("design")}>
-          <PaletteIcon className="size-4" />
-          <MenuItemLabel>{gt`Design`}</MenuItemLabel>
-          {activeMode === "design" ? <CheckIcon className="size-3.5 text-primary" /> : null}
-          <MenuShortcut>{isMac ? "⌘⇧D" : "Ctrl+Shift+D"}</MenuShortcut>
-        </MenuItem>
-        <MenuSeparator />
-        <MenuItem onClick={() => selectStudioMode("discover")}>
-          <CompassIcon className="size-4" />
-          <MenuItemLabel>{gt`Discover`}</MenuItemLabel>
-          <Badge size="sm" variant="secondary" className="ml-1">
-            <T>Soon</T>
-          </Badge>
-          {activeMode === "discover" ? <CheckIcon className="size-3.5 text-primary" /> : null}
-          <MenuShortcut>{isMac ? "⌘3" : "Ctrl+3"}</MenuShortcut>
-        </MenuItem>
-      </MenuPopup>
-    </Menu>
+    <span
+      className={cn(
+        "relative z-10 ml-1 flex h-7 w-fit min-w-0 shrink-0 items-center overflow-hidden rounded-md px-1.5 md:ml-[var(--workspace-titlebar-content-left)]",
+        onBackdrop ? "text-white" : "text-foreground",
+        className,
+      )}
+    >
+      <SidebarBrandMark onBackdrop={onBackdrop} />
+    </span>
   );
 }
 
-function SidebarBrandMark({ mode, onBackdrop }: { mode: StudioSurfaceMode; onBackdrop: boolean }) {
-  const gt = useGT();
-  const modeLabel = mode === "build" ? gt`Build` : mode === "design" ? gt`Design` : gt`Discover`;
+function SidebarBrandMark({ onBackdrop }: { onBackdrop: boolean }) {
   return (
     <span className="inline-flex min-w-0 items-center gap-1.5 text-xs leading-none tracking-tight">
       <T3Wordmark
@@ -291,18 +304,6 @@ function SidebarBrandMark({ mode, onBackdrop }: { mode: StudioSurfaceMode; onBac
         {/* oxlint-disable-next-line t3code/no-untranslated-copy -- product wordmark */}
         {"Sandbox"}
       </span>
-      <span
-        className={cn(
-          "shrink-0 text-xs font-normal",
-          onBackdrop ? "text-white/70" : "text-muted-foreground",
-        )}
-      >
-        {modeLabel}
-      </span>
-      <ChevronDownIcon
-        className={cn("size-3 shrink-0", onBackdrop ? "text-white/60" : "text-muted-foreground/70")}
-        aria-hidden="true"
-      />
     </span>
   );
 }
