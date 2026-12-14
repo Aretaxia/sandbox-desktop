@@ -44,7 +44,7 @@ const layerElectronApp = (calls: ElectronAppCalls) =>
     systemLocale: Effect.succeed("en-US"),
     preferredSystemLanguages: Effect.succeed(["en-US"]),
     whenReady: Effect.void,
-    requestSingleInstanceLock: Effect.succeed(true),
+    requestSingleInstanceLock: () => Effect.succeed(true),
     quit: Effect.void,
     exit: () => Effect.void,
     relaunch: () => Effect.void,
@@ -200,9 +200,9 @@ describe("DesktopAppIdentity", () => {
 
         const runtimeName = calls.setName[0];
         assert.isDefined(runtimeName);
-        assert.equal(runtimeName, `Sandbox ${stage}`);
+        assert.equal(runtimeName, `Sandbox Studio ${stage}`);
         assert.match(runtimeName.replaceAll(" ", ""), /^[!#$%&'*+\-.^_`|~0-9A-Za-z]+$/);
-        assert.equal(calls.setAboutPanelOptions[0]?.applicationName, `Sandbox (${stage})`);
+        assert.equal(calls.setAboutPanelOptions[0]?.applicationName, `Sandbox Studio (${stage})`);
       }),
       { calls, environment },
     );

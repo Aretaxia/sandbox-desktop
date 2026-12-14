@@ -1,4 +1,4 @@
-// @effect-diagnostics globalDate:off globalFetch:off - Best-effort loopback dev-server source map fetch with short TTL cache.
+// oxlint-disable effecttsgo/global-date, effecttsgo/global-fetch -- Best-effort loopback dev-server source map fetch with short TTL cache.
 const VLQ_CHARS = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
 const VLQ_LOOKUP = new Int8Array(128).fill(-1);
 for (let i = 0; i < VLQ_CHARS.length; i += 1) {

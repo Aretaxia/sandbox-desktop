@@ -90,7 +90,7 @@ const toolHandlerServices = Layer.mergeAll(
   Layer.mock(PreviewAutomationBroker)({}),
   Layer.mock(PreviewBrowser)({}),
   Layer.mock(PreviewManager)({}),
-  Layer.mock(SandboxDesignService)({}),
+  Layer.mock(SandboxDesignService)({ verifyArtboardToken: () => false }),
   Layer.mock(ServerBrowser)({}),
   Layer.mock(Workflows)({}),
   Layer.mock(ProjectCloneTracker)({}),

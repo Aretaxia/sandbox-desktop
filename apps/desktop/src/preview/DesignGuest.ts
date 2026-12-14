@@ -1,4 +1,3 @@
-// @effect-diagnostics globalDate:off globalTimers:off - Isolated Electron guest preload runs outside the Effect runtime.
 import { ipcRenderer } from "electron";
 import type {
   DesktopPreviewDesignComputedStyles,
