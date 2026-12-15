@@ -1158,7 +1158,10 @@ const modelFiles = (model: LocalModel) => [
 const totalSize = (files: readonly SpeechModelStore.ModelFile[]) =>
   files.reduce((size, file) => size + file.size, 0);
 
-const IDLE_UNLOAD_MS = 10 * 60_000;
+const LOW_MEMORY_HOST_BYTES = 8 * 1024 ** 3;
+const IDLE_UNLOAD_MS = NodeOS.totalmem() <= LOW_MEMORY_HOST_BYTES ? 3 * 60_000 : 10 * 60_000;
+const defaultSynthesisThreads = () =>
+  Math.max(1, Math.min(8, Math.floor(NodeOS.availableParallelism() / 2)));
 
 class LocalSynthesisUnknownModel extends Schema.TaggedError<LocalSynthesisUnknownModel>()(
   "LocalSynthesisUnknownModel",
@@ -1603,7 +1606,7 @@ const make = Effect.gen(function* () {
                 libraryPath,
                 backend: runtime.backend,
                 modelPath,
-                threads: Math.max(1, Math.min(8, NodeOS.availableParallelism() - 1)),
+                threads: defaultSynthesisThreads(),
                 signal: lifetime.signal,
               }),
             catch: (cause) =>
@@ -1751,7 +1754,7 @@ const make = Effect.gen(function* () {
           ...(paths.espeakPath && {
             env: { AUDIOCPP_ESPEAK_DATA: paths.espeakPath, AUDIOCPP_ESPEAK_CACHE: espeakCache },
           }),
-          threads: Math.max(1, Math.min(8, NodeOS.availableParallelism() - 1)),
+          threads: defaultSynthesisThreads(),
           signal: lifetime.signal,
         }),
       catch: (cause) =>

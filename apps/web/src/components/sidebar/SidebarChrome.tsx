@@ -8,7 +8,7 @@ import {
 } from "lucide-react";
 import type { ReactNode } from "react";
 import { T, useGT } from "gt-react";
-import { memo } from "react";
+import { memo, startTransition } from "react";
 import { useLocation, useNavigate } from "@tanstack/react-router";
 import {
   setDesignWorkspaceMode,
@@ -210,12 +210,19 @@ export function SidebarStudioSwitch({
   const isMac = isMacPlatform(navigator.platform);
   const { isMobile, setOpenMobile } = useSidebarMobile();
 
+  const preloadDesignSurface = () => {
+    void import("../design/DesignLeftSidebar");
+    void import("../design/DesignHome");
+  };
+
   const selectStudioMode = (target: StudioSurfaceMode) => {
     if (isMobile) setOpenMobile(false);
-    setDesignWorkspaceMode(target === "design" ? "design" : "code");
-    if (isSidebarUtilityPage(pathname) || isAppModalPage(pathname)) {
-      void navigateToMainApp().catch(() => navigate({ to: "/" }));
-    }
+    startTransition(() => {
+      setDesignWorkspaceMode(target === "design" ? "design" : "code");
+      if (isSidebarUtilityPage(pathname) || isAppModalPage(pathname)) {
+        void navigateToMainApp().catch(() => navigate({ to: "/" }));
+      }
+    });
   };
 
   return (
@@ -251,6 +258,8 @@ export function SidebarStudioSwitch({
         role="tab"
         aria-selected={activeMode === "design"}
         title={isMac ? `${gt`Design`} (⌘2)` : `${gt`Design`} (Ctrl+2)`}
+        onPointerEnter={preloadDesignSurface}
+        onFocus={preloadDesignSurface}
         onClick={() => selectStudioMode("design")}
         className={cn(
           "flex h-6.5 cursor-pointer items-center justify-center gap-1.5 rounded-[6px] px-2 text-xs font-medium transition-all outline-hidden focus-visible:ring-2 focus-visible:ring-ring",

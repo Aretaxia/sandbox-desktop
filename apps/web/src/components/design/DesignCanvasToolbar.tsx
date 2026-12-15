@@ -38,6 +38,7 @@ import {
   useDesignInteractionMode,
   useDesignPages,
   useDesignStudioScope,
+  isDesignPrototypePreset,
   type DesignArtboardExportFormat,
 } from "@sandbox/design/react/designWorkspaceStore";
 import {
@@ -561,7 +562,8 @@ export function DesignCanvasToolbar({
       </div>
 
       <div className="flex shrink-0 items-center gap-1 [-webkit-app-region:no-drag]">
-        {activeArtboard && onSelectArtboardViewport ? (
+        {activeArtboard && isDesignPrototypePreset(activeArtboard.preset) ? null : activeArtboard &&
+          onSelectArtboardViewport ? (
           <Menu>
             <MenuTrigger
               render={

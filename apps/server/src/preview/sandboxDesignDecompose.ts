@@ -190,12 +190,23 @@ ${trimmed}
 `;
   }
   if (/<body\b[^>]*>/i.test(trimmed) && /<\/body>/i.test(trimmed)) {
+    const isPrototype =
+      input.preset === "desktop" || input.preset === "tablet" || input.preset === "mobile";
+    const hiddenRule = trimmed.includes("data-sandbox-hidden")
+      ? ""
+      : `\n  <style>[data-sandbox-hidden="true"]{display:none !important;}</style>`;
     const withMetaHead = /<meta\b[^>]*name=["']sandbox-artboard["']/i.test(trimmed)
       ? trimmed
       : trimmed.replace(
           /<head\b([^>]*)>/i,
-          `<head$1>\n  <meta name="sandbox-artboard" content="${escapeHtmlAttr(input.preset)}" />`,
+          `<head$1>\n  <meta name="sandbox-artboard" content="${escapeHtmlAttr(input.preset)}" />${hiddenRule}`,
         );
+    if (isPrototype) {
+      return withMetaHead.replace(
+        /<body\b([^>]*)>/i,
+        `<body$1 data-sandbox-artboard="true" data-artboard-kind="prototype" data-artboard-preset="${escapeHtmlAttr(input.preset)}" data-artboard-width="${input.width}" data-artboard-height="${input.height}">`,
+      );
+    }
     return withMetaHead
       .replace(
         /<body\b([^>]*)>/i,

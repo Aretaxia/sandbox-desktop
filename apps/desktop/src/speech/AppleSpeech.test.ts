@@ -99,7 +99,8 @@ describe("AppleSpeech", () => {
 
   it.effect.each([
     ["25.0.0", 0, ["en-US", "fr-FR"], 1],
-    ["24.6.0", 0, [], 0],
+    ["24.6.0", 0, ["en-US", "fr-FR"], 1],
+    ["21.6.0", 0, [], 0],
   ] as const)(
     "on Darwin %s resolves locales on helper exit %i to %j with %i probe(s) across two calls",
     ([release, exitCode, expected, probes]) => {

@@ -49,7 +49,7 @@ function subscribe(listener: () => void) {
   };
 }
 
-/** Apple Speech runs only in the desktop app on macOS 26 or later. */
+/** Apple Speech runs only in the desktop app on macOS 13 or later. */
 export function useAppleSpeechLocales() {
   return useSyncExternalStore(subscribe, readAppleSpeechLocales, () => emptyLocales);
 }

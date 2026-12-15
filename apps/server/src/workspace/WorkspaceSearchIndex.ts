@@ -2,6 +2,7 @@
 import * as NodeFS from "node:fs";
 import * as NodeFSP from "node:fs/promises";
 import * as NodeModule from "node:module";
+import * as NodeOS from "node:os";
 
 import type {
   DirItem,
@@ -59,7 +60,9 @@ const WORKSPACE_INDEX_PAGE_SIZE = WORKSPACE_INDEX_MAX_ENTRIES + 2;
 const WORKSPACE_INDEX_SCAN_TIMEOUT = "15 seconds";
 const WORKSPACE_INDEX_SCAN_TIMEOUT_MS = 15_000;
 const PASSIVE_REFRESH_INTERVAL_MS = 60_000;
-export const WORKSPACE_INDEX_IDLE_TTL = "15 minutes";
+const LOW_MEMORY_HOST_BYTES = 8 * 1024 ** 3;
+export const WORKSPACE_INDEX_IDLE_TTL =
+  NodeOS.totalmem() <= LOW_MEMORY_HOST_BYTES ? "5 minutes" : "15 minutes";
 const CONTENT_SEARCH_TIME_BUDGET_MS = 250;
 const CONTENT_SEARCH_MAX_MATCHES_PER_FILE = 100;
 const GIT_GREP_MAX_OUTPUT_BYTES = 4 * 1024 * 1024;

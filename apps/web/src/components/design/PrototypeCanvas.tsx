@@ -2,6 +2,7 @@ import {
   forwardRef,
   useCallback,
   useEffect,
+  useEffectEvent,
   useImperativeHandle,
   useMemo,
   useRef,
@@ -29,9 +30,9 @@ import {
   Undo2Icon,
 } from "lucide-react";
 
+import { observeResize } from "~/lib/observeResize";
 import { cn } from "~/lib/utils";
 import { Button } from "../ui/button";
-import { observeResize } from "~/lib/observeResize";
 
 export type PrototypeViewportId = "desktop" | "tablet" | "mobile" | "all";
 
@@ -58,7 +59,13 @@ export interface PrototypeCanvasHandle {
   applyText: (nextText: string) => void;
   reorderLayer: (direction: "up" | "down") => void;
   performLayerAction: (selector: string, action: DesignLayerActionKind) => void;
-  insertBlock: (kind: string, promptHint?: string) => void;
+  insertBlock: (
+    kind: string,
+    promptHint?: string,
+    options?: { readonly imageSrc?: string },
+  ) => void;
+  reloadIfChanged: (nextHtml: string) => void;
+  fitCanvas: () => void;
   undo: () => void;
   redo: () => void;
   getHtml: () => string;
@@ -71,7 +78,12 @@ export interface PrototypeCanvasProps {
   readonly fetchHeaders?: Readonly<Record<string, string>> | undefined;
   readonly onLayersChange: (layers: ReadonlyArray<DesignLayerNode>) => void;
   readonly onSelectionChange: (selected: DesignSelectedElement | null) => void;
-  readonly onPersistHtml: (nextHtml: string, previousHtml: string, summary: string) => void;
+  readonly onPersistHtml: (
+    nextHtml: string,
+    previousHtml: string,
+    summary: string,
+    recordHistory?: boolean,
+  ) => void;
   readonly onSendToBuild?: (html: string, artboard: DesignArtboardSummary) => void;
 }
 
@@ -103,29 +115,46 @@ function inferLayerKind(el: Element): DesignLayerKind {
 }
 
 function buildSelectorForElement(root: Element, el: Element): string {
+  if (el === root) return '[data-sandbox-artboard="true"]';
   const parts: string[] = [];
   let current: Element | null = el;
   while (current && current !== root) {
     const parent: Element | null = current.parentElement;
     if (!parent) break;
     const tag = current.tagName.toLowerCase();
-    const siblings = Array.from(parent.children).filter(
-      (child) => child.tagName.toLowerCase() === tag,
-    );
-    const index = siblings.indexOf(current) + 1;
-    parts.unshift(siblings.length > 1 ? `${tag}:nth-of-type(${index})` : tag);
+    let totalOfTag = 0;
+    let indexOfTag = 0;
+    for (const child of Array.from(parent.children)) {
+      if (child.tagName.toLowerCase() === tag) {
+        totalOfTag += 1;
+        if (child === current) indexOfTag = totalOfTag;
+      }
+    }
+    parts.unshift(totalOfTag > 1 ? `${tag}:nth-of-type(${indexOfTag})` : tag);
     current = parent;
   }
   return parts.join(" > ");
 }
 
-function collectLayers(root: Element, rootEl: Element, depth = 0): DesignLayerNode[] {
+function collectLayers(rootEl: Element, parentSelector = "", depth = 0): DesignLayerNode[] {
   if (depth > 4) return [];
-  const nodes: DesignLayerNode[] = [];
-  for (const child of Array.from(rootEl.children)) {
+  const children = Array.from(rootEl.children).filter((child) => {
     const tag = child.tagName.toLowerCase();
-    if (tag === "script" || tag === "style") continue;
-    const selector = buildSelectorForElement(root, child);
+    return tag !== "script" && tag !== "style";
+  });
+  const tagTotals = new Map<string, number>();
+  for (const child of children) {
+    const tag = child.tagName.toLowerCase();
+    tagTotals.set(tag, (tagTotals.get(tag) ?? 0) + 1);
+  }
+  const tagSeen = new Map<string, number>();
+  const nodes: DesignLayerNode[] = [];
+  for (const child of children) {
+    const tag = child.tagName.toLowerCase();
+    const nextIndex = (tagSeen.get(tag) ?? 0) + 1;
+    tagSeen.set(tag, nextIndex);
+    const segment = (tagTotals.get(tag) ?? 1) > 1 ? `${tag}:nth-of-type(${nextIndex})` : tag;
+    const selector = parentSelector ? `${parentSelector} > ${segment}` : segment;
     const text = child.textContent?.trim().replace(/\s+/g, " ") ?? "";
     const label =
       child.getAttribute("data-sandbox-block") ??
@@ -139,7 +168,7 @@ function collectLayers(root: Element, rootEl: Element, depth = 0): DesignLayerNo
       selector,
       locked: child.getAttribute("data-sandbox-locked") === "true",
       hidden: child.getAttribute("data-sandbox-hidden") === "true",
-      children: collectLayers(root, child, depth + 1),
+      children: collectLayers(child, selector, depth + 1),
     });
   }
   return nodes;
@@ -171,14 +200,28 @@ function readComputedStyles(win: Window, el: HTMLElement): DesignElementComputed
   };
 }
 
-function buildInsertMarkup(kind: string): string {
+function escapeAttr(value: string): string {
+  return value.replaceAll("&", "&amp;").replaceAll('"', "&quot;").replaceAll("<", "&lt;");
+}
+
+function buildInsertMarkup(kind: string, options?: { readonly imageSrc?: string }): string {
+  if (kind === "image" && options?.imageSrc) {
+    return `<div data-sandbox-block="image" style="max-width:1040px;margin:0 auto;padding:24px;"><img src="${escapeAttr(options.imageSrc)}" alt="Inserted image" style="display:block;max-width:100%;height:auto;border-radius:10px;" /></div>`;
+  }
   switch (kind) {
     case "heading":
       return `<h2 style="margin:0 0 12px;font-size:32px;line-height:1.15;letter-spacing:-0.02em;">Section Heading</h2>`;
     case "text":
+    case "paragraph":
       return `<p style="margin:0 0 16px;font-size:16px;line-height:1.6;color:#4b5563;">Editable paragraph copy. Double-click to update text.</p>`;
     case "button":
       return `<a href="#action" style="display:inline-flex;align-items:center;padding:10px 18px;border-radius:8px;background:#111827;color:#ffffff;font-size:14px;font-weight:600;text-decoration:none;">Button</a>`;
+    case "shape-circle":
+      return `<div data-sandbox-block="shape-circle" style="width:96px;height:96px;border-radius:9999px;background:#6366f1;margin:16px auto;"></div>`;
+    case "shape-pill":
+      return `<span data-sandbox-block="badge" style="display:inline-block;padding:6px 14px;border-radius:9999px;background:#eef2ff;color:#4f46e5;font-size:12px;font-weight:600;margin:12px 24px;">Badge</span>`;
+    case "shape-line":
+      return `<hr data-sandbox-block="divider" style="border:none;border-top:1px solid #e5e7eb;max-width:1040px;margin:24px auto;" />`;
     case "grid":
       return `<section data-sandbox-block="grid" style="max-width:1040px;margin:0 auto;padding:40px 24px;display:grid;grid-template-columns:repeat(auto-fit,minmax(220px,1fr));gap:20px;"><div style="padding:20px;border:1px solid #e5e7eb;border-radius:10px;background:#f9fafb;"><h3 style="margin:0 0 6px;font-size:16px;">Card One</h3><p style="margin:0;font-size:14px;color:#6b7280;">Feature description</p></div><div style="padding:20px;border:1px solid #e5e7eb;border-radius:10px;background:#f9fafb;"><h3 style="margin:0 0 6px;font-size:16px;">Card Two</h3><p style="margin:0;font-size:14px;color:#6b7280;">Feature description</p></div><div style="padding:20px;border:1px solid #e5e7eb;border-radius:10px;background:#f9fafb;"><h3 style="margin:0 0 6px;font-size:16px;">Card Three</h3><p style="margin:0;font-size:14px;color:#6b7280;">Feature description</p></div></section>`;
     case "nav":
@@ -198,12 +241,22 @@ function serializeIframeDocument(doc: Document): string {
   clone.querySelectorAll("[data-sandbox-proto-selected]").forEach((el) => {
     el.removeAttribute("data-sandbox-proto-selected");
   });
+  clone.querySelectorAll("[data-sandbox-proto-hover]").forEach((el) => {
+    el.removeAttribute("data-sandbox-proto-hover");
+  });
   clone.querySelectorAll("[contenteditable]").forEach((el) => {
     el.removeAttribute("contenteditable");
   });
   clone.querySelector("style[data-sandbox-proto-overlay]")?.remove();
   return `<!doctype html>\n${clone.outerHTML}\n`;
 }
+
+function resolveTargetInRoot(root: HTMLElement, selector: string): HTMLElement | null {
+  if (selector === '[data-sandbox-artboard="true"]') return root;
+  return root.querySelector<HTMLElement>(selector);
+}
+
+const SINGLE_LINE_TAGS = new Set(["h1", "h2", "h3", "h4", "h5", "h6", "a", "button", "span"]);
 
 export const PrototypeCanvas = forwardRef<PrototypeCanvasHandle, PrototypeCanvasProps>(
   function PrototypeCanvas(
@@ -243,6 +296,7 @@ export const PrototypeCanvas = forwardRef<PrototypeCanvasHandle, PrototypeCanvas
     });
     const rafIdRef = useRef<number | null>(null);
     const zoomLabelTimerRef = useRef<number | null>(null);
+    const willChangeTimerRef = useRef<number | null>(null);
     const mirrorSyncTimerRef = useRef<number | null>(null);
     const [zoomPct, setZoomPct] = useState<number>(100);
     const [spacePressed, setSpacePressed] = useState(false);
@@ -258,10 +312,23 @@ export const PrototypeCanvas = forwardRef<PrototypeCanvasHandle, PrototypeCanvas
     const futureRef = useRef<string[]>([]);
     const [historyCounts, setHistoryCounts] = useState({ past: 0, future: 0 });
 
+    const emitSelectionChange = useEffectEvent((selected: DesignSelectedElement | null) => {
+      onSelectionChange(selected);
+    });
+    const emitLayersChange = useEffectEvent((layers: ReadonlyArray<DesignLayerNode>) => {
+      onLayersChange(layers);
+    });
+    const emitPersistHtml = useEffectEvent(
+      (nextHtml: string, previousHtml: string, summary: string, recordHistory = true) => {
+        onPersistHtml(nextHtml, previousHtml, summary, recordHistory);
+      },
+    );
+
     const syncHistoryCounts = useCallback(() => {
       setHistoryCounts({ past: pastRef.current.length, future: futureRef.current.length });
     }, []);
 
+    // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- reset prototype editor state only when switching to a different artboard
     useEffect(() => {
       setViewport(initialViewportForPreset(artboard.preset));
       hasInitializedFitRef.current = false;
@@ -269,9 +336,10 @@ export const PrototypeCanvas = forwardRef<PrototypeCanvasHandle, PrototypeCanvas
       futureRef.current = [];
       syncHistoryCounts();
       selectedSelectorRef.current = null;
-      onSelectionChange(null);
-    }, [artboard.id, artboard.preset, onSelectionChange, syncHistoryCounts]);
+      emitSelectionChange(null);
+    }, [artboard.id, artboard.preset, syncHistoryCounts]);
 
+    // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- fetch prototype HTML from server when artboardUrl changes
     useEffect(() => {
       let cancelled = false;
       setLoading(true);
@@ -334,11 +402,11 @@ export const PrototypeCanvas = forwardRef<PrototypeCanvasHandle, PrototypeCanvas
           mirrorSyncTimerRef.current = window.setTimeout(() => {
             mirrorSyncTimerRef.current = null;
             setMirrorSrcDoc(nextHtml);
-          }, 180);
+          }, 320);
         }
-        onPersistHtml(nextHtml, prevHtml, summary);
+        emitPersistHtml(nextHtml, prevHtml, summary, recordUndo);
       },
-      [onPersistHtml, syncHistoryCounts],
+      [syncHistoryCounts],
     );
 
     const getDesignRoot = useCallback((): {
@@ -363,18 +431,19 @@ export const PrototypeCanvas = forwardRef<PrototypeCanvasHandle, PrototypeCanvas
         root.querySelectorAll("[data-sandbox-proto-selected]").forEach((el) => {
           el.removeAttribute("data-sandbox-proto-selected");
         });
+        root.removeAttribute("data-sandbox-proto-selected");
         selectedSelectorRef.current = selector;
         if (!selector) {
-          onSelectionChange(null);
+          emitSelectionChange(null);
           return;
         }
-        const target = root.querySelector<HTMLElement>(selector);
+        const target = resolveTargetInRoot(root, selector);
         if (!target) {
-          onSelectionChange(null);
+          emitSelectionChange(null);
           return;
         }
         target.setAttribute("data-sandbox-proto-selected", "true");
-        onSelectionChange({
+        emitSelectionChange({
           source: null,
           label: target.getAttribute("data-sandbox-block") ?? target.tagName.toLowerCase(),
           tagName: target.tagName.toLowerCase(),
@@ -384,15 +453,14 @@ export const PrototypeCanvas = forwardRef<PrototypeCanvasHandle, PrototypeCanvas
           locked: target.getAttribute("data-sandbox-locked") === "true",
           hidden: target.getAttribute("data-sandbox-hidden") === "true",
         });
-        // Ensure selection ring style exists in iframe
         if (!doc.querySelector("style[data-sandbox-proto-overlay]")) {
           const style = doc.createElement("style");
           style.setAttribute("data-sandbox-proto-overlay", "true");
-          style.textContent = `[data-sandbox-proto-selected="true"] { outline: 2px solid #6366f1 !important; outline-offset: 2px; }`;
+          style.textContent = `[data-sandbox-proto-hover="true"]{outline:1px dashed rgba(99,102,241,0.7) !important;outline-offset:1px;}[data-sandbox-proto-selected="true"]{outline:2px solid #6366f1 !important;outline-offset:2px;}`;
           doc.head.appendChild(style);
         }
       },
-      [getDesignRoot, onSelectionChange],
+      [getDesignRoot],
     );
 
     const handleUndo = useCallback(() => {
@@ -405,8 +473,8 @@ export const PrototypeCanvas = forwardRef<PrototypeCanvasHandle, PrototypeCanvas
       htmlRef.current = prev;
       setIframeSrcDoc(prev);
       setMirrorSrcDoc(prev);
-      onPersistHtml(prev, current, gt`Undo prototype edit`);
-    }, [gt, onPersistHtml, syncHistoryCounts]);
+      emitPersistHtml(prev, current, gt`Undo prototype edit`, false);
+    }, [gt, syncHistoryCounts]);
 
     const handleRedo = useCallback(() => {
       const next = futureRef.current[0];
@@ -418,202 +486,38 @@ export const PrototypeCanvas = forwardRef<PrototypeCanvasHandle, PrototypeCanvas
       htmlRef.current = next;
       setIframeSrcDoc(next);
       setMirrorSrcDoc(next);
-      onPersistHtml(next, current, gt`Redo prototype edit`);
-    }, [gt, onPersistHtml, syncHistoryCounts]);
+      emitPersistHtml(next, current, gt`Redo prototype edit`, false);
+    }, [gt, syncHistoryCounts]);
 
-    useEffect(() => {
-      const onKeyDown = (event: KeyboardEvent) => {
-        const mod = event.metaKey || event.ctrlKey;
-        if (!mod || event.key.toLowerCase() !== "z") return;
-        const active = document.activeElement;
-        if (
-          active &&
-          (active.tagName === "INPUT" ||
-            active.tagName === "TEXTAREA" ||
-            (active as HTMLElement).isContentEditable)
-        ) {
-          return;
-        }
-        event.preventDefault();
-        if (event.shiftKey) {
-          handleRedo();
-        } else {
-          handleUndo();
-        }
-      };
-      window.addEventListener("keydown", onKeyDown);
-      return () => window.removeEventListener("keydown", onKeyDown);
-    }, [handleRedo, handleUndo]);
-
-    useImperativeHandle(
-      ref,
-      () => ({
-        clearSelection: () => selectElementByRef(null),
-        selectLayer: (selector) => selectElementByRef(selector),
-        applyCss: (css) => {
-          const ctx = getDesignRoot();
-          const selector = selectedSelectorRef.current;
-          if (!ctx || !selector) return;
-          const target = ctx.root.querySelector<HTMLElement>(selector);
-          if (!target) return;
-          const prevHtml = htmlRef.current;
-          for (const [prop, val] of Object.entries(css)) {
-            target.style.setProperty(
-              prop.replace(/[A-Z]/g, (m) => `-${m.toLowerCase()}`),
-              val,
-            );
-          }
-          const nextHtml = serializeIframeDocument(ctx.doc);
-          commitHtmlMutation(nextHtml, prevHtml, gt`Update prototype style`);
-        },
-        applyText: (nextText) => {
-          const ctx = getDesignRoot();
-          const selector = selectedSelectorRef.current;
-          if (!ctx || !selector) return;
-          const target = ctx.root.querySelector<HTMLElement>(selector);
-          if (!target) return;
-          const prevHtml = htmlRef.current;
-          target.textContent = nextText;
-          const nextHtml = serializeIframeDocument(ctx.doc);
-          onLayersChange(collectLayers(ctx.root, ctx.root));
-          commitHtmlMutation(nextHtml, prevHtml, gt`Edit prototype text`);
-        },
-        reorderLayer: (direction) => {
-          const ctx = getDesignRoot();
-          const selector = selectedSelectorRef.current;
-          if (!ctx || !selector) return;
-          const target = ctx.root.querySelector<HTMLElement>(selector);
-          const parent = target?.parentElement;
-          if (!target || !parent) return;
-          const prevHtml = htmlRef.current;
-          if (direction === "up" && target.previousElementSibling) {
-            parent.insertBefore(target, target.previousElementSibling);
-          } else if (direction === "down" && target.nextElementSibling) {
-            parent.insertBefore(target.nextElementSibling, target);
-          } else {
-            return;
-          }
-          const nextHtml = serializeIframeDocument(ctx.doc);
-          onLayersChange(collectLayers(ctx.root, ctx.root));
-          commitHtmlMutation(nextHtml, prevHtml, gt`Reorder prototype block`);
-        },
-        performLayerAction: (selector, action) => {
-          const ctx = getDesignRoot();
-          if (!ctx) return;
-          const target = ctx.root.querySelector<HTMLElement>(selector);
-          if (!target) return;
-          const prevHtml = htmlRef.current;
-          if (action === "delete") {
-            target.remove();
-            selectedSelectorRef.current = null;
-            onSelectionChange(null);
-          } else if (action === "duplicate") {
-            const clone = target.cloneNode(true) as HTMLElement;
-            target.after(clone);
-          } else if (action === "hide") {
-            const isHidden = target.getAttribute("data-sandbox-hidden") === "true";
-            if (isHidden) target.removeAttribute("data-sandbox-hidden");
-            else target.setAttribute("data-sandbox-hidden", "true");
-          } else if (action === "lock") {
-            const isLocked = target.getAttribute("data-sandbox-locked") === "true";
-            if (isLocked) target.removeAttribute("data-sandbox-locked");
-            else target.setAttribute("data-sandbox-locked", "true");
-          }
-          const nextHtml = serializeIframeDocument(ctx.doc);
-          onLayersChange(collectLayers(ctx.root, ctx.root));
-          commitHtmlMutation(nextHtml, prevHtml, gt`Layer action`);
-        },
-        insertBlock: (kind) => {
-          const ctx = getDesignRoot();
-          if (!ctx) return;
-          const prevHtml = htmlRef.current;
-          ctx.root.insertAdjacentHTML("beforeend", buildInsertMarkup(kind));
-          const nextHtml = serializeIframeDocument(ctx.doc);
-          onLayersChange(collectLayers(ctx.root, ctx.root));
-          commitHtmlMutation(nextHtml, prevHtml, gt`Insert ${kind} block`);
-        },
-        undo: handleUndo,
-        redo: handleRedo,
-        getHtml: () => htmlRef.current,
-      }),
-      [
-        commitHtmlMutation,
-        getDesignRoot,
-        gt,
-        handleRedo,
-        handleUndo,
-        onLayersChange,
-        onSelectionChange,
-        selectElementByRef,
-      ],
-    );
-
-    const handleIframeLoad = useCallback(() => {
+    const deleteSelectedElement = useCallback(() => {
+      const selector = selectedSelectorRef.current;
       const ctx = getDesignRoot();
-      if (!ctx) return;
-      const { doc, root } = ctx;
-      onLayersChange(collectLayers(root, root));
-
-      if (!doc.querySelector("style[data-sandbox-proto-overlay]")) {
-        const style = doc.createElement("style");
-        style.setAttribute("data-sandbox-proto-overlay", "true");
-        style.textContent = `[data-sandbox-proto-selected="true"] { outline: 2px solid #6366f1 !important; outline-offset: 2px; }`;
-        doc.head.appendChild(style);
-      }
-
-      if (selectedSelectorRef.current) {
-        selectElementByRef(selectedSelectorRef.current);
-      }
-
-      doc.addEventListener("click", (event) => {
-        const target = event.target as HTMLElement | null;
-        if (!target || target === doc.body || target === doc.documentElement) {
-          selectElementByRef(null);
-          return;
-        }
-        if (target.tagName.toLowerCase() === "a") {
-          event.preventDefault();
-        }
-        const selector = target === root ? null : buildSelectorForElement(root, target);
-        selectElementByRef(selector);
-      });
-
-      doc.addEventListener("dblclick", (event) => {
-        const target = event.target as HTMLElement | null;
-        if (!target || target === root || target === doc.body) return;
-        if (target.getAttribute("data-sandbox-locked") === "true") return;
-        const prevHtml = serializeIframeDocument(doc);
-        target.setAttribute("contenteditable", "true");
-        target.focus();
-        const finishEdit = () => {
-          target.removeAttribute("contenteditable");
-          target.removeEventListener("blur", finishEdit);
-          const nextHtml = serializeIframeDocument(doc);
-          if (nextHtml !== prevHtml) {
-            commitHtmlMutation(nextHtml, prevHtml, gt`Edit prototype text`);
-          }
-        };
-        target.addEventListener("blur", finishEdit);
-      });
-    }, [commitHtmlMutation, getDesignRoot, gt, onLayersChange, selectElementByRef]);
-
-    const totalContentWidth = useMemo(() => {
-      if (viewport === "all") {
-        // Desktop (1440) + Tablet (768) + Mobile (390) + two 48px gaps
-        return 1440 + 768 + 390 + 96;
-      }
-      return VIEWPORT_WIDTHS[viewport];
-    }, [viewport]);
+      if (!ctx || !selector || selector === '[data-sandbox-artboard="true"]') return;
+      const target = resolveTargetInRoot(ctx.root, selector);
+      if (!target || target.getAttribute("data-sandbox-locked") === "true") return;
+      const prevHtml = htmlRef.current;
+      target.remove();
+      selectedSelectorRef.current = null;
+      emitSelectionChange(null);
+      const nextHtml = serializeIframeDocument(ctx.doc);
+      emitLayersChange(collectLayers(ctx.root));
+      commitHtmlMutation(nextHtml, prevHtml, gt`Delete prototype block`);
+    }, [commitHtmlMutation, getDesignRoot, gt]);
 
     const applyStageTransform = useCallback((syncZoomImmediate = false) => {
       const { x, y, scale } = transformRef.current;
       if (canvasWrapperRef.current) {
+        canvasWrapperRef.current.style.willChange = "transform";
         canvasWrapperRef.current.style.transform = `translate3d(${x}px, ${y}px, 0) scale(${scale})`;
-      }
-      if (stageRef.current) {
-        const gridStep = Math.max(10, 18 * scale);
-        stageRef.current.style.backgroundSize = `${gridStep}px ${gridStep}px`;
-        stageRef.current.style.backgroundPosition = `${x}px ${y}px`;
+        if (willChangeTimerRef.current !== null) {
+          window.clearTimeout(willChangeTimerRef.current);
+        }
+        willChangeTimerRef.current = window.setTimeout(() => {
+          willChangeTimerRef.current = null;
+          if (canvasWrapperRef.current) {
+            canvasWrapperRef.current.style.willChange = "auto";
+          }
+        }, 160);
       }
       if (syncZoomImmediate) {
         setZoomPct(Math.round(scale * 100));
@@ -637,6 +541,25 @@ export const PrototypeCanvas = forwardRef<PrototypeCanvasHandle, PrototypeCanvas
         });
       },
       [applyStageTransform],
+    );
+
+    const zoomAroundPoint = useCallback(
+      (nextScaleRaw: number, anchorX: number, anchorY: number, immediate = false) => {
+        const prev = transformRef.current;
+        const nextScale = Math.min(2, Math.max(0.15, nextScaleRaw));
+        const ratio = nextScale / prev.scale;
+        transformRef.current = {
+          x: anchorX - (anchorX - prev.x) * ratio,
+          y: anchorY - (anchorY - prev.y) * ratio,
+          scale: nextScale,
+        };
+        if (immediate) {
+          applyStageTransform(true);
+        } else {
+          scheduleStageTransform(false);
+        }
+      },
+      [applyStageTransform, scheduleStageTransform],
     );
 
     const fitCanvasToStage = useCallback(
@@ -664,57 +587,26 @@ export const PrototypeCanvas = forwardRef<PrototypeCanvasHandle, PrototypeCanvas
       return () => {
         if (rafIdRef.current !== null) window.cancelAnimationFrame(rafIdRef.current);
         if (zoomLabelTimerRef.current !== null) window.clearTimeout(zoomLabelTimerRef.current);
+        if (willChangeTimerRef.current !== null) window.clearTimeout(willChangeTimerRef.current);
         if (mirrorSyncTimerRef.current !== null) window.clearTimeout(mirrorSyncTimerRef.current);
       };
     }, []);
 
-    useEffect(() => {
-      const isEditable = () => {
-        const active = document.activeElement;
-        return Boolean(
-          active &&
-          (active.tagName === "INPUT" ||
-            active.tagName === "TEXTAREA" ||
-            (active as HTMLElement).isContentEditable),
-        );
-      };
-      const onKeyDown = (event: KeyboardEvent) => {
-        if (event.code === "Space" && !event.repeat && !isEditable()) {
-          setSpacePressed(true);
-        }
-      };
-      const onKeyUp = (event: KeyboardEvent) => {
-        if (event.code === "Space") {
-          setSpacePressed(false);
-          panDragRef.current = null;
-        }
-      };
-      window.addEventListener("keydown", onKeyDown);
-      window.addEventListener("keyup", onKeyUp);
-      return () => {
-        window.removeEventListener("keydown", onKeyDown);
-        window.removeEventListener("keyup", onKeyUp);
-      };
-    }, []);
-
-    const handleStageWheel = (event: React.WheelEvent<HTMLDivElement>) => {
+    const handleNativeWheel = useEffectEvent((event: WheelEvent, fromIframe = false) => {
       event.preventDefault();
+      const stage = stageRef.current;
+      if (!stage) return;
       if (event.ctrlKey || event.metaKey) {
-        const stage = stageRef.current;
-        if (!stage) return;
-        const rect = stage.getBoundingClientRect();
-        const cursorX = event.clientX - rect.left;
-        const cursorY = event.clientY - rect.top;
+        const stageRect = stage.getBoundingClientRect();
+        let cursorX = event.clientX - stageRect.left;
+        let cursorY = event.clientY - stageRect.top;
+        if (fromIframe && iframeRef.current) {
+          const frameRect = iframeRef.current.getBoundingClientRect();
+          cursorX = frameRect.left - stageRect.left + event.clientX * transformRef.current.scale;
+          cursorY = frameRect.top - stageRect.top + event.clientY * transformRef.current.scale;
+        }
         const factor = Math.exp(-event.deltaY * 0.0025);
-        const prev = transformRef.current;
-        const nextScale = Math.min(2, Math.max(0.15, prev.scale * factor));
-        const ratio = nextScale / prev.scale;
-        transformRef.current = {
-          x: cursorX - (cursorX - prev.x) * ratio,
-          y: cursorY - (cursorY - prev.y) * ratio,
-          scale: nextScale,
-        };
-        scheduleStageTransform(false);
+        zoomAroundPoint(transformRef.current.scale * factor, cursorX, cursorY, false);
       } else {
         const prev = transformRef.current;
         transformRef.current = {
@@ -724,7 +616,298 @@ export const PrototypeCanvas = forwardRef<PrototypeCanvasHandle, PrototypeCanvas
         };
         scheduleStageTransform(false);
       }
-    };
+    });
+
+    useEffect(() => {
+      const node = stageRef.current;
+      if (!node) return;
+      const listener = (event: WheelEvent) => handleNativeWheel(event, false);
+      node.addEventListener("wheel", listener, { passive: false });
+      return () => node.removeEventListener("wheel", listener);
+    }, []);
+
+    const handleShortcutKeyDown = useEffectEvent((event: KeyboardEvent, doc: Document) => {
+      const active = doc.activeElement as HTMLElement | null;
+      const isEditing = Boolean(
+        active &&
+        (active.tagName === "INPUT" || active.tagName === "TEXTAREA" || active.isContentEditable),
+      );
+      if (event.code === "Space" && !event.repeat && !isEditing) {
+        event.preventDefault();
+        setSpacePressed(true);
+        return;
+      }
+      if ((event.key === "Delete" || event.key === "Backspace") && !isEditing) {
+        if (
+          selectedSelectorRef.current &&
+          selectedSelectorRef.current !== '[data-sandbox-artboard="true"]'
+        ) {
+          event.preventDefault();
+          deleteSelectedElement();
+        }
+        return;
+      }
+      const mod = event.metaKey || event.ctrlKey;
+      if (mod && event.key.toLowerCase() === "z" && !isEditing) {
+        event.preventDefault();
+        if (event.shiftKey) handleRedo();
+        else handleUndo();
+      }
+    });
+
+    useEffect(() => {
+      const onKeyDown = (event: KeyboardEvent) => handleShortcutKeyDown(event, document);
+      const onKeyUp = (event: KeyboardEvent) => {
+        if (event.code === "Space") {
+          setSpacePressed(false);
+          panDragRef.current = null;
+        }
+      };
+      const onBlur = () => {
+        setSpacePressed(false);
+        panDragRef.current = null;
+      };
+      window.addEventListener("keydown", onKeyDown);
+      window.addEventListener("keyup", onKeyUp);
+      window.addEventListener("blur", onBlur);
+      return () => {
+        window.removeEventListener("keydown", onKeyDown);
+        window.removeEventListener("keyup", onKeyUp);
+        window.removeEventListener("blur", onBlur);
+      };
+    }, []);
+
+    useImperativeHandle(
+      ref,
+      () => ({
+        clearSelection: () => selectElementByRef(null),
+        selectLayer: (selector) => selectElementByRef(selector),
+        applyCss: (css) => {
+          const ctx = getDesignRoot();
+          const selector = selectedSelectorRef.current;
+          if (!ctx || !selector) return;
+          const target = resolveTargetInRoot(ctx.root, selector);
+          if (!target) return;
+          const prevHtml = htmlRef.current;
+          for (const [prop, val] of Object.entries(css)) {
+            target.style.setProperty(
+              prop.replace(/[A-Z]/g, (m) => `-${m.toLowerCase()}`),
+              val,
+            );
+          }
+          const nextHtml = serializeIframeDocument(ctx.doc);
+          commitHtmlMutation(nextHtml, prevHtml, gt`Update prototype style`);
+        },
+        applyText: (nextText) => {
+          const ctx = getDesignRoot();
+          const selector = selectedSelectorRef.current;
+          if (!ctx || !selector) return;
+          const target = resolveTargetInRoot(ctx.root, selector);
+          if (!target) return;
+          const prevHtml = htmlRef.current;
+          target.textContent = nextText;
+          const nextHtml = serializeIframeDocument(ctx.doc);
+          emitLayersChange(collectLayers(ctx.root));
+          commitHtmlMutation(nextHtml, prevHtml, gt`Edit prototype text`);
+        },
+        reorderLayer: (direction) => {
+          const ctx = getDesignRoot();
+          const selector = selectedSelectorRef.current;
+          if (!ctx || !selector || selector === '[data-sandbox-artboard="true"]') return;
+          const target = resolveTargetInRoot(ctx.root, selector);
+          const parent = target?.parentElement;
+          if (!target || !parent) return;
+          const prevHtml = htmlRef.current;
+          if (direction === "up" && target.previousElementSibling) {
+            parent.insertBefore(target, target.previousElementSibling);
+          } else if (direction === "down" && target.nextElementSibling) {
+            parent.insertBefore(target.nextElementSibling, target);
+          } else {
+            return;
+          }
+          const nextSelector = buildSelectorForElement(ctx.root, target);
+          selectedSelectorRef.current = nextSelector;
+          const nextHtml = serializeIframeDocument(ctx.doc);
+          emitLayersChange(collectLayers(ctx.root));
+          selectElementByRef(nextSelector);
+          commitHtmlMutation(nextHtml, prevHtml, gt`Reorder prototype block`);
+        },
+        performLayerAction: (selector, action) => {
+          const ctx = getDesignRoot();
+          if (!ctx) return;
+          const target = resolveTargetInRoot(ctx.root, selector);
+          if (!target) return;
+          const prevHtml = htmlRef.current;
+          if (action === "delete") {
+            target.remove();
+            selectedSelectorRef.current = null;
+            emitSelectionChange(null);
+          } else if (action === "duplicate") {
+            const clone = target.cloneNode(true) as HTMLElement;
+            clone.removeAttribute("data-sandbox-proto-selected");
+            clone.removeAttribute("data-sandbox-proto-hover");
+            target.after(clone);
+          } else if (action === "hide") {
+            const isHidden = target.getAttribute("data-sandbox-hidden") === "true";
+            if (isHidden) target.removeAttribute("data-sandbox-hidden");
+            else target.setAttribute("data-sandbox-hidden", "true");
+          } else if (action === "lock") {
+            const isLocked = target.getAttribute("data-sandbox-locked") === "true";
+            if (isLocked) target.removeAttribute("data-sandbox-locked");
+            else target.setAttribute("data-sandbox-locked", "true");
+          }
+          const nextHtml = serializeIframeDocument(ctx.doc);
+          emitLayersChange(collectLayers(ctx.root));
+          commitHtmlMutation(nextHtml, prevHtml, gt`Layer action`);
+        },
+        insertBlock: (kind, _promptHint, options) => {
+          const ctx = getDesignRoot();
+          if (!ctx) return;
+          const prevHtml = htmlRef.current;
+          ctx.root.insertAdjacentHTML("beforeend", buildInsertMarkup(kind, options));
+          const nextHtml = serializeIframeDocument(ctx.doc);
+          emitLayersChange(collectLayers(ctx.root));
+          commitHtmlMutation(nextHtml, prevHtml, gt`Insert ${kind} block`);
+        },
+        reloadIfChanged: (nextHtml) => {
+          const cleaned = stripRuntimeArtifacts(nextHtml);
+          if (cleaned === htmlRef.current) return;
+          htmlRef.current = cleaned;
+          setIframeSrcDoc(cleaned);
+          setMirrorSrcDoc(cleaned);
+        },
+        fitCanvas: () => fitCanvasToStage(viewport),
+        undo: handleUndo,
+        redo: handleRedo,
+        getHtml: () => htmlRef.current,
+      }),
+      [
+        commitHtmlMutation,
+        fitCanvasToStage,
+        getDesignRoot,
+        gt,
+        handleRedo,
+        handleUndo,
+        selectElementByRef,
+        viewport,
+      ],
+    );
+
+    const handleIframeLoad = useCallback(() => {
+      const ctx = getDesignRoot();
+      if (!ctx) return;
+      const { doc, win, root } = ctx;
+      emitLayersChange(collectLayers(root));
+
+      if (!doc.querySelector("style[data-sandbox-proto-overlay]")) {
+        const style = doc.createElement("style");
+        style.setAttribute("data-sandbox-proto-overlay", "true");
+        style.textContent = `[data-sandbox-proto-hover="true"]{outline:1px dashed rgba(99,102,241,0.7) !important;outline-offset:1px;}[data-sandbox-proto-selected="true"]{outline:2px solid #6366f1 !important;outline-offset:2px;}`;
+        doc.head.appendChild(style);
+      }
+
+      if (selectedSelectorRef.current) {
+        selectElementByRef(selectedSelectorRef.current);
+      }
+
+      win.addEventListener("wheel", (event) => handleNativeWheel(event, true), { passive: false });
+      win.addEventListener("keydown", (event) => handleShortcutKeyDown(event, doc));
+      win.addEventListener("keyup", (event) => {
+        if (event.code === "Space") {
+          setSpacePressed(false);
+          panDragRef.current = null;
+        }
+      });
+
+      let hoveredEl: HTMLElement | null = null;
+      doc.addEventListener("mouseover", (event) => {
+        const target = event.target as HTMLElement | null;
+        if (hoveredEl && hoveredEl !== target) {
+          hoveredEl.removeAttribute("data-sandbox-proto-hover");
+        }
+        if (target && target !== root && target !== doc.body && target !== doc.documentElement) {
+          target.setAttribute("data-sandbox-proto-hover", "true");
+          hoveredEl = target;
+        } else {
+          hoveredEl = null;
+        }
+      });
+      doc.addEventListener("mouseout", () => {
+        if (hoveredEl) {
+          hoveredEl.removeAttribute("data-sandbox-proto-hover");
+          hoveredEl = null;
+        }
+      });
+
+      doc.addEventListener("click", (event) => {
+        const target = event.target as HTMLElement | null;
+        if (!target || target === doc.documentElement) {
+          selectElementByRef(null);
+          return;
+        }
+        if (target.tagName.toLowerCase() === "a") {
+          event.preventDefault();
+        }
+        const selector =
+          target === root || target === doc.body
+            ? '[data-sandbox-artboard="true"]'
+            : buildSelectorForElement(root, target);
+        selectElementByRef(selector);
+      });
+
+      doc.addEventListener("dblclick", (event) => {
+        const target = event.target as HTMLElement | null;
+        if (!target || target === root || target === doc.body) return;
+        if (target.getAttribute("data-sandbox-locked") === "true") return;
+        const prevHtml = serializeIframeDocument(doc);
+        const originalText = target.textContent ?? "";
+        target.setAttribute("contenteditable", "true");
+        target.focus();
+
+        const cleanup = () => {
+          target.removeAttribute("contenteditable");
+          target.removeEventListener("blur", finishEdit);
+          target.removeEventListener("keydown", onEditKeyDown);
+        };
+
+        const finishEdit = () => {
+          cleanup();
+          const nextHtml = serializeIframeDocument(doc);
+          if (nextHtml !== prevHtml) {
+            emitLayersChange(collectLayers(root));
+            if (selectedSelectorRef.current) {
+              selectElementByRef(selectedSelectorRef.current);
+            }
+            commitHtmlMutation(nextHtml, prevHtml, gt`Edit prototype text`);
+          }
+        };
+
+        const onEditKeyDown = (keyEvent: KeyboardEvent) => {
+          if (keyEvent.key === "Escape") {
+            keyEvent.preventDefault();
+            target.textContent = originalText;
+            cleanup();
+          } else if (
+            keyEvent.key === "Enter" &&
+            !keyEvent.shiftKey &&
+            SINGLE_LINE_TAGS.has(target.tagName.toLowerCase())
+          ) {
+            keyEvent.preventDefault();
+            target.blur();
+          }
+        };
+
+        target.addEventListener("blur", finishEdit);
+        target.addEventListener("keydown", onEditKeyDown);
+      });
+    }, [commitHtmlMutation, getDesignRoot, gt, selectElementByRef]);
+
+    const totalContentWidth = useMemo(() => {
+      if (viewport === "all") {
+        return 1440 + 768 + 390 + 96;
+      }
+      return VIEWPORT_WIDTHS[viewport];
+    }, [viewport]);
 
     const handleStagePointerDown = (event: React.PointerEvent<HTMLDivElement>) => {
       const isBackground = event.target === event.currentTarget;
@@ -758,6 +941,16 @@ export const PrototypeCanvas = forwardRef<PrototypeCanvasHandle, PrototypeCanvas
       }
     };
 
+    const handleSwitchViewport = (nextViewport: PrototypeViewportId) => {
+      const crossingAllBoundary = (viewport === "all") !== (nextViewport === "all");
+      if (crossingAllBoundary && htmlRef.current) {
+        setIframeSrcDoc(htmlRef.current);
+        setMirrorSrcDoc(htmlRef.current);
+      }
+      setViewport(nextViewport);
+      fitCanvasToStage(nextViewport);
+    };
+
     const frameHeight = Math.max(artboard.height, 720);
 
     return (
@@ -777,10 +970,7 @@ export const PrototypeCanvas = forwardRef<PrototypeCanvasHandle, PrototypeCanvas
                 <button
                   key={item.id}
                   type="button"
-                  onClick={() => {
-                    setViewport(item.id);
-                    fitCanvasToStage(item.id);
-                  }}
+                  onClick={() => handleSwitchViewport(item.id)}
                   className={cn(
                     "inline-flex h-6 items-center gap-1 rounded px-2 text-2xs font-medium transition-colors",
                     viewport === item.id
@@ -800,13 +990,14 @@ export const PrototypeCanvas = forwardRef<PrototypeCanvasHandle, PrototypeCanvas
               <button
                 type="button"
                 aria-label={gt`Zoom out`}
-                onClick={() => {
-                  transformRef.current = {
-                    ...transformRef.current,
-                    scale: Math.max(0.15, +(transformRef.current.scale - 0.15).toFixed(2)),
-                  };
-                  applyStageTransform(true);
-                }}
+                onClick={() =>
+                  zoomAroundPoint(
+                    +(transformRef.current.scale - 0.15).toFixed(2),
+                    stageSize.width / 2,
+                    stageSize.height / 2,
+                    true,
+                  )
+                }
                 className="inline-flex size-5 items-center justify-center rounded text-muted-foreground hover:text-foreground"
               >
                 <MinusIcon className="size-3" />
@@ -823,13 +1014,14 @@ export const PrototypeCanvas = forwardRef<PrototypeCanvasHandle, PrototypeCanvas
               <button
                 type="button"
                 aria-label={gt`Zoom in`}
-                onClick={() => {
-                  transformRef.current = {
-                    ...transformRef.current,
-                    scale: Math.min(2, +(transformRef.current.scale + 0.15).toFixed(2)),
-                  };
-                  applyStageTransform(true);
-                }}
+                onClick={() =>
+                  zoomAroundPoint(
+                    +(transformRef.current.scale + 0.15).toFixed(2),
+                    stageSize.width / 2,
+                    stageSize.height / 2,
+                    true,
+                  )
+                }
                 className="inline-flex size-5 items-center justify-center rounded text-muted-foreground hover:text-foreground"
               >
                 <PlusIcon className="size-3" />
@@ -874,7 +1066,6 @@ export const PrototypeCanvas = forwardRef<PrototypeCanvasHandle, PrototypeCanvas
 
         <div
           ref={stageRef}
-          onWheel={handleStageWheel}
           onPointerDown={handleStagePointerDown}
           onPointerMove={handleStagePointerMove}
           onPointerUp={handleStagePointerUp}
@@ -885,7 +1076,7 @@ export const PrototypeCanvas = forwardRef<PrototypeCanvasHandle, PrototypeCanvas
           )}
           style={{
             backgroundImage:
-              "radial-gradient(circle, color-mix(in oklab, var(--border) 50%, transparent) 1px, transparent 1px)",
+              "radial-gradient(circle, color-mix(in oklab, var(--border) 45%, transparent) 1px, transparent 1px)",
             backgroundSize: "18px 18px",
           }}
         >
@@ -896,7 +1087,7 @@ export const PrototypeCanvas = forwardRef<PrototypeCanvasHandle, PrototypeCanvas
           ) : (
             <div
               ref={canvasWrapperRef}
-              className="absolute top-0 left-0 origin-top-left will-change-transform"
+              className="absolute top-0 left-0 origin-top-left"
               style={{
                 width: totalContentWidth,
               }}
@@ -914,7 +1105,7 @@ export const PrototypeCanvas = forwardRef<PrototypeCanvasHandle, PrototypeCanvas
                         ) : null}
                       </div>
                       <div
-                        className="overflow-hidden rounded-lg border border-border/80 bg-white shadow-xl"
+                        className="overflow-hidden rounded-lg border border-border/80 bg-white shadow-md"
                         style={{ width: frame.width, height: frameHeight }}
                       >
                         <iframe
@@ -938,7 +1129,7 @@ export const PrototypeCanvas = forwardRef<PrototypeCanvasHandle, PrototypeCanvas
                     {artboard.title} · {VIEWPORT_WIDTHS[viewport]}px
                   </div>
                   <div
-                    className="overflow-hidden rounded-lg border border-border/80 bg-white shadow-xl"
+                    className="overflow-hidden rounded-lg border border-border/80 bg-white shadow-md"
                     style={{
                       width: VIEWPORT_WIDTHS[viewport],
                       height: frameHeight,

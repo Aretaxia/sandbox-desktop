@@ -1,12 +1,14 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import {
   type DesignArtboardSummary,
   type DesignSidebarTarget,
+  isDesignPrototypePreset,
   requestDesignCreateArtboard,
   requestDesignDeleteArtboard,
   requestDesignOpenArtboard,
   requestDesignOpenLiveApp,
   requestDesignSelectTarget,
+  useDesignActiveArtboard,
   useDesignActiveHomeTargetKey,
   useDesignActiveLiveServerSummary,
   useDesignArtboards,
@@ -16,11 +18,11 @@ import { isScratchProject } from "@t3tools/client-runtime/state/projects";
 import { T, useGT } from "gt-react";
 import {
   ChevronDownIcon,
-  ChevronRightIcon,
   CopyPlusIcon,
   FrameIcon,
   GlobeIcon,
   ImageIcon,
+  LayoutTemplateIcon,
   PaletteIcon,
   PlusIcon,
   SearchIcon,
@@ -42,7 +44,7 @@ import { useEnvironmentLookups, useSortedProjectGroups } from "../CommandPalette
 import { DraftProjectName } from "../chat/DraftProjectName";
 import { ProjectFavicon } from "../ProjectFavicon";
 import { designCredentials, designEndpointUrl } from "../preview/designFetch";
-import { SidebarChromeHeader } from "../sidebar/SidebarChrome";
+import { SidebarChromeFooter, SidebarChromeHeader } from "../sidebar/SidebarChrome";
 import { SidebarHeaderIconButton } from "../sidebar/SidebarThreadHeader";
 import { SidebarContent, SidebarGroup, SidebarInput } from "../ui/sidebar";
 
@@ -79,6 +81,7 @@ export function DesignHomeSidebar() {
   >({});
 
   const activeTargetKey = useDesignActiveHomeTargetKey();
+  const activeArtboard = useDesignActiveArtboard();
   const liveServer = useDesignActiveLiveServerSummary();
   const activeArtboards = useDesignArtboards();
 
@@ -124,72 +127,66 @@ export function DesignHomeSidebar() {
     }
   };
 
+  const fetchedRootsRef = useRef<Set<string>>(new Set());
   const expandedWorkspaceRoots: string[] = [];
   for (const { group, targetProject } of projectEntries) {
     const expanded =
-      normalizedQuery.length > 0 ||
-      (!collapsedKeys.has(group.projectKey) &&
-        (group.projectKey === activeTargetKey || expandedExtraKeys.has(group.projectKey)));
+      !collapsedKeys.has(group.projectKey) &&
+      (group.projectKey === activeTargetKey || expandedExtraKeys.has(group.projectKey));
     if (expanded && targetProject.workspaceRoot) {
       expandedWorkspaceRoots.push(targetProject.workspaceRoot);
     }
   }
+  const expandedRootsKey = expandedWorkspaceRoots.join("\n");
 
-  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- loads project artboards and image assets when a project is expanded in Design sidebar
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- loads project artboards and image assets once when a project is expanded in Design sidebar
   useEffect(() => {
-    if (!environmentHttpBaseUrl || expandedWorkspaceRoots.length === 0) return;
+    if (!environmentHttpBaseUrl || !expandedRootsKey) return;
     let cancelled = false;
+    const roots = expandedRootsKey.split("\n").filter(Boolean);
     const authHeaders = bearerToken ? { Authorization: `Bearer ${bearerToken}` } : undefined;
     const fetchOpts: RequestInit = {
       method: "GET",
       credentials: designCredentials(authHeaders),
       ...(authHeaders ? { headers: authHeaders } : {}),
     };
-    for (const root of expandedWorkspaceRoots) {
+    for (const root of roots) {
+      if (fetchedRootsRef.current.has(root)) continue;
+      fetchedRootsRef.current.add(root);
       const qs = `?workspaceRoot=${encodeURIComponent(root)}`;
-      if (artboardsByWorkspace[root] === undefined) {
-        void fetch(
-          `${designEndpointUrl(environmentHttpBaseUrl, "/api/sandbox-design/artboards")}${qs}`,
-          fetchOpts,
-        )
-          .then((res) => (res.ok ? res.json() : null))
-          .then(
-            (data: { ok?: boolean; artboards?: ReadonlyArray<DesignArtboardSummary> } | null) => {
-              if (cancelled || !data?.ok || !Array.isArray(data.artboards)) return;
-              setArtboardsByWorkspace((prev) => ({
-                ...prev,
-                [root]: data.artboards ?? [],
-              }));
-            },
-          )
-          .catch(() => undefined);
-      }
-      if (assetsByWorkspace[root] === undefined) {
-        void fetch(
-          `${designEndpointUrl(environmentHttpBaseUrl, "/api/sandbox-design/assets")}${qs}`,
-          fetchOpts,
-        )
-          .then((res) => (res.ok ? res.json() : null))
-          .then((data: { ok?: boolean; assets?: ReadonlyArray<DesignSidebarAsset> } | null) => {
-            if (cancelled || !data?.ok || !Array.isArray(data.assets)) return;
-            setAssetsByWorkspace((prev) => ({
-              ...prev,
-              [root]: (data.assets ?? []).filter((item) => item.kind === "asset"),
-            }));
-          })
-          .catch(() => undefined);
-      }
+      void fetch(
+        `${designEndpointUrl(environmentHttpBaseUrl, "/api/sandbox-design/artboards")}${qs}`,
+        fetchOpts,
+      )
+        .then((res) => (res.ok ? res.json() : null))
+        .then((data: { ok?: boolean; artboards?: ReadonlyArray<DesignArtboardSummary> } | null) => {
+          if (cancelled || !data?.ok || !Array.isArray(data.artboards)) return;
+          setArtboardsByWorkspace((prev) => ({
+            ...prev,
+            [root]: data.artboards ?? [],
+          }));
+        })
+        .catch(() => {
+          fetchedRootsRef.current.delete(root);
+        });
+      void fetch(
+        `${designEndpointUrl(environmentHttpBaseUrl, "/api/sandbox-design/assets")}${qs}`,
+        fetchOpts,
+      )
+        .then((res) => (res.ok ? res.json() : null))
+        .then((data: { ok?: boolean; assets?: ReadonlyArray<DesignSidebarAsset> } | null) => {
+          if (cancelled || !data?.ok || !Array.isArray(data.assets)) return;
+          setAssetsByWorkspace((prev) => ({
+            ...prev,
+            [root]: (data.assets ?? []).filter((item) => item.kind === "asset"),
+          }));
+        })
+        .catch(() => undefined);
     }
     return () => {
       cancelled = true;
     };
-  }, [
-    artboardsByWorkspace,
-    assetsByWorkspace,
-    bearerToken,
-    environmentHttpBaseUrl,
-    expandedWorkspaceRoots,
-  ]);
+  }, [bearerToken, environmentHttpBaseUrl, expandedRootsKey]);
 
   const studioArtboards = activeArtboards.filter(
     (artboard) =>
@@ -257,304 +254,340 @@ export function DesignHomeSidebar() {
       </SidebarGroup>
 
       <SidebarContent>
-        <div className="flex flex-col gap-1 px-2 pb-4">
-          {projectEntries.map(({ group, targetProject }) => {
-            const target: DesignSidebarTarget = {
-              kind: "project",
-              projectKey: group.projectKey,
-              environmentId: targetProject.environmentId,
-              projectId: targetProject.id,
-              workspaceRoot: targetProject.workspaceRoot,
-              title: group.displayName,
-            };
-            const isSelectedProject = activeTargetKey === group.projectKey;
-            const rawArtboards = isSelectedProject
-              ? activeArtboards.filter((a) => a.scope === "project")
-              : (artboardsByWorkspace[targetProject.workspaceRoot] ?? []).filter(
-                  (a) => a.scope === "project",
-                );
-            const filteredProjectArtboards = normalizedQuery
-              ? rawArtboards.filter(
-                  (a) =>
-                    a.title.toLowerCase().includes(normalizedQuery) ||
-                    a.fileName.toLowerCase().includes(normalizedQuery),
-                )
-              : rawArtboards;
-            const projectMatchesQuery =
-              !normalizedQuery ||
-              group.displayName.toLowerCase().includes(normalizedQuery) ||
-              filteredProjectArtboards.length > 0;
-            if (!projectMatchesQuery) return null;
+        <SidebarGroup className="flex-1 pt-0 pb-4">
+          <ul className="flex flex-col gap-px">
+            {projectEntries.map(({ group, targetProject }) => {
+              const target: DesignSidebarTarget = {
+                kind: "project",
+                projectKey: group.projectKey,
+                environmentId: targetProject.environmentId,
+                projectId: targetProject.id,
+                workspaceRoot: targetProject.workspaceRoot,
+                title: group.displayName,
+              };
+              const isSelectedProject = activeTargetKey === group.projectKey;
+              const rawArtboards = isSelectedProject
+                ? activeArtboards.filter((a) => a.scope === "project")
+                : (artboardsByWorkspace[targetProject.workspaceRoot] ?? []).filter(
+                    (a) => a.scope === "project",
+                  );
+              const filteredProjectArtboards = normalizedQuery
+                ? rawArtboards.filter(
+                    (a) =>
+                      a.title.toLowerCase().includes(normalizedQuery) ||
+                      a.fileName.toLowerCase().includes(normalizedQuery),
+                  )
+                : rawArtboards;
+              const projectMatchesQuery =
+                !normalizedQuery ||
+                group.displayName.toLowerCase().includes(normalizedQuery) ||
+                filteredProjectArtboards.length > 0;
+              if (!projectMatchesQuery) return null;
 
-            const expanded = isExpanded(group.projectKey);
-            const isProjectServer =
-              liveServer !== null && liveServer.workspaceRoot === targetProject.workspaceRoot;
-            const serverRunningUrl =
-              isProjectServer && liveServer.status === "running" && liveServer.url
-                ? liveServer.url
-                : null;
+              const expanded = isExpanded(group.projectKey);
+              const isProjectServer =
+                liveServer !== null && liveServer.workspaceRoot === targetProject.workspaceRoot;
+              const serverRunningUrl =
+                isProjectServer && liveServer.status === "running" && liveServer.url
+                  ? liveServer.url
+                  : null;
 
-            return (
-              <div key={group.projectKey} className="flex flex-col">
-                <div
-                  className={cn(
-                    "group/proj flex h-7 items-center gap-1 rounded-md px-1.5 text-xs transition-colors",
-                    isSelectedProject
-                      ? "bg-accent/70 text-foreground font-medium"
-                      : "text-muted-foreground hover:bg-muted/50 hover:text-foreground",
-                  )}
-                >
-                  <button
-                    type="button"
-                    aria-label={expanded ? gt`Collapse project` : gt`Expand project`}
-                    onClick={() => toggleExpanded(group.projectKey)}
-                    className="flex size-4 shrink-0 items-center justify-center rounded text-muted-foreground/75 hover:text-foreground"
-                  >
-                    {expanded ? (
-                      <ChevronDownIcon className="size-3" />
-                    ) : (
-                      <ChevronRightIcon className="size-3" />
-                    )}
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => {
-                      requestDesignSelectTarget(target);
-                      if (!expanded) {
+              return (
+                <li key={group.projectKey} className="mt-2 list-none first:mt-0">
+                  <div className="group/project-folder relative">
+                    <button
+                      type="button"
+                      aria-expanded={expanded}
+                      onClick={() => {
+                        requestDesignSelectTarget(target);
                         toggleExpanded(group.projectKey);
-                      }
-                    }}
-                    className="flex min-w-0 flex-1 cursor-pointer items-center gap-1.5 text-left"
-                  >
-                    <ProjectFavicon project={group} className="size-3.5 shrink-0" />
-                    <span className="min-w-0 flex-1 truncate">
-                      <DraftProjectName value={group.displayName} singleLine />
+                      }}
+                      className="flex h-8 w-full cursor-pointer items-center gap-2.5 rounded-(--control-radius) px-(--sidebar-row-content-inset) text-left outline-none hover:bg-sidebar-row-hover focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
+                    >
+                      <ProjectFavicon
+                        project={group}
+                        className="pointer-events-none size-4 shrink-0"
+                      />
+                      <span className="min-w-0 flex-1 truncate text-sm font-medium text-sidebar-foreground/90">
+                        <DraftProjectName value={group.displayName} singleLine />
+                      </span>
+                      <span className="flex min-w-0 shrink-0 justify-end group-hover/project-folder:min-w-4">
+                        {!expanded && filteredProjectArtboards.length > 0 ? (
+                          <span className="text-xs tabular-nums text-sidebar-muted-foreground group-hover/project-folder:invisible">
+                            {filteredProjectArtboards.length}
+                          </span>
+                        ) : null}
+                      </span>
+                      <ChevronDownIcon
+                        aria-hidden
+                        className={cn(
+                          "size-3 shrink-0 text-sidebar-muted-foreground transition-transform",
+                          !expanded && "-rotate-90",
+                        )}
+                      />
+                    </button>
+                    <span className="absolute inset-y-0 right-6 flex items-center opacity-0 focus-within:opacity-100 group-hover/project-folder:opacity-100">
+                      <button
+                        type="button"
+                        aria-label={gt`New prototype in ${{ project: group.displayName }}`}
+                        onClick={(event) => {
+                          event.stopPropagation();
+                          requestDesignSelectTarget(target);
+                          requestDesignCreateArtboard({
+                            scope: "project",
+                            preset: "desktop",
+                            title: gt`Desktop Prototype`,
+                          });
+                        }}
+                        className="flex size-5 cursor-pointer items-center justify-center rounded text-sidebar-muted-foreground hover:bg-sidebar-row-hover hover:text-sidebar-foreground"
+                      >
+                        <PlusIcon className="size-3.5" />
+                      </button>
                     </span>
-                  </button>
+                  </div>
+
+                  {expanded ? (
+                    <div className="mt-0.5 flex flex-col gap-px">
+                      <button
+                        type="button"
+                        onClick={() => requestDesignOpenLiveApp(target)}
+                        className="flex h-8 w-full cursor-pointer items-center gap-2 rounded-(--control-radius) pr-2 pl-6 text-left text-[13px] text-sidebar-muted-foreground transition-colors hover:bg-sidebar-row-hover hover:text-sidebar-foreground"
+                      >
+                        <GlobeIcon className="size-3.5 shrink-0 text-(--sidebar-icon-color)" />
+                        <span className="truncate font-normal">
+                          <T>Live App</T>
+                        </span>
+                        <span className="ml-auto flex shrink-0 items-center gap-1 font-mono text-3xs text-sidebar-muted-foreground">
+                          {serverRunningUrl ? (
+                            <>
+                              <span className="size-1.5 rounded-full bg-success" />
+                              <span className="max-w-20 truncate">
+                                {formatShortUrl(serverRunningUrl)}
+                              </span>
+                            </>
+                          ) : isProjectServer && liveServer.status === "starting" ? (
+                            <T>Starting…</T>
+                          ) : (
+                            <T>Open</T>
+                          )}
+                        </span>
+                      </button>
+
+                      {filteredProjectArtboards.map((artboard) => {
+                        const isActive = activeArtboard?.id === artboard.id;
+                        const isProto = isDesignPrototypePreset(artboard.preset);
+                        return (
+                          <div
+                            key={artboard.id}
+                            className={cn(
+                              "group/artboard flex h-8 w-full items-center gap-1 rounded-(--control-radius) pr-1 text-[13px] transition-colors",
+                              isActive
+                                ? "bg-sidebar-row-active font-medium text-sidebar-foreground"
+                                : "text-sidebar-muted-foreground hover:bg-sidebar-row-hover hover:text-sidebar-foreground",
+                            )}
+                          >
+                            <button
+                              type="button"
+                              onClick={() => {
+                                requestDesignSelectTarget(target);
+                                requestDesignOpenArtboard(artboard);
+                              }}
+                              className="flex h-full min-w-0 flex-1 cursor-pointer items-center gap-2 pl-6 text-left"
+                            >
+                              {isProto ? (
+                                <LayoutTemplateIcon className="size-3.5 shrink-0 text-(--sidebar-icon-color)" />
+                              ) : (
+                                <FrameIcon className="size-3.5 shrink-0 text-(--sidebar-icon-color)" />
+                              )}
+                              <span className="min-w-0 flex-1 truncate">{artboard.title}</span>
+                              <span className="shrink-0 font-mono text-3xs text-sidebar-muted-foreground/75 group-hover/artboard:hidden">
+                                {artboard.width}×{artboard.height}
+                              </span>
+                            </button>
+                            <button
+                              type="button"
+                              aria-label={gt`Duplicate artboard`}
+                              onClick={() => {
+                                requestDesignSelectTarget(target);
+                                requestDesignCreateArtboard({
+                                  scope: "project",
+                                  preset: isProto
+                                    ? (artboard.preset as "desktop" | "tablet" | "mobile")
+                                    : "custom",
+                                  width: artboard.width,
+                                  height: artboard.height,
+                                  title: gt`${artboard.title} Copy`,
+                                });
+                              }}
+                              className="hidden size-5 shrink-0 items-center justify-center rounded text-sidebar-muted-foreground hover:bg-muted hover:text-foreground group-hover/artboard:flex"
+                            >
+                              <CopyPlusIcon className="size-3" />
+                            </button>
+                            <button
+                              type="button"
+                              aria-label={gt`Delete artboard`}
+                              onClick={() => {
+                                requestDesignSelectTarget(target);
+                                requestDesignDeleteArtboard(artboard);
+                                setArtboardsByWorkspace((prev) => {
+                                  const current = prev[targetProject.workspaceRoot];
+                                  if (!current) return prev;
+                                  return {
+                                    ...prev,
+                                    [targetProject.workspaceRoot]: current.filter(
+                                      (item) => item.id !== artboard.id,
+                                    ),
+                                  };
+                                });
+                              }}
+                              className="hidden size-5 shrink-0 items-center justify-center rounded text-sidebar-muted-foreground hover:bg-destructive/15 hover:text-destructive group-hover/artboard:flex"
+                            >
+                              <Trash2Icon className="size-3" />
+                            </button>
+                          </div>
+                        );
+                      })}
+
+                      {(assetsByWorkspace[targetProject.workspaceRoot] ?? [])
+                        .filter(
+                          (asset) =>
+                            asset.scope === "project" &&
+                            (!normalizedQuery ||
+                              asset.title.toLowerCase().includes(normalizedQuery) ||
+                              asset.name.toLowerCase().includes(normalizedQuery)),
+                        )
+                        .slice(0, 8)
+                        .map((asset) => (
+                          <button
+                            key={asset.id}
+                            type="button"
+                            onClick={() => {
+                              if (!environmentHttpBaseUrl) return;
+                              requestDesignSelectTarget(target);
+                              requestDesignCreateArtboard({
+                                scope: "project",
+                                preset: "custom",
+                                title: asset.title || asset.name,
+                                initialImageSrc: designEndpointUrl(
+                                  environmentHttpBaseUrl,
+                                  asset.url,
+                                ),
+                              });
+                            }}
+                            className="flex h-8 w-full cursor-pointer items-center gap-2 rounded-(--control-radius) pr-2 pl-6 text-left text-[13px] text-sidebar-muted-foreground transition-colors hover:bg-sidebar-row-hover hover:text-sidebar-foreground"
+                          >
+                            <ImageIcon className="size-3.5 shrink-0 text-(--sidebar-icon-color)" />
+                            <span className="min-w-0 flex-1 truncate">
+                              {asset.title || asset.name}
+                            </span>
+                          </button>
+                        ))}
+                    </div>
+                  ) : null}
+                </li>
+              );
+            })}
+
+            <li className="mt-2 list-none">
+              <div className="group/project-folder relative">
+                <button
+                  type="button"
+                  aria-expanded={isExpanded("__studio__")}
+                  onClick={() => {
+                    requestDesignSelectTarget(studioTarget);
+                    toggleExpanded("__studio__");
+                  }}
+                  className="flex h-8 w-full cursor-pointer items-center gap-2.5 rounded-(--control-radius) px-(--sidebar-row-content-inset) text-left outline-none hover:bg-sidebar-row-hover focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
+                >
+                  <PaletteIcon className="size-4 shrink-0 text-primary" />
+                  <span className="min-w-0 flex-1 truncate text-sm font-medium text-sidebar-foreground/90">
+                    <T>Studio</T>
+                  </span>
+                  <ChevronDownIcon
+                    aria-hidden
+                    className={cn(
+                      "size-3 shrink-0 text-sidebar-muted-foreground transition-transform",
+                      !isExpanded("__studio__") && "-rotate-90",
+                    )}
+                  />
+                </button>
+                <span className="absolute inset-y-0 right-6 flex items-center opacity-0 focus-within:opacity-100 group-hover/project-folder:opacity-100">
                   <button
                     type="button"
-                    aria-label={gt`New artboard in ${{ project: group.displayName }}`}
-                    onClick={() => {
-                      requestDesignSelectTarget(target);
+                    aria-label={gt`New Studio prototype`}
+                    onClick={(event) => {
+                      event.stopPropagation();
+                      requestDesignSelectTarget(studioTarget);
                       requestDesignCreateArtboard({
-                        scope: "project",
-                        preset: "1:1",
-                        title: gt`Untitled Artboard`,
+                        scope: "studio",
+                        preset: "desktop",
+                        title: gt`Desktop Prototype`,
                       });
                     }}
-                    className="flex size-5 shrink-0 items-center justify-center rounded text-muted-foreground opacity-0 transition-opacity hover:bg-muted hover:text-foreground group-hover/proj:opacity-100 focus-visible:opacity-100"
+                    className="flex size-5 cursor-pointer items-center justify-center rounded text-sidebar-muted-foreground hover:bg-sidebar-row-hover hover:text-sidebar-foreground"
                   >
-                    <PlusIcon className="size-3" />
+                    <PlusIcon className="size-3.5" />
                   </button>
-                </div>
-
-                {expanded ? (
-                  <div className="mt-0.5 ml-3.5 flex flex-col gap-0.5 border-l border-border/50 pl-2">
-                    <button
-                      type="button"
-                      onClick={() => requestDesignOpenLiveApp(target)}
-                      className="flex h-7 w-full cursor-pointer items-center gap-2 rounded-md px-2 text-left text-2xs text-foreground/90 transition-colors hover:bg-muted/60"
-                    >
-                      <GlobeIcon className="size-3.5 shrink-0 text-muted-foreground" />
-                      <span className="truncate font-medium">
-                        <T>Live App</T>
-                      </span>
-                      <span className="ml-auto flex shrink-0 items-center gap-1 font-mono text-3xs text-muted-foreground">
-                        {serverRunningUrl ? (
-                          <>
-                            <span className="size-1.5 rounded-full bg-success" />
-                            <span className="max-w-20 truncate">
-                              {formatShortUrl(serverRunningUrl)}
-                            </span>
-                          </>
-                        ) : isProjectServer && liveServer.status === "starting" ? (
-                          <T>Starting…</T>
-                        ) : (
-                          <T>Open</T>
-                        )}
-                      </span>
-                    </button>
-
-                    {filteredProjectArtboards.map((artboard) => (
-                      <div
-                        key={artboard.id}
-                        className="group/artboard flex h-7 w-full items-center gap-1 rounded-md pr-1 text-2xs text-muted-foreground transition-colors hover:bg-muted/60 hover:text-foreground"
-                      >
-                        <button
-                          type="button"
-                          onClick={() => {
-                            requestDesignSelectTarget(target);
-                            requestDesignOpenArtboard(artboard);
-                          }}
-                          className="flex h-full min-w-0 flex-1 cursor-pointer items-center gap-2 pl-2 text-left"
-                        >
-                          <FrameIcon className="size-3.5 shrink-0 opacity-75" />
-                          <span className="min-w-0 flex-1 truncate">{artboard.title}</span>
-                          <span className="shrink-0 font-mono text-3xs text-muted-foreground/75 group-hover/artboard:hidden">
-                            {artboard.width}×{artboard.height}
-                          </span>
-                        </button>
-                        <button
-                          type="button"
-                          aria-label={gt`Duplicate artboard`}
-                          onClick={() => {
-                            requestDesignSelectTarget(target);
-                            requestDesignCreateArtboard({
-                              scope: "project",
-                              preset: "custom",
-                              width: artboard.width,
-                              height: artboard.height,
-                              title: gt`${artboard.title} Copy`,
-                            });
-                          }}
-                          className="hidden size-5 shrink-0 items-center justify-center rounded text-muted-foreground hover:bg-muted hover:text-foreground group-hover/artboard:flex"
-                        >
-                          <CopyPlusIcon className="size-3" />
-                        </button>
-                        <button
-                          type="button"
-                          aria-label={gt`Delete artboard`}
-                          onClick={() => {
-                            requestDesignSelectTarget(target);
-                            requestDesignDeleteArtboard(artboard);
-                            setArtboardsByWorkspace((prev) => {
-                              const current = prev[targetProject.workspaceRoot];
-                              if (!current) return prev;
-                              return {
-                                ...prev,
-                                [targetProject.workspaceRoot]: current.filter(
-                                  (item) => item.id !== artboard.id,
-                                ),
-                              };
-                            });
-                          }}
-                          className="hidden size-5 shrink-0 items-center justify-center rounded text-muted-foreground hover:bg-destructive/15 hover:text-destructive group-hover/artboard:flex"
-                        >
-                          <Trash2Icon className="size-3" />
-                        </button>
-                      </div>
-                    ))}
-
-                    {(assetsByWorkspace[targetProject.workspaceRoot] ?? [])
-                      .filter(
-                        (asset) =>
-                          asset.scope === "project" &&
-                          (!normalizedQuery ||
-                            asset.title.toLowerCase().includes(normalizedQuery) ||
-                            asset.name.toLowerCase().includes(normalizedQuery)),
-                      )
-                      .slice(0, 8)
-                      .map((asset) => (
-                        <button
-                          key={asset.id}
-                          type="button"
-                          onClick={() => {
-                            if (!environmentHttpBaseUrl) return;
-                            requestDesignSelectTarget(target);
-                            requestDesignCreateArtboard({
-                              scope: "project",
-                              preset: "custom",
-                              title: asset.title || asset.name,
-                              initialImageSrc: designEndpointUrl(environmentHttpBaseUrl, asset.url),
-                            });
-                          }}
-                          className="flex h-7 w-full cursor-pointer items-center gap-2 rounded-md px-2 text-left text-2xs text-muted-foreground transition-colors hover:bg-muted/60 hover:text-foreground"
-                        >
-                          <ImageIcon className="size-3.5 shrink-0 opacity-75" />
-                          <span className="min-w-0 flex-1 truncate">
-                            {asset.title || asset.name}
-                          </span>
-                        </button>
-                      ))}
-                  </div>
-                ) : null}
-              </div>
-            );
-          })}
-
-          <div className="mt-2 flex flex-col border-t border-border/40 pt-2">
-            <div
-              className={cn(
-                "group/proj flex h-7 items-center gap-1 rounded-md px-1.5 text-xs transition-colors",
-                activeTargetKey === "__studio__"
-                  ? "bg-accent/70 text-foreground font-medium"
-                  : "text-muted-foreground hover:bg-muted/50 hover:text-foreground",
-              )}
-            >
-              <button
-                type="button"
-                aria-label={isExpanded("__studio__") ? gt`Collapse Studio` : gt`Expand Studio`}
-                onClick={() => toggleExpanded("__studio__")}
-                className="flex size-4 shrink-0 items-center justify-center rounded text-muted-foreground/75 hover:text-foreground"
-              >
-                {isExpanded("__studio__") ? (
-                  <ChevronDownIcon className="size-3" />
-                ) : (
-                  <ChevronRightIcon className="size-3" />
-                )}
-              </button>
-              <button
-                type="button"
-                onClick={() => {
-                  requestDesignSelectTarget(studioTarget);
-                  if (!isExpanded("__studio__")) {
-                    toggleExpanded("__studio__");
-                  }
-                }}
-                className="flex min-w-0 flex-1 cursor-pointer items-center gap-1.5 text-left"
-              >
-                <PaletteIcon className="size-3.5 shrink-0 text-primary" />
-                <span className="truncate">
-                  <T>Studio</T>
                 </span>
-              </button>
-              <button
-                type="button"
-                aria-label={gt`New Studio artboard`}
-                onClick={() => {
-                  requestDesignSelectTarget(studioTarget);
-                  requestDesignCreateArtboard({
-                    scope: "studio",
-                    preset: "1:1",
-                    title: gt`Untitled Artboard`,
-                  });
-                }}
-                className="flex size-5 shrink-0 items-center justify-center rounded text-muted-foreground opacity-0 transition-opacity hover:bg-muted hover:text-foreground group-hover/proj:opacity-100 focus-visible:opacity-100"
-              >
-                <PlusIcon className="size-3" />
-              </button>
-            </div>
-
-            {isExpanded("__studio__") ? (
-              <div className="mt-0.5 ml-3.5 flex flex-col gap-0.5 border-l border-border/50 pl-2">
-                {studioArtboards.length > 0 ? (
-                  studioArtboards.map((artboard) => (
-                    <button
-                      key={artboard.id}
-                      type="button"
-                      onClick={() => {
-                        requestDesignSelectTarget(studioTarget);
-                        requestDesignOpenArtboard(artboard);
-                      }}
-                      className="flex h-7 w-full cursor-pointer items-center gap-2 rounded-md px-2 text-left text-2xs text-muted-foreground transition-colors hover:bg-muted/60 hover:text-foreground"
-                    >
-                      <FrameIcon className="size-3.5 shrink-0 opacity-75" />
-                      <span className="min-w-0 flex-1 truncate">{artboard.title}</span>
-                      <span className="shrink-0 font-mono text-3xs text-muted-foreground/75">
-                        {artboard.width}×{artboard.height}
-                      </span>
-                    </button>
-                  ))
-                ) : (
-                  <span className="px-2 py-1 text-3xs text-muted-foreground/70">
-                    <T>No standalone artboards yet</T>
-                  </span>
-                )}
               </div>
-            ) : null}
-          </div>
-        </div>
+
+              {isExpanded("__studio__") ? (
+                <div className="mt-0.5 flex flex-col gap-px">
+                  {studioArtboards.length > 0 ? (
+                    studioArtboards.map((artboard) => {
+                      const isActive = activeArtboard?.id === artboard.id;
+                      const isProto = isDesignPrototypePreset(artboard.preset);
+                      return (
+                        <div
+                          key={artboard.id}
+                          className={cn(
+                            "group/item flex h-8 w-full items-center gap-1 rounded-(--control-radius) pr-1 text-[13px] transition-colors",
+                            isActive
+                              ? "bg-sidebar-row-active font-medium text-sidebar-foreground"
+                              : "text-sidebar-muted-foreground hover:bg-sidebar-row-hover hover:text-sidebar-foreground",
+                          )}
+                        >
+                          <button
+                            type="button"
+                            onClick={() => {
+                              requestDesignSelectTarget(studioTarget);
+                              requestDesignOpenArtboard(artboard);
+                            }}
+                            className="flex h-full min-w-0 flex-1 cursor-pointer items-center gap-2 pl-6 text-left"
+                          >
+                            {isProto ? (
+                              <LayoutTemplateIcon className="size-3.5 shrink-0 text-(--sidebar-icon-color)" />
+                            ) : (
+                              <FrameIcon className="size-3.5 shrink-0 text-(--sidebar-icon-color)" />
+                            )}
+                            <span className="min-w-0 flex-1 truncate">{artboard.title}</span>
+                            <span className="shrink-0 font-mono text-3xs text-sidebar-muted-foreground/75 group-hover/item:hidden">
+                              {artboard.width}×{artboard.height}
+                            </span>
+                          </button>
+                          <button
+                            type="button"
+                            aria-label={gt`Delete ${{ title: artboard.title }}`}
+                            onClick={() => requestDesignDeleteArtboard(artboard)}
+                            className="hidden size-5 shrink-0 items-center justify-center rounded text-sidebar-muted-foreground hover:bg-destructive/15 hover:text-destructive group-hover/item:flex"
+                          >
+                            <Trash2Icon className="size-3" />
+                          </button>
+                        </div>
+                      );
+                    })
+                  ) : (
+                    <span className="pl-6 py-1.5 text-xs text-sidebar-muted-foreground/70">
+                      <T>No standalone designs yet</T>
+                    </span>
+                  )}
+                </div>
+              ) : null}
+            </li>
+          </ul>
+        </SidebarGroup>
       </SidebarContent>
+      <SidebarChromeFooter isElectron={isElectron} />
     </div>
   );
 }

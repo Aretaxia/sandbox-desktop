@@ -19,21 +19,40 @@ struct AppleSpeech {
     do {
       switch (arguments.first, arguments.count) {
       case ("available", 1):
-        try write(try await AppleSpeechEngine.supportedLocales().joined(separator: ","))
+        if #available(macOS 26, *) {
+          try write(try await AppleSpeechEngine.supportedLocales().joined(separator: ","))
+        } else {
+          try write(try LegacyAppleSpeechEngine.supportedLocales().joined(separator: ","))
+        }
       case ("prepare", 2):
-        try write(try await AppleSpeechEngine.prepare(arguments[1]))
+        if #available(macOS 26, *) {
+          try write(try await AppleSpeechEngine.prepare(arguments[1]))
+        } else {
+          try write(try await LegacyAppleSpeechEngine.prepare(arguments[1]))
+        }
       case ("transcribe", 3):
-        try write(try await AppleSpeechEngine.transcribe(arguments[1], file: URL(fileURLWithPath: arguments[2])))
+        let file = URL(fileURLWithPath: arguments[2])
+        if #available(macOS 26, *) {
+          try write(try await AppleSpeechEngine.transcribe(arguments[1], file: file))
+        } else {
+          try write(try await LegacyAppleSpeechEngine.transcribe(arguments[1], file: file))
+        }
       default:
         fail(.usage, "Unknown command.")
       }
-    } catch let failure as AppleSpeechEngine.Failure {
+    } catch let failure as LegacyAppleSpeechEngine.Failure {
       switch failure {
       case .unsupportedLocale: fail(.unsupportedLocale, failure.localizedDescription)
       case .unavailable: fail(.unavailable, failure.localizedDescription)
-      case .unknownAssetStatus: fail(.failure, failure.localizedDescription)
       }
     } catch {
+      if #available(macOS 26, *), let failure = error as? AppleSpeechEngine.Failure {
+        switch failure {
+        case .unsupportedLocale: fail(.unsupportedLocale, failure.localizedDescription)
+        case .unavailable: fail(.unavailable, failure.localizedDescription)
+        case .unknownAssetStatus: fail(.failure, failure.localizedDescription)
+        }
+      }
       fail(.failure, error.localizedDescription)
     }
   }

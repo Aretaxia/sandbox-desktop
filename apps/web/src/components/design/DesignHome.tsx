@@ -262,15 +262,11 @@ export function DesignHome({
     const trimmed = promptDraft.trim();
     if (!trimmed) return;
     setPromptDraft("");
-    if (promptKind === "prototype" && target.kind === "project" && serverRunningUrl) {
-      onOpenAppUrl(serverRunningUrl);
-    } else {
-      onCreateArtboard({
-        scope: artboardScope,
-        preset: promptKind === "prototype" ? "desktop" : "1:1",
-        title: trimmed.length > 42 ? `${trimmed.slice(0, 39)}…` : trimmed,
-      });
-    }
+    onCreateArtboard({
+      scope: artboardScope,
+      preset: promptKind === "prototype" ? "desktop" : "1:1",
+      title: trimmed.length > 42 ? `${trimmed.slice(0, 39)}…` : trimmed,
+    });
     requestDesignPrompt(trimmed);
   };
 
@@ -533,7 +529,7 @@ export function DesignHome({
                 : "grid-cols-1 sm:grid-cols-2",
             )}
           >
-            <div className="flex flex-col justify-between gap-4 rounded-xl border border-border/60 bg-popover/85 p-4 shadow-sm backdrop-blur-md">
+            <div className="flex flex-col justify-between gap-4 rounded-xl border border-border/60 bg-popover/95 p-4 shadow-sm">
               <div className="flex flex-col gap-1.5">
                 <span className="inline-flex items-center gap-1.5 text-sm font-medium text-foreground">
                   <LayoutTemplateIcon className="size-4 text-primary" />
@@ -637,7 +633,7 @@ export function DesignHome({
               </div>
             </div>
             {target.kind === "project" ? (
-              <div className="flex flex-col justify-between gap-4 rounded-xl border border-border/60 bg-popover/85 p-4 shadow-sm backdrop-blur-md">
+              <div className="flex flex-col justify-between gap-4 rounded-xl border border-border/60 bg-popover/95 p-4 shadow-sm">
                 <div className="flex flex-col gap-1.5">
                   <div className="flex items-center justify-between gap-2">
                     <span className="inline-flex items-center gap-1.5 text-sm font-medium text-foreground">
@@ -747,7 +743,7 @@ export function DesignHome({
               </div>
             ) : null}
 
-            <div className="flex flex-col justify-between gap-4 rounded-xl border border-border/60 bg-popover/85 p-4 shadow-sm backdrop-blur-md">
+            <div className="flex flex-col justify-between gap-4 rounded-xl border border-border/60 bg-popover/95 p-4 shadow-sm">
               <div className="flex flex-col gap-1.5">
                 <span className="inline-flex items-center gap-1.5 text-sm font-medium text-foreground">
                   <FrameIcon className="size-4 text-primary" />
@@ -824,7 +820,7 @@ export function DesignHome({
 
           <form
             onSubmit={handleSubmitDesignPrompt}
-            className="flex w-full items-center gap-2 rounded-xl border border-border/60 bg-popover/85 px-3 py-2 shadow-sm backdrop-blur-md transition-colors focus-within:border-border"
+            className="flex w-full items-center gap-2 rounded-xl border border-border/60 bg-popover/95 px-3 py-2 shadow-sm transition-colors focus-within:border-border"
           >
             <PaletteIcon className="size-4 shrink-0 text-primary" />
             <input

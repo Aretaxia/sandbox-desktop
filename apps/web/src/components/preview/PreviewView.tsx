@@ -4500,7 +4500,11 @@ export function PreviewView({
     (elementKind: string, _promptHint?: string, options?: DesignInsertOptions) => {
       if (!designMode || showEmptyState) return;
       if (activeArtboard && prototypeCanvasRef.current) {
-        prototypeCanvasRef.current.insertBlock(elementKind, _promptHint);
+        prototypeCanvasRef.current.insertBlock(
+          elementKind,
+          _promptHint,
+          options?.imageSrc ? { imageSrc: options.imageSrc } : undefined,
+        );
         setActiveCanvasTool("select");
         recordVisualEdit({
           file: activeArtboard.fileName,
@@ -4862,6 +4866,7 @@ export function PreviewView({
       }
       if (preset === "fit") {
         fabricCanvasRef.current?.fitCanvas();
+        prototypeCanvasRef.current?.fitCanvas();
         return;
       }
       const targetArtboard = activeArtboard ?? getDesignWorkspaceState().activeArtboard;
@@ -4983,7 +4988,11 @@ export function PreviewView({
       lastServerOutcomeAtRef.current = nextOutcomeAt;
       refreshDesignDiff();
       setTimeout(() => refreshDesignLayers(), 200);
-      if (activeArtboard && environmentHttpBaseUrl && fabricCanvasRef.current) {
+      if (
+        activeArtboard &&
+        environmentHttpBaseUrl &&
+        (fabricCanvasRef.current || prototypeCanvasRef.current)
+      ) {
         const targetUrl = designEndpointUrl(environmentHttpBaseUrl, activeArtboard.url);
         void fetch(targetUrl, {
           credentials: designCredentials(designAuthHeaders),
@@ -4991,7 +5000,10 @@ export function PreviewView({
         })
           .then((res) => (res.ok ? res.text() : ""))
           .then((html) => {
-            if (html) void fabricCanvasRef.current?.reloadIfChanged(html);
+            if (html) {
+              void fabricCanvasRef.current?.reloadIfChanged(html);
+              prototypeCanvasRef.current?.reloadIfChanged(html);
+            }
           })
           .catch(() => undefined);
       }
@@ -5011,7 +5023,10 @@ export function PreviewView({
     })
       .then((res) => (res.ok ? res.text() : ""))
       .then((html) => {
-        if (html) void fabricCanvasRef.current?.reloadIfChanged(html);
+        if (html) {
+          void fabricCanvasRef.current?.reloadIfChanged(html);
+          prototypeCanvasRef.current?.reloadIfChanged(html);
+        }
       })
       .catch(() => undefined);
   }, [agentWorking, activeArtboard, environmentHttpBaseUrl, designAuthHeaders]);
@@ -5160,6 +5175,10 @@ export function PreviewView({
               }
               onRefineWithAi={handleRefineWithAi}
               onUndo={() => {
+                if (prototypeCanvasRef.current) {
+                  prototypeCanvasRef.current.undo();
+                  return;
+                }
                 const entry = popDesignUndo();
                 if (!entry) return;
                 const currentArtboard = activeArtboard ?? getDesignWorkspaceState().activeArtboard;
@@ -5193,6 +5212,10 @@ export function PreviewView({
                 );
               }}
               onRedo={() => {
+                if (prototypeCanvasRef.current) {
+                  prototypeCanvasRef.current.redo();
+                  return;
+                }
                 const entry = popDesignRedo();
                 if (!entry) return;
                 const currentArtboard = activeArtboard ?? getDesignWorkspaceState().activeArtboard;
@@ -5433,12 +5456,19 @@ export function PreviewView({
                     onFitCanvas={() => applyArtboardViewportPreset("fit")}
                     onNewArtboard={() => {
                       const current = activeArtboard ?? getDesignWorkspaceState().activeArtboard;
+                      const isProto = isDesignPrototypePreset(current?.preset);
+                      const initialHtml = isProto
+                        ? prototypeCanvasRef.current?.getHtml()
+                        : undefined;
                       void createAndOpenArtboard({
                         ...(current ? { scope: current.scope } : {}),
-                        preset: "custom",
+                        preset: isProto
+                          ? (current?.preset as "desktop" | "tablet" | "mobile")
+                          : "custom",
                         width: current?.width ?? 1080,
                         height: current?.height ?? 1080,
                         title: current ? gt`${current.title} Copy` : gt`Untitled Artboard`,
+                        ...(initialHtml ? { initialHtml } : {}),
                       });
                     }}
                   />
@@ -5471,24 +5501,29 @@ export function PreviewView({
                       fetchHeaders={designAuthHeaders}
                       onLayersChange={(layers) => setDesignLayers(layers)}
                       onSelectionChange={(selected) => setDesignSelectedElement(selected)}
-                      onPersistHtml={(nextHtml, previousHtml, summary) => {
-                        pushDesignEditHistory({
-                          summary,
-                          files: [
-                            {
-                              path: `__artboard__:${activeArtboard.fileName}`,
-                              before: previousHtml,
-                              after: nextHtml,
-                            },
-                          ],
-                        });
+                      onPersistHtml={(nextHtml, previousHtml, summary, recordHistory = true) => {
+                        if (recordHistory) {
+                          pushDesignEditHistory({
+                            summary,
+                            files: [
+                              {
+                                path: `__artboard__:${activeArtboard.fileName}`,
+                                before: previousHtml,
+                                after: nextHtml,
+                              },
+                            ],
+                          });
+                        }
                         void saveArtboardHtmlContent(activeArtboard, nextHtml);
                       }}
-                      onSendToBuild={(protoHtml, protoArtboard) => {
-                        const snippet = protoHtml.slice(0, 6000);
+                      onSendToBuild={(_protoHtml, protoArtboard) => {
+                        const fileRef =
+                          protoArtboard.scope === "project"
+                            ? `.sandbox/design/${protoArtboard.fileName}`
+                            : protoArtboard.fileName;
                         setComposerPrompt(
                           threadRef,
-                          `Build this UI prototype ("${protoArtboard.title}", ${protoArtboard.fileName}) into the app using our existing components and styling:\n\n\`\`\`html\n${snippet}\n\`\`\``,
+                          `Build the UI prototype "${protoArtboard.title}" saved at \`${fileRef}\` into the app using our existing components, layout tokens, and styling. Read the full HTML file first so nothing is missed.`,
                         );
                         setDesignWorkspaceMode("code");
                         toastManager.add({

@@ -3,6 +3,7 @@ import * as Config from "effect/Config";
 import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
 import * as Fiber from "effect/Fiber";
+import * as FileSystem from "effect/FileSystem";
 import * as Option from "effect/Option";
 import * as Ref from "effect/Ref";
 import * as Schema from "effect/Schema";
@@ -202,9 +203,23 @@ const restartOnFeatureFlagChange = Effect.fn("desktop.restartOnFeatureFlagChange
   );
 });
 
+const ensureMacSpotlightExcluded = Effect.fn("desktop.ensureMacSpotlightExcluded")(function* (
+  baseDir: string,
+  platform: NodeJS.Platform,
+) {
+  if (platform !== "darwin") return;
+  const fs = yield* FileSystem.FileSystem;
+  const environment = yield* DesktopEnvironment.DesktopEnvironment;
+  const markerPath = environment.path.join(baseDir, ".metadata_never_index");
+  if (yield* fs.exists(markerPath)) return;
+  yield* fs.makeDirectory(baseDir, { recursive: true });
+  yield* fs.writeFileString(markerPath, "");
+});
+
 const startLocalBackend = Effect.gen(function* () {
   const state = yield* DesktopState.DesktopState;
   const environment = yield* DesktopEnvironment.DesktopEnvironment;
+  yield* ensureMacSpotlightExcluded(environment.baseDir, environment.platform).pipe(Effect.ignore);
   const desktopSettings = yield* DesktopAppSettings.DesktopAppSettings;
   const desktopWindow = yield* DesktopWindow.DesktopWindow;
   yield* logBootstrapInfo("bootstrap start");

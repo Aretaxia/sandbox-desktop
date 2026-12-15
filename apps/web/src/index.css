@@ -444,6 +444,21 @@ html[data-mobile-composer-route-transition="true"]::view-transition-old(t3-mobil
   }
 }
 
+@media (prefers-reduced-transparency: reduce) {
+  :root {
+    --glass-blur: 0px !important;
+    --glass-opacity: 100% !important;
+    --glass-saturation: 1 !important;
+  }
+
+  .surface-glass,
+  .alert-glass,
+  [class*="backdrop-blur"] {
+    -webkit-backdrop-filter: none !important;
+    backdrop-filter: none !important;
+  }
+}
+
 /* A bare ::highlight rule makes every element compute a highlight style each time it restyles,
    such as a reply under the pointer during a scroll. Each rule here sits under a marker that its
    feature sets only while it paints. */

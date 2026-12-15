@@ -23,9 +23,12 @@ if (hostPlatform !== "darwin") {
   ];
   if (targets === undefined) throw new Error(`Unsupported macOS architecture: ${values.arch}`);
   const root = NodeURL.fileURLToPath(new URL("../../../native/apple-speech/", import.meta.url));
-  const sources = ["AppleSpeech.swift", "AppleSpeechEngine.swift"].map((file) =>
-    NodePath.resolve(root, file),
-  );
+  const sources = [
+    "AppleSpeech.swift",
+    "AppleSpeechEngine.swift",
+    "LegacyAppleSpeechEngine.swift",
+  ].map((file) => NodePath.resolve(root, file));
+  const infoPlist = NodePath.resolve(root, "Info.plist");
   const output = values.output ?? NodePath.resolve(root, "build", values.arch, "t3-apple-speech");
   let current = false;
   try {
@@ -33,6 +36,7 @@ if (hostPlatform !== "darwin") {
       NodeFS.statSync(output).mtimeMs >=
       Math.max(
         ...sources.map((source) => NodeFS.statSync(source).mtimeMs),
+        NodeFS.statSync(infoPlist).mtimeMs,
         NodeFS.statSync(NodeURL.fileURLToPath(import.meta.url)).mtimeMs,
       );
   } catch {}
@@ -51,7 +55,15 @@ if (hostPlatform !== "darwin") {
             "5",
             "-parse-as-library",
             "-target",
-            `${target}-apple-macos26.0`,
+            `${target}-apple-macos13.0`,
+            "-Xlinker",
+            "-sectcreate",
+            "-Xlinker",
+            "__TEXT",
+            "-Xlinker",
+            "__info_plist",
+            "-Xlinker",
+            infoPlist,
             ...sources,
             "-o",
             slices[index],

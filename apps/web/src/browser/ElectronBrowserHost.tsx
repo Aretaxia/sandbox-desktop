@@ -64,9 +64,22 @@ function hostedBrowserSessions(
   );
 }
 
+function isHeadStylesheetNode(node: Node | null): boolean {
+  if (!node) return false;
+  const element = node.nodeType === Node.ELEMENT_NODE ? (node as Element) : node.parentElement;
+  if (!element) return false;
+  if (element.tagName === "STYLE") return true;
+  if (element.tagName === "LINK") {
+    return element.getAttribute("rel")?.toLowerCase().includes("stylesheet") ?? false;
+  }
+  return false;
+}
+
 function startAnnotationThemeSync(preview: DesktopPreviewBridge): () => void {
   let lastSerializedTheme = "";
+  let frameId: number | null = null;
   const syncTheme = () => {
+    frameId = null;
     const theme = readPreviewAnnotationTheme();
     const serializedTheme = JSON.stringify(theme);
     if (serializedTheme === lastSerializedTheme) return;
@@ -75,21 +88,44 @@ function startAnnotationThemeSync(preview: DesktopPreviewBridge): () => void {
       lastSerializedTheme = "";
     });
   };
+  const scheduleSync = () => {
+    if (frameId !== null) return;
+    frameId = window.requestAnimationFrame(syncTheme);
+  };
   // App services start before the first paint, when the theme styles may not be applied yet.
-  const frameId = window.requestAnimationFrame(syncTheme);
-  const observer = new MutationObserver(syncTheme);
+  scheduleSync();
+  const observer = new MutationObserver(scheduleSync);
   observer.observe(document.documentElement, {
     attributes: true,
     attributeFilter: ["class", "style"],
   });
-  const headObserver = new MutationObserver(syncTheme);
+  const headObserver = new MutationObserver((records) => {
+    for (const record of records) {
+      if (isHeadStylesheetNode(record.target)) {
+        scheduleSync();
+        return;
+      }
+      for (const node of record.addedNodes) {
+        if (isHeadStylesheetNode(node)) {
+          scheduleSync();
+          return;
+        }
+      }
+      for (const node of record.removedNodes) {
+        if (isHeadStylesheetNode(node)) {
+          scheduleSync();
+          return;
+        }
+      }
+    }
+  });
   headObserver.observe(document.head, {
     childList: true,
     subtree: true,
     characterData: true,
   });
   return () => {
-    window.cancelAnimationFrame(frameId);
+    if (frameId !== null) window.cancelAnimationFrame(frameId);
     observer.disconnect();
     headObserver.disconnect();
   };

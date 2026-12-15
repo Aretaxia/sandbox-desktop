@@ -85,8 +85,8 @@ export const layer = Layer.effect(
     const kernelRelease = yield* HostProcess.KernelRelease;
 
     let helper: string | undefined;
-    // macOS 26 is Darwin 25, the helper's minimum deployment target.
-    if (environment.platform === "darwin" && Number.parseInt(kernelRelease, 10) >= 25) {
+    // macOS 13 is Darwin 22, the helper's minimum deployment target (SpeechAnalyzer on 26+, SFSpeechRecognizer on 13-15).
+    if (environment.platform === "darwin" && Number.parseInt(kernelRelease, 10) >= 22) {
       const candidate = environment.isPackaged
         ? environment.path.join(environment.resourcesPath, "apple-speech", "t3-apple-speech")
         : environment.path.join(

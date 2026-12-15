@@ -65,7 +65,7 @@ import {
 import { Menu, MenuItem, MenuItemLabel, MenuPopup, MenuTrigger } from "~/components/ui/menu";
 import { isElectron } from "~/env";
 import { cn } from "~/lib/utils";
-import { SidebarChromeHeader } from "../sidebar/SidebarChrome";
+import { SidebarChromeFooter, SidebarChromeHeader } from "../sidebar/SidebarChrome";
 import { SidebarContent } from "../ui/sidebar";
 import { DesignHomeSidebar } from "./DesignHomeSidebar";
 
@@ -935,6 +935,7 @@ function DesignCanvasSidebar() {
           ) : null}
         </div>
       </SidebarContent>
+      <SidebarChromeFooter isElectron={isElectron} />
     </div>
   );
 }

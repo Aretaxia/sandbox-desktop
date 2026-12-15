@@ -2,6 +2,7 @@ import { useAtomValue } from "@effect/atom-react";
 import { useGT } from "gt-react";
 import * as Schema from "effect/Schema";
 import {
+  startTransition,
   Suspense,
   lazy,
   useEffect,
@@ -479,10 +480,12 @@ export function AppSidebarLayout({
       const switchTo = (target: "build" | "design") => {
         event.preventDefault();
         event.stopPropagation();
-        setDesignWorkspaceMode(target === "design" ? "design" : "code");
-        if (isSidebarUtilityPage(pathname) || isAppModalPage(pathname)) {
-          handleNavigateToMainApp();
-        }
+        startTransition(() => {
+          setDesignWorkspaceMode(target === "design" ? "design" : "code");
+          if (isSidebarUtilityPage(pathname) || isAppModalPage(pathname)) {
+            handleNavigateToMainApp();
+          }
+        });
       };
 
       if (event.shiftKey && !event.altKey && event.code === "KeyD" && !isEditableFocused()) {
@@ -490,7 +493,7 @@ export function AppSidebarLayout({
         return;
       }
 
-      if (!event.shiftKey && !isEditableFocused()) {
+      if (!event.shiftKey && !event.altKey && !isEditableFocused()) {
         if (event.code === "Digit1") {
           switchTo("build");
         } else if (event.code === "Digit2") {
@@ -566,7 +569,7 @@ export function AppSidebarLayout({
               data-app-sidebar=""
               {...sidebarArea}
               role="navigation"
-              aria-label={gt`Threads`}
+              aria-label={designMode ? gt`Design` : gt`Threads`}
               resizable={{
                 collapseOnResize: true,
                 maxWidth: sidebarMaximumWidth,
