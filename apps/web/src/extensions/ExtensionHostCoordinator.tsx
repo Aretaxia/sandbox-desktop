@@ -195,7 +195,6 @@ export function ExtensionHostCoordinator() {
       }
     }
 
-    let cancelled = false;
     for (const [extId, ext] of desiredById) {
       const nextKey = `${ext.manifest.version}:${ext.updatedAt}`;
       if (activeHandles.get(extId)?.key === nextKey) continue;
@@ -213,7 +212,7 @@ export function ExtensionHostCoordinator() {
         ...(authHeaders ? { authHeaders } : {}),
       })
         .then((cleanup) => {
-          if (cancelled || cleaned || activeHandles.get(extId)?.key !== nextKey) {
+          if (cleaned || activeHandles.get(extId)?.key !== nextKey) {
             cleanup();
             return;
           }
@@ -231,10 +230,6 @@ export function ExtensionHostCoordinator() {
           });
         });
     }
-
-    return () => {
-      cancelled = true;
-    };
   }, [extensions, gt, primaryEnvironmentId]);
 
   return null;

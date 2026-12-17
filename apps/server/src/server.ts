@@ -960,7 +960,9 @@ const layerRuntimeDependencies = layerRuntimeCoreDependencies.pipe(
   // Layers memoize by reference, so this is the same policy the settings layer reads.
   Layer.provideMerge(AnalyticsService.layer.pipe(Layer.provide(ManagedPolicy.layer))),
   Layer.provideMerge(ExtensionManagerService.layer),
-  Layer.provideMerge(ExtensionServerHost.layer),
+  Layer.provideMerge(
+    ExtensionServerHost.layer.pipe(Layer.provideMerge(ExtensionManagerService.layer)),
+  ),
   Layer.provideMerge(layerExternalLauncher),
   Layer.provideMerge(RemoteOpenTargets.layer),
   Layer.provideMerge(DirectEndpoints.layer.pipe(Layer.provide(layerServerEnvironment))),

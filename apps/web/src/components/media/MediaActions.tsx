@@ -69,7 +69,7 @@ function canReadHostMedia(environmentId: EnvironmentId | null): boolean {
   return result._tag !== "Failure" && allowsHostMedia(AsyncResult.getOrElse(result, () => null));
 }
 
-function useMediaActions(source: MediaActionSource) {
+export function useMediaActions(source: MediaActionSource) {
   const artifactActions = useExtensionArtifactActions("image");
   const hostEnvironmentId =
     source.asset &&
