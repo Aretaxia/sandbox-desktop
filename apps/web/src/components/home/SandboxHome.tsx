@@ -17,7 +17,7 @@ import {
 import { msg, T, useGT, useMessages } from "gt-react";
 import { type FormEvent, type KeyboardEvent, useRef, useState } from "react";
 
-import { ExtensionSlot, useExtensionSlotEntries } from "../../extensions/ExtensionSlot";
+import { useExtensionSlotEntries } from "../../extensions/ExtensionSlot";
 import {
   openStandaloneAppWindow,
   setWorkspaceMode,
@@ -84,7 +84,12 @@ export function SandboxHome() {
   const primaryEnvironmentId = usePrimaryEnvironmentId();
   const startGeneralChat = useStartGeneralChat();
   const workspaceModeSlots = useExtensionSlotEntries("workspace-mode");
+  const homeCardSlots = useExtensionSlotEntries("home-card");
   const { installed } = useExtensionsRegistryState();
+  const workspaceExtensionIds = new Set(workspaceModeSlots.map((slot) => slot.extensionId));
+  const extraHomeCardSlots = homeCardSlots.filter(
+    (slot) => !workspaceExtensionIds.has(slot.extensionId),
+  );
 
   const [intent, setIntent] = useState("");
   const [submittingIntent, setSubmittingIntent] = useState(false);
@@ -388,7 +393,9 @@ export function SandboxHome() {
                         </div>
                       );
                     })}
-                    <ExtensionSlot kind="home-card" />
+                    {extraHomeCardSlots.map((slot) => (
+                      <div key={`${slot.extensionId}:${slot.id}`}>{slot.render({})}</div>
+                    ))}
                   </div>
                 ) : (
                   <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
@@ -424,7 +431,9 @@ export function SandboxHome() {
                         </div>
                       );
                     })}
-                    <ExtensionSlot kind="home-card" />
+                    {extraHomeCardSlots.map((slot) => (
+                      <div key={`${slot.extensionId}:${slot.id}`}>{slot.render({})}</div>
+                    ))}
                   </div>
                 )}
               </section>
