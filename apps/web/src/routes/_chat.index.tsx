@@ -13,7 +13,12 @@ import { Button } from "../components/ui/button";
 import { HostedEmptyState } from "../components/HostedEmptyState";
 import { SandboxHome } from "../components/home/SandboxHome";
 import { ExtensionSlot, useExtensionSlotEntries } from "../extensions/ExtensionSlot";
-import { useExtensionsRegistryState, useWorkspaceMode } from "../extensions/extensionRuntime";
+import { useStandaloneAppTarget } from "../extensions/standaloneApp";
+import {
+  setWorkspaceMode,
+  useExtensionsRegistryState,
+  useWorkspaceMode,
+} from "../extensions/extensionRuntime";
 import { usePrimarySettings } from "../hooks/useSettings";
 import { Empty, EmptyDescription, EmptyHeader, EmptyTitle } from "../components/ui/empty";
 import { SidebarInset } from "../components/ui/sidebar";
@@ -40,12 +45,57 @@ function ChatIndexRouteView() {
   const { environments, isReady } = useEnvironments();
   const homeViewMode = usePrimarySettings((settings) => settings.homeViewMode);
   const workspaceMode = useWorkspaceMode();
+  const standaloneTarget = useStandaloneAppTarget();
   const { installed } = useExtensionsRegistryState();
   const mainCanvasSlots = useExtensionSlotEntries("main-canvas", workspaceMode);
+  const router = useRouter();
 
   if (authGateState.status === "hosted-static") {
     if (!isReady) return null;
     if (environments.length === 0) return <HostedEmptyState />;
+  }
+
+  if (standaloneTarget) {
+    const targetExt = installed.find(
+      (ext) => ext.manifest.id === standaloneTarget.extensionId && ext.enabled,
+    );
+    const canvasSlot =
+      targetExt?.manifest.slots.find((slot) => slot.kind === "main-canvas") ??
+      targetExt?.manifest.slots.find((slot) => slot.kind === "workspace-mode");
+    if (targetExt && canvasSlot) {
+      return (
+        <SidebarInset className="relative h-dvh min-h-0 overflow-hidden overscroll-y-none">
+          <ExtensionSlot kind="main-canvas" slotId={canvasSlot.id} />
+          {standaloneTarget.standalone ? (
+            <div className="pointer-events-none fixed right-3 top-3 z-30 flex items-center gap-1.5">
+              <Button
+                size="xs"
+                variant="glass"
+                className="pointer-events-auto"
+                onClick={() => {
+                  setWorkspaceMode("code");
+                  void router.navigate({ to: "/" });
+                }}
+              >
+                <T>Open in Sandbox</T>
+              </Button>
+            </div>
+          ) : null}
+        </SidebarInset>
+      );
+    }
+    return (
+      <SidebarInset className="h-dvh min-h-0 overflow-hidden overscroll-y-none">
+        <div className="flex h-full flex-col items-center justify-center gap-3 p-6 text-center">
+          <p className="text-sm text-muted-foreground">
+            <T>This app is not installed or enabled in Sandbox yet.</T>
+          </p>
+          <Button size="sm" onClick={() => void router.navigate({ to: "/discover" })}>
+            <T>Open Discover</T>
+          </Button>
+        </div>
+      </SidebarInset>
+    );
   }
 
   if (workspaceMode !== "code") {

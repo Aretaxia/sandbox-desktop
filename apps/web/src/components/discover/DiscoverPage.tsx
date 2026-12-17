@@ -16,6 +16,7 @@ import { useNavigate } from "@tanstack/react-router";
 import {
   CheckCircle2Icon,
   CompassIcon,
+  ExternalLinkIcon,
   FolderIcon,
   GlobeIcon,
   HammerIcon,
@@ -151,6 +152,9 @@ export function DiscoverPage() {
   const toggleCommand = useAtomCommand(serverEnvironment.setExtensionEnabled, {
     reportFailure: false,
   });
+  const rollbackCommand = useAtomCommand(serverEnvironment.rollbackExtension, {
+    reportFailure: false,
+  });
 
   const [pendingReview, setPendingReview] = useState<ExtensionCatalogEntry | null>(null);
   const [customSourceKind, setCustomSourceKind] = useState<"url" | "local">("url");
@@ -241,6 +245,33 @@ export function DiscoverPage() {
         description: thrownErrorMessage(failure, formatMessage) ?? gt`Update failed.`,
       });
     }
+  };
+
+  const runRollback = async (ext: InstalledExtension) => {
+    if (!primaryEnvironmentId) return;
+    setBusyId(ext.manifest.id);
+    const result = await rollbackCommand({
+      environmentId: primaryEnvironmentId,
+      input: { id: ext.manifest.id },
+    });
+    setBusyId(null);
+    if (result._tag !== "Success") {
+      if (!isAtomCommandInterrupted(result)) {
+        const failure = squashAtomCommandFailure(result);
+        toastManager.add({
+          type: "error",
+          title: gt`Could not revert ${ext.manifest.name}`,
+          description:
+            thrownErrorMessage(failure, formatMessage) ?? gt`No earlier snapshot available.`,
+        });
+      }
+      return;
+    }
+    toastManager.add({
+      type: "success",
+      title: gt`${ext.manifest.name} reverted`,
+      description: gt`Restored snapshot ${result.value.restoredSnapshotId}.`,
+    });
   };
 
   const openExtensionWorkspace = (ext: InstalledExtension) => {
@@ -438,11 +469,30 @@ export function DiscoverPage() {
                       ) : (
                         <>
                           {modeSlot && installed.enabled ? (
-                            <Button size="sm" onClick={() => openExtensionWorkspace(installed)}>
-                              <T>
-                                Open <Var>{entry.manifest.name}</Var>
-                              </T>
-                            </Button>
+                            <>
+                              <Button size="sm" onClick={() => openExtensionWorkspace(installed)}>
+                                <T>
+                                  Open <Var>{entry.manifest.name}</Var>
+                                </T>
+                              </Button>
+                              <Button
+                                size="sm"
+                                variant="outline"
+                                onClick={() => {
+                                  window.open(
+                                    `/?app=${encodeURIComponent(installed.manifest.id)}&standalone=1`,
+                                    "_blank",
+                                    "noopener,noreferrer",
+                                  );
+                                }}
+                                title={gt`Open in standalone app window`}
+                              >
+                                <ExternalLinkIcon className="size-3.5" />
+                                <span>
+                                  <T>App Window</T>
+                                </span>
+                              </Button>
+                            </>
                           ) : null}
                           {updateState.hasUpdate ? (
                             <Button
@@ -479,6 +529,17 @@ export function DiscoverPage() {
                           >
                             {installed.enabled ? <T>Disable</T> : <T>Enable</T>}
                           </Button>
+                          {installed.malleable ? (
+                            <Button
+                              size="sm"
+                              variant="outline"
+                              disabled={!canManageExtensions || isBusy}
+                              onClick={() => void runRollback(installed)}
+                              title={gt`Revert last AI customization`}
+                            >
+                              <T>Revert</T>
+                            </Button>
+                          ) : null}
                           <Button
                             size="sm"
                             variant="ghost"
@@ -494,6 +555,17 @@ export function DiscoverPage() {
                           >
                             <RefreshCwIcon className="size-3.5" />
                           </Button>
+                          {installed.malleable ? (
+                            <Button
+                              size="sm"
+                              variant="outline"
+                              disabled={!canManageExtensions || isBusy}
+                              onClick={() => void runRollback(installed)}
+                              title={gt`Revert last AI customization`}
+                            >
+                              <T>Revert</T>
+                            </Button>
+                          ) : null}
                           <Button
                             size="sm"
                             variant="ghost"

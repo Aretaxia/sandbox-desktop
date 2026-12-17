@@ -142,7 +142,7 @@ export async function activateInstalledExtension(
     if (manifest.entry.css) {
       const cssUrl = extensionEndpointUrl(
         connection.httpBaseUrl,
-        `${assetBasePath}/${manifest.entry.css}`,
+        `${assetBasePath}/${manifest.entry.css}?v=${encodeURIComponent(extension.updatedAt)}`,
       );
       const cssRes = await fetch(cssUrl, {
         credentials: extensionCredentials(connection.authHeaders),
@@ -160,7 +160,7 @@ export async function activateInstalledExtension(
     if (manifest.entry.ui && !disposed) {
       const uiUrl = extensionEndpointUrl(
         connection.httpBaseUrl,
-        `${assetBasePath}/${manifest.entry.ui}`,
+        `${assetBasePath}/${manifest.entry.ui}?v=${encodeURIComponent(extension.updatedAt)}`,
       );
       const mod = await importExtensionModuleFromUrl(manifest.id, uiUrl, connection);
       if (disposed) {

@@ -44,6 +44,7 @@ import {
 import { BackgroundThreadAnnouncer } from "./BackgroundThreadAnnouncer";
 import { HistorySwipeNavigation } from "./HistorySwipeNavigation";
 import { ExtensionSlot, useExtensionSlotEntries } from "../extensions/ExtensionSlot";
+import { useStandaloneAppTarget } from "../extensions/standaloneApp";
 import {
   getHostHook,
   getWorkspaceMode,
@@ -443,12 +444,14 @@ export function AppSidebarLayout({
   const router = useRouter();
   const navigateToMainApp = useNavigateToMainApp();
   const workspaceMode = useWorkspaceMode();
+  const standaloneTarget = useStandaloneAppTarget();
   const designMode = workspaceMode === "design";
   const sidebarSlots = useExtensionSlotEntries("sidebar", workspaceMode);
   const hasExtensionSidebar = workspaceMode !== "code" && sidebarSlots.length > 0;
   const fullPreviewHook = getHostHook("design.isFullPreview");
   const designFullPreview = designMode && fullPreviewHook ? Boolean(fullPreviewHook()) : false;
-  const effectiveShowSidebar = showSidebar && !(designMode && designFullPreview);
+  const effectiveShowSidebar =
+    showSidebar && !standaloneTarget?.standalone && !(designMode && designFullPreview);
 
   const handleNavigateToMainApp = useEffectEvent(() => {
     void navigateToMainApp().catch(() => router.navigate({ to: "/" }));
