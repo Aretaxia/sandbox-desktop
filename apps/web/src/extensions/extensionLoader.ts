@@ -48,10 +48,19 @@ async function importViaInlineModuleScript(
   scriptEl.type = "module";
 
   const exportDefaultPattern = /\bexport\s+default\s+/;
-  if (!exportDefaultPattern.test(code)) {
-    throw new Error(`Extension "${extensionId}" module must have a default export.`);
+  const exportNamedAsDefaultPattern =
+    /\bexport\s*\{[^}]*\b([A-Za-z_$][\w$]*)\s+as\s+default\b[^}]*\}\s*;?/;
+
+  let rewritten: string;
+  if (exportDefaultPattern.test(code)) {
+    rewritten = code.replace(exportDefaultPattern, `const __sandboxExtDefaultExport__ = `);
+  } else {
+    const match = exportNamedAsDefaultPattern.exec(code);
+    if (!match?.[1]) {
+      throw new Error(`Extension "${extensionId}" module must have a default export.`);
+    }
+    rewritten = `${code}\nconst __sandboxExtDefaultExport__ = ${match[1]};`;
   }
-  const rewritten = code.replace(exportDefaultPattern, `const __sandboxExtDefaultExport__ = `);
   scriptEl.textContent = `${rewritten}\nglobalThis.__SANDBOX_EXTENSION_RUNTIME__?.registerInlineModule?.(${JSON.stringify(key)}, __sandboxExtDefaultExport__);\n`;
 
   return await new Promise<SandboxExtensionModule>((resolve, reject) => {
@@ -104,14 +113,26 @@ async function importExtensionModuleFromUrl(
   }
   const code = await response.text();
 
+  let blobError: unknown = null;
   const blobUrl = URL.createObjectURL(new Blob([code], { type: "text/javascript" }));
   try {
     const mod = normalizeLoadedModule(await import(/* @vite-ignore */ blobUrl));
     if (mod) return mod;
-  } catch {
-    // Electron desktop CSP disallows blob: scripts while allowing 'unsafe-inline'.
+  } catch (error) {
+    blobError = error;
+    // Electron desktop CSP or stricter browsers may disallow blob: module imports; fall back below.
   } finally {
     URL.revokeObjectURL(blobUrl);
+  }
+
+  const shouldFallbackToInline =
+    blobError === null ||
+    (blobError instanceof Error &&
+      /Failed to fetch dynamically imported module|Importing a module script failed|Content Security Policy|blocked/i.test(
+        blobError.message,
+      ));
+  if (!shouldFallbackToInline) {
+    throw blobError;
   }
 
   return await importViaInlineModuleScript(extensionId, code);

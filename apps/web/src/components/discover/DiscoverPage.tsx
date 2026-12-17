@@ -29,7 +29,7 @@ import {
 import { msg, T, useGT, useMessages, Var } from "gt-react";
 import { useState } from "react";
 
-import { setWorkspaceMode } from "../../extensions/extensionRuntime";
+import { openStandaloneAppWindow, setWorkspaceMode } from "../../extensions/extensionRuntime";
 import { usePrimaryEnvironmentId } from "../../state/environments";
 import { useEnvironmentQuery } from "../../state/query";
 import { serverEnvironment } from "../../state/server";
@@ -478,13 +478,7 @@ export function DiscoverPage() {
                               <Button
                                 size="sm"
                                 variant="outline"
-                                onClick={() => {
-                                  window.open(
-                                    `/?app=${encodeURIComponent(installed.manifest.id)}&standalone=1`,
-                                    "_blank",
-                                    "noopener,noreferrer",
-                                  );
-                                }}
+                                onClick={() => openStandaloneAppWindow(installed.manifest.id)}
                                 title={gt`Open in standalone app window`}
                               >
                                 <ExternalLinkIcon className="size-3.5" />

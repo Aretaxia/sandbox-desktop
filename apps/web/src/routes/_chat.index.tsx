@@ -3,7 +3,7 @@ import { RefreshIcon } from "~/components/ui/refresh-icon";
 import { deadlineAfter } from "@t3tools/client-runtime/clock";
 import { scopeProjectRef } from "@t3tools/client-runtime/environment";
 import { createFileRoute, useRouter } from "@tanstack/react-router";
-import { T, useGT } from "gt-react";
+import { T, useGT, Var } from "gt-react";
 import { useEffect, useEffectEvent, useRef, useState } from "react";
 
 import { isElectron } from "../env";
@@ -12,6 +12,7 @@ import { sortScopedProjectsForSidebar } from "../components/Sidebar.logic";
 import { Button } from "../components/ui/button";
 import { HostedEmptyState } from "../components/HostedEmptyState";
 import { SandboxHome } from "../components/home/SandboxHome";
+import { AppCanvasControls } from "../components/AppCanvasControls";
 import { ExtensionSlot, useExtensionSlotEntries } from "../extensions/ExtensionSlot";
 import { useStandaloneAppTarget } from "../extensions/standaloneApp";
 import {
@@ -46,8 +47,9 @@ function ChatIndexRouteView() {
   const homeViewMode = usePrimarySettings((settings) => settings.homeViewMode);
   const workspaceMode = useWorkspaceMode();
   const standaloneTarget = useStandaloneAppTarget();
-  const { installed } = useExtensionsRegistryState();
+  const { installed, activationErrors } = useExtensionsRegistryState();
   const mainCanvasSlots = useExtensionSlotEntries("main-canvas", workspaceMode);
+  const sidebarSlots = useExtensionSlotEntries("sidebar", workspaceMode);
   const router = useRouter();
 
   if (authGateState.status === "hosted-static") {
@@ -100,24 +102,56 @@ function ChatIndexRouteView() {
 
   if (workspaceMode !== "code") {
     if (mainCanvasSlots.length > 0) {
+      const activeSlot = mainCanvasSlots[0];
+      const activeExt = installed.find((ext) => ext.manifest.id === activeSlot?.extensionId);
+      const appLabel = activeSlot?.label ?? activeExt?.manifest.name ?? workspaceMode;
       return (
-        <SidebarInset className="h-dvh min-h-0 overflow-hidden overscroll-y-none">
+        <SidebarInset className="relative h-dvh min-h-0 overflow-hidden overscroll-y-none">
           <ExtensionSlot kind="main-canvas" slotId={workspaceMode} />
+          {sidebarSlots.length === 0 ? (
+            <AppCanvasControls extension={activeExt} appLabel={appLabel} />
+          ) : null}
         </SidebarInset>
       );
     }
-    const pendingExtensionWorkspace = installed.some(
+    const pendingExtension = installed.find(
       (ext) =>
         ext.enabled &&
         ext.manifest.slots.some(
           (slot) => slot.kind === "workspace-mode" && slot.id === workspaceMode,
         ),
     );
-    if (pendingExtensionWorkspace) {
+    if (pendingExtension) {
+      const activationError = activationErrors[pendingExtension.manifest.id];
       return (
         <SidebarInset className="h-dvh min-h-0 overflow-hidden overscroll-y-none">
-          <div className="flex h-full items-center justify-center text-xs text-muted-foreground">
-            <T>Loading workspace...</T>
+          <div className="flex h-full flex-col items-center justify-center gap-3 p-6 text-center">
+            {activationError ? (
+              <>
+                <p className="text-sm font-medium text-foreground">
+                  <T>
+                    Could not start <Var>{pendingExtension.manifest.name}</Var>
+                  </T>
+                </p>
+                <p className="max-w-md font-mono text-xs text-muted-foreground">
+                  {activationError}
+                </p>
+              </>
+            ) : (
+              <p className="text-xs text-muted-foreground">
+                <T>Loading workspace...</T>
+              </p>
+            )}
+            <div className="flex items-center gap-2">
+              <Button size="sm" variant="outline" onClick={() => setWorkspaceMode("code")}>
+                <T>Back to Home</T>
+              </Button>
+              {activationError ? (
+                <Button size="sm" onClick={() => void router.navigate({ to: "/discover" })}>
+                  <T>Open Discover</T>
+                </Button>
+              ) : null}
+            </div>
           </div>
         </SidebarInset>
       );

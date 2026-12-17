@@ -69,7 +69,7 @@ class ExtensionSlotBoundary extends Component<ExtensionBoundaryProps, ExtensionB
                 onClick={() => setWorkspaceMode("code")}
                 className="inline-flex h-7 cursor-pointer items-center rounded-md border border-border bg-background px-2.5 text-xs font-medium text-muted-foreground hover:bg-accent hover:text-foreground"
               >
-                <T>Switch to Build</T>
+                <T>Back to Home</T>
               </button>
             ) : null}
           </div>

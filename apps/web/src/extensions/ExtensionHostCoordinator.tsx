@@ -17,6 +17,7 @@ import { useAtomCommand } from "../state/use-atom-command";
 import { activateInstalledExtension } from "./extensionLoader";
 import {
   configureExtensionHostCallbacks,
+  setExtensionActivationError,
   setInstalledExtensionsSnapshot,
   setWorkspaceMode,
 } from "./extensionRuntime";
@@ -130,25 +131,24 @@ export function ExtensionHostCoordinator() {
           : `\n\n[Active Sandbox App: ${extensionId}]`;
         const fullPrompt = `${prompt}${contextBlock}`;
         setWorkspaceMode("code");
-        const activeProjects = projects.filter((p) => p.archivedAt == null);
-        const preferred =
-          activeProjects.find((p) => connected.includes(p.environmentId)) ?? activeProjects[0];
-        if (preferred) {
-          const opened = await handleNewThread(
-            scopeProjectRef(preferred.environmentId, preferred.id),
-            { prompt: fullPrompt },
-          );
-          if (opened !== null) return;
-        }
         const scratchEnvId = scratchEnvironmentId(primaryEnvironmentId);
         if (scratchEnvId) {
           const scratchProject = await openScratchProject(scratchEnvId);
           if (scratchProject) {
-            await handleNewThread(
+            const opened = await handleNewThread(
               scopeProjectRef(scratchProject.environmentId, scratchProject.id),
               { prompt: fullPrompt },
             );
+            if (opened !== null) return;
           }
+        }
+        const activeProjects = projects.filter((p) => p.archivedAt == null);
+        const preferred =
+          activeProjects.find((p) => connected.includes(p.environmentId)) ?? activeProjects[0];
+        if (preferred) {
+          await handleNewThread(scopeProjectRef(preferred.environmentId, preferred.id), {
+            prompt: fullPrompt,
+          });
         }
       },
     });
@@ -206,6 +206,7 @@ export function ExtensionHostCoordinator() {
         innerCleanup?.();
       };
       activeHandles.set(extId, { key: nextKey, cleanup: stubCleanup });
+      setExtensionActivationError(extId, null);
 
       void activateInstalledExtension(ext, {
         httpBaseUrl: connection.httpBaseUrl,
@@ -217,16 +218,19 @@ export function ExtensionHostCoordinator() {
             return;
           }
           innerCleanup = cleanup;
+          setExtensionActivationError(extId, null);
         })
         .catch((error) => {
           if (activeHandles.get(extId)?.key === nextKey) {
             activeHandles.delete(extId);
           }
+          const message = error instanceof Error ? error.message : String(error);
+          setExtensionActivationError(extId, message);
           console.error(`Failed activating extension "${extId}":`, error);
           toastManager.add({
             type: "error",
             title: gt`Could not start ${ext.manifest.name}`,
-            description: error instanceof Error ? error.message : String(error),
+            description: message,
           });
         });
     }

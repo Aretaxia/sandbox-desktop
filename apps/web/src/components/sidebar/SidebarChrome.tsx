@@ -1,9 +1,15 @@
 import {
+  AppWindowIcon,
   ArrowLeftIcon,
   ArrowRightIcon,
   ChartNoAxesColumnIcon,
-  Code2Icon,
   CompassIcon,
+  ExternalLinkIcon,
+  HomeIcon,
+  MessageSquarePlusIcon,
+  NotebookPenIcon,
+  PaletteIcon,
+  PlusIcon,
   SettingsIcon,
 } from "lucide-react";
 import type { ReactNode } from "react";
@@ -12,7 +18,14 @@ import { memo, startTransition } from "react";
 import { useLocation, useNavigate } from "@tanstack/react-router";
 
 import { useExtensionSlotEntries } from "../../extensions/ExtensionSlot";
-import { setWorkspaceMode, useWorkspaceMode } from "../../extensions/extensionRuntime";
+import {
+  openStandaloneAppWindow,
+  setWorkspaceMode,
+  useExtensionsRegistryState,
+  useWorkspaceMode,
+} from "../../extensions/extensionRuntime";
+import { useStandaloneAppTarget } from "../../extensions/standaloneApp";
+import { useStartGeneralChat } from "../../hooks/useStartGeneralChat";
 
 import { useAtomValue } from "@effect/atom-react";
 import { useEnvironmentIdentificationMode } from "../../hooks/useSettings";
@@ -25,7 +38,7 @@ import {
 } from "../../navigationHistory";
 import { hasMcpFailuresAtom } from "../../state/presentation";
 import { primaryServerKeybindingsAtom } from "../../state/server";
-import { cn, isMacPlatform } from "../../lib/utils";
+import { cn } from "../../lib/utils";
 import { useIssuesSupported, usePullRequestsSupported } from "../../state/environments";
 import { T3Wordmark } from "../T3Wordmark";
 import {
@@ -47,7 +60,7 @@ import {
 import { readPullRequestListPreferences } from "../pullRequest/pullRequestListPreferences";
 import { readIssueListPreferences } from "../issue/issueListPreferences";
 import { IssueGlyph } from "../issue/issuePresentation";
-import { isAppModalPage, isSidebarUtilityPage, useNavigateToMainApp } from "./mainAppLocation";
+import { isSidebarUtilityPage, useNavigateToMainApp } from "./mainAppLocation";
 import { SidebarThreadUndoNotice } from "./SidebarThreadUndoNotice";
 import { SidebarHostPressureWarning } from "./SidebarHostPressureWarning";
 import { SidebarProviderUpdatePill } from "./SidebarProviderUpdatePill";
@@ -74,10 +87,18 @@ export const SidebarChromeHeader = memo(function SidebarChromeHeader({
       ? resolveEnvironmentIdentificationPillLabel(stageLabel)
       : null;
 
-  const studioMode = useWorkspaceMode() === "code" ? "build" : "extension";
+  const { isMobile, setOpenMobile } = useSidebarMobile();
+
+  const closeMobileSidebar = () => {
+    if (isMobile) setOpenMobile(false);
+  };
 
   const handleHomeClick = () => {
-    void navigate({ to: "/" });
+    closeMobileSidebar();
+    startTransition(() => {
+      setWorkspaceMode("code");
+      void navigate({ to: "/" });
+    });
   };
 
   return (
@@ -118,9 +139,7 @@ export const SidebarChromeHeader = memo(function SidebarChromeHeader({
           ) : null}
         </div>
       </div>
-      <div className="px-2 pb-1.5">
-        <SidebarStudioSwitch mode={studioMode} />
-      </div>
+      <SidebarSandboxNav />
     </div>
   );
 });
@@ -196,123 +215,165 @@ function HistoryNavigationButton({
   );
 }
 
-type StudioSurfaceMode = "build" | (string & {});
+function resolveSidebarAppIcon(category: string | undefined, slotId: string) {
+  if (category === "design" || slotId === "design") return PaletteIcon;
+  if (category === "writing" || slotId.includes("freewrite")) return NotebookPenIcon;
+  return AppWindowIcon;
+}
 
-export function SidebarStudioSwitch({
-  mode,
-  className,
-}: {
-  mode?: StudioSurfaceMode;
-  className?: string;
-}) {
+function SidebarSandboxNav() {
   const gt = useGT();
   const navigate = useNavigate();
-  const navigateToMainApp = useNavigateToMainApp();
   const workspaceMode = useWorkspaceMode();
   const workspaceModeSlots = useExtensionSlotEntries("workspace-mode");
-  const activeMode: StudioSurfaceMode =
-    mode ?? (workspaceMode === "code" ? "build" : workspaceMode);
+  const { installed } = useExtensionsRegistryState();
+  const standaloneTarget = useStandaloneAppTarget();
   const pathname = useLocation({ select: (location) => location.pathname });
-  const isMac = isMacPlatform(navigator.platform);
   const { isMobile, setOpenMobile } = useSidebarMobile();
+  const startGeneralChat = useStartGeneralChat();
 
-  const selectStudioMode = (target: string) => {
+  const closeMobileSidebar = () => {
     if (isMobile) setOpenMobile(false);
+  };
+
+  const openHome = () => {
+    closeMobileSidebar();
     startTransition(() => {
-      setWorkspaceMode(target === "build" ? "code" : target);
-      if (isSidebarUtilityPage(pathname) || isAppModalPage(pathname)) {
-        void navigateToMainApp().catch(() => navigate({ to: "/" }));
+      setWorkspaceMode("code");
+      if (pathname !== "/" || standaloneTarget !== null) {
+        void navigate({ to: "/" });
       }
     });
   };
 
+  const openNewChat = () => {
+    closeMobileSidebar();
+    void startGeneralChat();
+  };
+
+  const openDiscover = () => {
+    closeMobileSidebar();
+    void navigate({ to: "/discover" });
+  };
+
+  const openAppWorkspace = (slotId: string) => {
+    closeMobileSidebar();
+    startTransition(() => {
+      setWorkspaceMode(slotId);
+      if (pathname !== "/" || standaloneTarget !== null) {
+        void navigate({ to: "/" });
+      }
+    });
+  };
+
+  const isHomeActive = pathname === "/" && workspaceMode === "code" && standaloneTarget === null;
+
   return (
     <div
-      role="tablist"
-      aria-label={gt`Studio mode`}
-      data-sandbox-studio-switcher=""
-      className={cn(
-        "flex items-center gap-0.5 rounded-lg border border-sidebar-border/70 bg-muted/45 p-0.5 [-webkit-app-region:no-drag]",
-        className,
-      )}
+      data-sandbox-primary-nav=""
+      className="flex flex-col gap-2.5 px-2 pb-1 [-webkit-app-region:no-drag]"
     >
-      <SharedTooltipTrigger
-        render={
-          <button
-            type="button"
-            role="tab"
-            aria-selected={activeMode === "build"}
-            onClick={() => selectStudioMode("build")}
-            className={cn(
-              "flex h-6.5 flex-1 cursor-pointer items-center justify-center gap-1.5 rounded-md px-2 text-xs font-medium transition-all outline-hidden focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring",
-              activeMode === "build"
-                ? "bg-background text-foreground shadow-xs ring-1 ring-border/50"
-                : "text-sidebar-muted-foreground hover:text-sidebar-foreground",
-            )}
-          />
-        }
-        label={isMac ? `${gt`Build`} (⌘1)` : `${gt`Build`} (Ctrl+1)`}
-        side="bottom"
-      >
-        <Code2Icon className="size-3.5 shrink-0" />
-        <span>
-          <T>Build</T>
-        </span>
-      </SharedTooltipTrigger>
+      <SidebarMenu>
+        <SidebarMenuItem>
+          <SidebarMenuButton isActive={isHomeActive} onClick={openHome}>
+            <HomeIcon />
+            <span>
+              <T>Home</T>
+            </span>
+          </SidebarMenuButton>
+        </SidebarMenuItem>
+        <SidebarMenuItem>
+          <SidebarMenuButton onClick={openNewChat}>
+            <MessageSquarePlusIcon />
+            <span>
+              <T>New Chat</T>
+            </span>
+          </SidebarMenuButton>
+        </SidebarMenuItem>
+      </SidebarMenu>
 
-      {workspaceModeSlots.length > 0 ? (
-        workspaceModeSlots.map((slot, index) => {
-          const isSelected = activeMode === slot.id;
-          const label = slot.label ?? slot.id;
-          const shortcutHint =
-            index === 0 ? (isMac ? `${label} (⌘2)` : `${label} (Ctrl+2)`) : label;
-          return (
-            <SharedTooltipTrigger
-              key={`${slot.extensionId}:${slot.id}`}
-              render={
-                <button
-                  type="button"
-                  role="tab"
-                  aria-selected={isSelected}
-                  onClick={() => selectStudioMode(slot.id)}
-                  className={cn(
-                    "flex h-6.5 flex-1 cursor-pointer items-center justify-center gap-1.5 rounded-md px-2 text-xs font-medium transition-all outline-hidden focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring",
-                    isSelected
-                      ? "bg-background text-foreground shadow-xs ring-1 ring-border/50"
-                      : "text-sidebar-muted-foreground hover:text-sidebar-foreground",
-                  )}
-                />
-              }
-              label={shortcutHint}
-              side="bottom"
-            >
-              <span className="truncate">
-                <Var>{label}</Var>
-              </span>
-            </SharedTooltipTrigger>
-          );
-        })
-      ) : (
-        <SharedTooltipTrigger
-          render={
-            <button
-              type="button"
-              onClick={() => {
-                if (isMobile) setOpenMobile(false);
-                void navigate({ to: "/discover" });
-              }}
-              className="flex h-6.5 flex-1 cursor-pointer items-center justify-center gap-1.5 rounded-md px-2 text-xs font-medium text-sidebar-muted-foreground transition-all outline-hidden hover:text-sidebar-foreground focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
-            />
-          }
-          label={gt`Discover extensions`}
-          side="bottom"
-        >
-          <CompassIcon className="size-3.5 shrink-0" />
-          <span>
-            <T>Discover</T>
+      <div className="flex flex-col gap-1">
+        <div className="flex items-center justify-between px-2">
+          <span className="text-2xs font-medium uppercase tracking-wider text-sidebar-muted-foreground/75">
+            <T>Apps</T>
           </span>
-        </SharedTooltipTrigger>
-      )}
+          <SharedTooltipTrigger
+            render={
+              <Button
+                type="button"
+                size="icon-micro"
+                variant="ghost-muted"
+                aria-label={gt`Browse Discover`}
+                onClick={openDiscover}
+              />
+            }
+            label={gt`Discover apps`}
+            side="right"
+          >
+            <PlusIcon className="size-3.5" />
+          </SharedTooltipTrigger>
+        </div>
+
+        <SidebarMenu>
+          {workspaceModeSlots.length > 0 ? (
+            workspaceModeSlots.map((slot) => {
+              const ext = installed.find((entry) => entry.manifest.id === slot.extensionId);
+              const Icon = resolveSidebarAppIcon(ext?.manifest.category, slot.id);
+              const label = slot.label ?? ext?.manifest.name ?? slot.id;
+              const isAppActive =
+                pathname === "/" && workspaceMode === slot.id && standaloneTarget === null;
+              return (
+                <SidebarMenuItem key={`${slot.extensionId}:${slot.id}`}>
+                  <div className="group/app-row flex items-center gap-0.5">
+                    <div className="min-w-0 flex-1">
+                      <SidebarMenuButton
+                        isActive={isAppActive}
+                        onClick={() => openAppWorkspace(slot.id)}
+                      >
+                        <Icon />
+                        <span className="truncate">
+                          <Var>{label}</Var>
+                        </span>
+                      </SidebarMenuButton>
+                    </div>
+                    <span className="mr-1 shrink-0 opacity-0 transition-opacity group-hover/app-row:opacity-100 group-focus-within/app-row:opacity-100">
+                      <SharedTooltipTrigger
+                        render={
+                          <Button
+                            type="button"
+                            size="icon-micro"
+                            variant="ghost-muted"
+                            aria-label={gt`Open ${{ app: label }} in window`}
+                            onClick={() => openStandaloneAppWindow(slot.extensionId)}
+                          />
+                        }
+                        label={gt`Open in window`}
+                        side="right"
+                      >
+                        <ExternalLinkIcon className="size-3" />
+                      </SharedTooltipTrigger>
+                    </span>
+                  </div>
+                </SidebarMenuItem>
+              );
+            })
+          ) : (
+            <SidebarMenuItem>
+              <SidebarMenuButton isActive={pathname === "/discover"} onClick={openDiscover}>
+                <CompassIcon />
+                <span>
+                  <T>Discover apps</T>
+                </span>
+              </SidebarMenuButton>
+            </SidebarMenuItem>
+          )}
+        </SidebarMenu>
+      </div>
+
+      <div className="mx-1 border-t border-sidebar-border/60" />
+      <div className="px-2 text-2xs font-medium uppercase tracking-wider text-sidebar-muted-foreground/75">
+        <T>Chats & Projects</T>
+      </div>
     </div>
   );
 }

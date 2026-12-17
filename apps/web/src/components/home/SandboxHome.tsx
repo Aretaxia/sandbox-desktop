@@ -1,28 +1,32 @@
-import { type StarterPreset } from "@t3tools/contracts";
 import { scopeProjectRef, scopeThreadRef } from "@t3tools/client-runtime/environment";
 import { useNavigate } from "@tanstack/react-router";
-import * as Schema from "effect/Schema";
 import {
+  AppWindowIcon,
   ArrowUpRightIcon,
   CompassIcon,
+  ExternalLinkIcon,
   FolderPlusIcon,
   HammerIcon,
   LayersIcon,
+  MessageSquarePlusIcon,
   NotebookPenIcon,
+  PaletteIcon,
   RotateCcwIcon,
   SendIcon,
 } from "lucide-react";
-import { msg, part, plural, T, useGT, useMessages } from "gt-react";
-import { type FormEvent, useState } from "react";
+import { msg, T, useGT, useMessages } from "gt-react";
+import { type FormEvent, type KeyboardEvent, useRef, useState } from "react";
 
-import { ExtensionSlot } from "../../extensions/ExtensionSlot";
-import { setWorkspaceMode } from "../../extensions/extensionRuntime";
+import { ExtensionSlot, useExtensionSlotEntries } from "../../extensions/ExtensionSlot";
+import {
+  openStandaloneAppWindow,
+  setWorkspaceMode,
+  useExtensionsRegistryState,
+} from "../../extensions/extensionRuntime";
 
 import { openCommandPalette } from "../../commandPaletteBus";
 import { isElectron } from "../../env";
-import { useNewThreadHandler } from "../../hooks/useHandleNewThread";
-import { useLocalStorage } from "../../hooks/useLocalStorage";
-import { useScratchProject } from "../../hooks/useScratchProject";
+import { useStartGeneralChat } from "../../hooks/useStartGeneralChat";
 import {
   useClientSettings,
   usePrimarySettings,
@@ -31,30 +35,38 @@ import {
 import { cn } from "../../lib/utils";
 import { workspaceAreaProps } from "../../lib/workspaceFocus";
 import { useProjects, useVisibleThreadShells } from "../../state/entities";
-import { useConnectedEnvironmentIds, usePrimaryEnvironmentId } from "../../state/environments";
+import { usePrimaryEnvironmentId } from "../../state/environments";
 import { sortScopedProjectsForSidebar } from "../Sidebar.logic";
 import { WorkspacePageHeader } from "../WorkspacePageHeader";
-import { Badge } from "../ui/badge";
 import { Button } from "../ui/button";
-import { Input } from "../ui/input";
 import { SidebarInset } from "../ui/sidebar";
-import { Textarea } from "../ui/textarea";
 import { FirstRunOnboarding } from "./FirstRunOnboarding";
 
-const HOME_NOTEPAD_STORAGE_KEY = "sandbox:home-notepad:v1";
+function resolveAppIcon(category: string | undefined, slotId: string) {
+  if (category === "design" || slotId === "design") return PaletteIcon;
+  if (category === "writing" || slotId.includes("freewrite")) return NotebookPenIcon;
+  return AppWindowIcon;
+}
 
-const INTENT_SUGGESTIONS: ReadonlyArray<string> = [
-  msg("Restyle Sandbox with a warmer editorial theme"),
-  msg("Start a new coding task in my project"),
-  msg("Build a personal habit tracker mini-app"),
+const STARTER_APP_PICKS: ReadonlyArray<{
+  readonly id: string;
+  readonly name: string;
+  readonly tagline: string;
+  readonly icon: typeof NotebookPenIcon;
+}> = [
+  {
+    id: "sandbox.freewrite",
+    name: "Freewrite",
+    tagline: msg("Distraction-free writing room with local history and timer."),
+    icon: NotebookPenIcon,
+  },
+  {
+    id: "sandbox.design",
+    name: "Design Mode",
+    tagline: msg("Visual layout canvas and live UI inspector for your projects."),
+    icon: PaletteIcon,
+  },
 ];
-
-const STARTER_PRESET_LABELS: Record<StarterPreset, string> = {
-  build: msg("Build"),
-  design: msg("Design"),
-  personal: msg("Personal / Notes"),
-  blank: msg("Blank"),
-};
 
 export function SandboxHome() {
   const gt = useGT();
@@ -69,69 +81,49 @@ export function SandboxHome() {
 
   const projects = useProjects();
   const threads = useVisibleThreadShells();
-  const connected = useConnectedEnvironmentIds();
   const primaryEnvironmentId = usePrimaryEnvironmentId();
-  const handleNewThread = useNewThreadHandler();
-  const { scratchEnvironmentId, openScratchProject } = useScratchProject();
+  const startGeneralChat = useStartGeneralChat();
+  const workspaceModeSlots = useExtensionSlotEntries("workspace-mode");
+  const { installed } = useExtensionsRegistryState();
 
   const [intent, setIntent] = useState("");
   const [submittingIntent, setSubmittingIntent] = useState(false);
   const [showOnboardingOverride, setShowOnboardingOverride] = useState(false);
-  const [notepad, setNotepad] = useLocalStorage(HOME_NOTEPAD_STORAGE_KEY, "", Schema.String);
+  const promptRef = useRef<HTMLTextAreaElement | null>(null);
 
   const activeProjects = projects.filter((project) => project.archivedAt == null);
   const sortedProjects = sortScopedProjectsForSidebar(activeProjects, threads, "updated_at");
-  const preferredProject =
-    (homeTarget.kind === "project"
-      ? activeProjects.find((project) => project.id === homeTarget.projectId)
-      : undefined) ??
-    sortedProjects.find((project) => connected.includes(project.environmentId)) ??
-    sortedProjects[0] ??
-    null;
+  const pinnedProject =
+    homeTarget.kind === "project"
+      ? (activeProjects.find((project) => project.id === homeTarget.projectId) ?? null)
+      : null;
 
   const recentThreads = [...threads]
     .filter((thread) => thread.archivedAt == null)
     .sort((left, right) => right.updatedAt.localeCompare(left.updatedAt))
-    .slice(0, 6);
+    .slice(0, 4);
 
-  const projectNamesById = new Map(
-    projects.map((project) => [`${project.environmentId}:${project.id}`, project.title]),
+  const projectsByKey = new Map(
+    projects.map((project) => [`${project.environmentId}:${project.id}`, project]),
   );
 
   const isCompact = shellOverrides.density === "compact";
-  const showStarterCards = shellOverrides.showStarterCards && activeStarterPreset !== "blank";
+  const showStarterSections = shellOverrides.showStarterCards && activeStarterPreset !== "blank";
 
   const launchIntent = async (promptText: string) => {
     const trimmed = promptText.trim();
     if (!trimmed || submittingIntent) return;
     setSubmittingIntent(true);
     try {
-      setWorkspaceMode("code");
-      if (preferredProject !== null) {
-        const opened = await handleNewThread(
-          scopeProjectRef(preferredProject.environmentId, preferredProject.id),
-          { prompt: trimmed },
-        );
-        if (opened !== null) {
-          setIntent("");
-          return;
-        }
+      const opened = await startGeneralChat({
+        prompt: trimmed,
+        preferredProjectRef: pinnedProject
+          ? scopeProjectRef(pinnedProject.environmentId, pinnedProject.id)
+          : null,
+      });
+      if (opened) {
+        setIntent("");
       }
-      const scratchEnvId = scratchEnvironmentId(primaryEnvironmentId);
-      if (scratchEnvId !== null) {
-        const scratchProject = await openScratchProject(scratchEnvId);
-        if (scratchProject !== null) {
-          const opened = await handleNewThread(
-            scopeProjectRef(scratchProject.environmentId, scratchProject.id),
-            { prompt: trimmed },
-          );
-          if (opened !== null) {
-            setIntent("");
-            return;
-          }
-        }
-      }
-      openCommandPalette({ open: "add-project" });
     } finally {
       setSubmittingIntent(false);
     }
@@ -142,21 +134,16 @@ export function SandboxHome() {
     void launchIntent(intent);
   };
 
-  const openBuildMode = async () => {
-    setWorkspaceMode("code");
-    if (preferredProject !== null) {
-      await handleNewThread(scopeProjectRef(preferredProject.environmentId, preferredProject.id));
-      return;
+  const handlePromptKeyDown = (event: KeyboardEvent<HTMLTextAreaElement>) => {
+    if (event.key === "Enter" && !event.shiftKey && !event.nativeEvent.isComposing) {
+      event.preventDefault();
+      void launchIntent(intent);
     }
-    const scratchEnvId = scratchEnvironmentId(primaryEnvironmentId);
-    if (scratchEnvId !== null) {
-      const scratchProject = await openScratchProject(scratchEnvId);
-      if (scratchProject !== null) {
-        await handleNewThread(scopeProjectRef(scratchProject.environmentId, scratchProject.id));
-        return;
-      }
-    }
-    openCommandPalette({ open: "add-project" });
+  };
+
+  const fillPrompt = (prefix: string) => {
+    setIntent(prefix);
+    promptRef.current?.focus();
   };
 
   const resetHomeTarget = () => {
@@ -179,11 +166,6 @@ export function SandboxHome() {
               <span className="truncate text-sm font-medium text-foreground">
                 <T>Home</T>
               </span>
-              {activeStarterPreset ? (
-                <Badge size="sm" variant="secondary">
-                  {m(STARTER_PRESET_LABELS[activeStarterPreset])}
-                </Badge>
-              ) : null}
               {homeTarget.kind !== "default" ? (
                 <Button
                   type="button"
@@ -198,24 +180,24 @@ export function SandboxHome() {
               ) : null}
             </div>
             <div className="flex items-center gap-1.5 [-webkit-app-region:no-drag]">
-              {onboardingCompletedAt !== null ? (
+              {onboardingCompletedAt !== null && showOnboardingOverride ? (
                 <Button
                   type="button"
                   size="xs"
                   variant="ghost"
-                  onClick={() => setShowOnboardingOverride((current) => !current)}
+                  onClick={() => setShowOnboardingOverride(false)}
                 >
-                  <T>Starter setup</T>
+                  <T>Hide setup</T>
                 </Button>
               ) : null}
               <Button
                 type="button"
                 size="xs"
                 variant="ghost"
-                onClick={() => updatePrimarySettings({ homeViewMode: "classic-build" })}
+                onClick={() => void navigate({ to: "/discover" })}
               >
-                <HammerIcon className="size-3.5" />
-                <T>Classic Build landing</T>
+                <CompassIcon className="size-3.5" />
+                <T>Discover</T>
               </Button>
             </div>
           </div>
@@ -223,7 +205,7 @@ export function SandboxHome() {
 
         <div className="flex-1 overflow-y-auto px-6 py-8 scrollbar-gutter-both sm:px-10">
           <div
-            className={cn("mx-auto flex w-full max-w-4xl flex-col", isCompact ? "gap-5" : "gap-7")}
+            className={cn("mx-auto flex w-full max-w-3xl flex-col", isCompact ? "gap-6" : "gap-8")}
           >
             {onboardingCompletedAt === null || showOnboardingOverride ? (
               <FirstRunOnboarding
@@ -233,184 +215,250 @@ export function SandboxHome() {
             ) : null}
 
             {homeTarget.kind === "mini-app" ? (
-              <section className="rounded-2xl border border-border/75 bg-card/60 p-6">
+              <section className="rounded-2xl border border-border/75 bg-card/60 p-5">
                 <div className="flex flex-wrap items-center justify-between gap-3">
                   <div>
                     <div className="flex items-center gap-2">
                       <LayersIcon className="size-4 text-primary" />
-                      <h2 className="text-base font-semibold text-foreground">
+                      <h2 className="text-sm font-semibold text-foreground">
                         {gt`Pinned mini-app: ${{ id: homeTarget.id }}`}
                       </h2>
                     </div>
-                    <p className="mt-1 text-sm text-muted-foreground">
-                      <T>
-                        Custom mini-app Home frames arrive in Phase 3. Your pinned target is saved.
-                      </T>
+                    <p className="mt-1 text-xs text-muted-foreground">
+                      <T>Your pinned mini-app target is saved.</T>
                     </p>
                   </div>
-                  <Button type="button" size="sm" variant="outline" onClick={resetHomeTarget}>
-                    <RotateCcwIcon className="size-3.5" />
-                    <T>Reset to Default Home</T>
+                  <Button type="button" size="xs" variant="outline" onClick={resetHomeTarget}>
+                    <RotateCcwIcon className="size-3" />
+                    <T>Reset Home</T>
                   </Button>
                 </div>
               </section>
             ) : null}
 
-            <section className="flex flex-col gap-3">
-              <div>
+            <section className="flex flex-col gap-3 pt-2">
+              <div className="space-y-1">
                 <h1 className="text-2xl font-semibold tracking-tight text-foreground sm:text-3xl">
-                  <T>What do you want to build, change, or open?</T>
+                  <T>What would you like to work on?</T>
                 </h1>
-                <p className="mt-1 text-sm text-muted-foreground">
+                <p className="text-sm text-muted-foreground">
                   <T>
-                    Express intent to your agent, jump back into a workspace, or reshape Sandbox.
+                    Start a conversation, build or customize a personal app, or jump into a project.
                   </T>
                 </p>
               </div>
 
-              <form onSubmit={handleIntentSubmit} className="flex items-center gap-2">
-                <Input
-                  size="lg"
+              <form
+                onSubmit={handleIntentSubmit}
+                className="flex flex-col rounded-2xl border border-border/80 bg-card/75 p-3 shadow-xs transition-colors focus-within:border-border focus-within:ring-1 focus-within:ring-inset focus-within:ring-ring/30"
+              >
+                <textarea
+                  ref={promptRef}
+                  rows={2}
                   value={intent}
                   onChange={(event) => setIntent(event.target.value)}
-                  placeholder={gt`What do you want to build, change, or open?`}
+                  onKeyDown={handlePromptKeyDown}
+                  placeholder={gt`Ask Sandbox anything, or describe a mini-app you want to create…`}
                   aria-label={gt`Intent bar`}
-                  className="flex-1"
+                  className="w-full resize-none bg-transparent px-1.5 py-1 text-sm text-foreground outline-hidden placeholder:text-muted-foreground/75"
                 />
-                <Button
-                  type="submit"
-                  size="lg"
-                  disabled={!intent.trim() || submittingIntent}
-                  className="shrink-0"
-                >
-                  <SendIcon className="size-3.5" />
-                  <T>Start</T>
-                </Button>
+                <div className="mt-2 flex items-center justify-between gap-2 pt-1">
+                  <span className="px-1.5 text-xs text-muted-foreground">
+                    {pinnedProject ? (
+                      gt`Starts in ${{ project: pinnedProject.title }}`
+                    ) : (
+                      <T>Starts in a clean chat</T>
+                    )}
+                  </span>
+                  <Button type="submit" size="sm" disabled={!intent.trim() || submittingIntent}>
+                    <SendIcon className="size-3.5" />
+                    <T>Start</T>
+                  </Button>
+                </div>
               </form>
 
-              <div className="flex flex-wrap items-center gap-1.5">
-                {INTENT_SUGGESTIONS.map((suggestion) => {
-                  const text = m(suggestion);
-                  return (
-                    <button
-                      key={suggestion}
-                      type="button"
-                      onClick={() => setIntent(text)}
-                      className="cursor-pointer rounded-full border border-border/70 bg-muted/40 px-3 py-1 text-xs text-muted-foreground transition-colors hover:border-border hover:bg-muted/70 hover:text-foreground"
-                    >
-                      {text}
-                    </button>
-                  );
-                })}
+              <div className="flex flex-wrap items-center gap-1.5 pt-0.5">
+                <button
+                  type="button"
+                  onClick={() => fillPrompt(gt`Build a personal mini-app for `)}
+                  className="inline-flex cursor-pointer items-center gap-1.5 rounded-full border border-border/70 bg-muted/35 px-3 py-1 text-xs text-muted-foreground transition-colors hover:border-border hover:bg-muted/70 hover:text-foreground"
+                >
+                  <HammerIcon className="size-3" />
+                  <T>Build a mini app</T>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => void startGeneralChat()}
+                  className="inline-flex cursor-pointer items-center gap-1.5 rounded-full border border-border/70 bg-muted/35 px-3 py-1 text-xs text-muted-foreground transition-colors hover:border-border hover:bg-muted/70 hover:text-foreground"
+                >
+                  <MessageSquarePlusIcon className="size-3" />
+                  <T>Start a chat</T>
+                </button>
+                <button
+                  type="button"
+                  onClick={() =>
+                    openCommandPalette({
+                      open: sortedProjects.length > 0 ? "new-thread-in" : "add-project",
+                    })
+                  }
+                  className="inline-flex cursor-pointer items-center gap-1.5 rounded-full border border-border/70 bg-muted/35 px-3 py-1 text-xs text-muted-foreground transition-colors hover:border-border hover:bg-muted/70 hover:text-foreground"
+                >
+                  <FolderPlusIcon className="size-3" />
+                  <T>Open a project</T>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => void navigate({ to: "/discover" })}
+                  className="inline-flex cursor-pointer items-center gap-1.5 rounded-full border border-border/70 bg-muted/35 px-3 py-1 text-xs text-muted-foreground transition-colors hover:border-border hover:bg-muted/70 hover:text-foreground"
+                >
+                  <CompassIcon className="size-3" />
+                  <T>Browse Discover</T>
+                </button>
               </div>
             </section>
 
-            {showStarterCards ? (
-              <section
-                aria-label={gt`Quick spaces`}
-                className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-3"
-              >
-                <div className="flex flex-col justify-between rounded-2xl border border-border/75 bg-card/60 p-4">
-                  <div>
-                    <div className="flex items-center gap-2 text-sm font-medium text-foreground">
-                      <HammerIcon className="size-4 text-primary" />
-                      <T>Build Mode</T>
-                    </div>
-                    <p className="mt-1.5 text-xs text-muted-foreground">
-                      <T>Open a coding thread with projects, worktrees, diffs, and terminals.</T>
-                    </p>
-                  </div>
-                  <div className="mt-4 flex flex-wrap gap-2">
-                    <Button type="button" size="xs" onClick={() => void openBuildMode()}>
-                      <T>Open Build</T>
-                    </Button>
-                    <Button
-                      type="button"
-                      size="xs"
-                      variant="outline"
-                      onClick={() => openCommandPalette({ open: "add-project" })}
-                    >
-                      <FolderPlusIcon className="size-3.5" />
-                      <T>Add project</T>
-                    </Button>
-                  </div>
+            {showStarterSections ? (
+              <section aria-label={gt`Your apps`} className="flex flex-col gap-3">
+                <div className="flex items-center justify-between gap-2">
+                  <h2 className="text-xs font-medium uppercase tracking-wider text-muted-foreground">
+                    {workspaceModeSlots.length > 0 ? <T>Your Apps</T> : <T>Starter Apps</T>}
+                  </h2>
+                  <Button
+                    type="button"
+                    size="xs"
+                    variant="ghost"
+                    onClick={() => void navigate({ to: "/discover" })}
+                  >
+                    <T>Discover</T>
+                    <ArrowUpRightIcon className="size-3.5" />
+                  </Button>
                 </div>
 
-                <ExtensionSlot kind="home-card" />
-
-                <div className="flex flex-col justify-between rounded-2xl border border-border/75 bg-card/60 p-4">
-                  <div>
-                    <div className="flex items-center gap-2 text-sm font-medium text-foreground">
-                      <CompassIcon className="size-4 text-primary" />
-                      <T>Discover</T>
-                    </div>
-                    <p className="mt-1.5 text-xs text-muted-foreground">
-                      <T>Explore starter workspaces, extensions, mini-apps, and themes.</T>
-                    </p>
+                {workspaceModeSlots.length > 0 ? (
+                  <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+                    {workspaceModeSlots.map((slot) => {
+                      const ext = installed.find((entry) => entry.manifest.id === slot.extensionId);
+                      const Icon = resolveAppIcon(ext?.manifest.category, slot.id);
+                      const name = slot.label ?? ext?.manifest.name ?? slot.id;
+                      return (
+                        <div
+                          key={`${slot.extensionId}:${slot.id}`}
+                          className="flex flex-col justify-between rounded-2xl border border-border/75 bg-card/60 p-4 transition-colors hover:border-border"
+                        >
+                          <div className="flex items-start gap-3">
+                            <div className="flex size-9 shrink-0 items-center justify-center rounded-xl bg-primary/10 text-primary">
+                              <Icon className="size-4.5" />
+                            </div>
+                            <div className="min-w-0 flex-1">
+                              <div className="flex items-center gap-2">
+                                <h3 className="truncate text-sm font-semibold text-foreground">
+                                  {name}
+                                </h3>
+                                {ext ? (
+                                  <span className="text-2xs text-muted-foreground">
+                                    v{ext.manifest.version}
+                                  </span>
+                                ) : null}
+                              </div>
+                              {ext?.manifest.description ? (
+                                <p className="mt-1 line-clamp-2 text-xs text-muted-foreground">
+                                  {ext.manifest.description}
+                                </p>
+                              ) : null}
+                            </div>
+                          </div>
+                          <div className="mt-4 flex flex-wrap items-center gap-2">
+                            <Button
+                              type="button"
+                              size="xs"
+                              onClick={() => setWorkspaceMode(slot.id)}
+                            >
+                              <T>Open</T>
+                            </Button>
+                            <Button
+                              type="button"
+                              size="xs"
+                              variant="outline"
+                              onClick={() => openStandaloneAppWindow(slot.extensionId)}
+                            >
+                              <ExternalLinkIcon className="size-3" />
+                              <T>App Window</T>
+                            </Button>
+                          </div>
+                        </div>
+                      );
+                    })}
+                    <ExtensionSlot kind="home-card" />
                   </div>
-                  <div className="mt-4 flex gap-2">
-                    <Button
-                      type="button"
-                      size="xs"
-                      variant="outline"
-                      onClick={() => void navigate({ to: "/discover" })}
-                    >
-                      <T>Browse Discover</T>
-                      <ArrowUpRightIcon className="size-3.5" />
-                    </Button>
+                ) : (
+                  <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+                    {STARTER_APP_PICKS.map((pick) => {
+                      const Icon = pick.icon;
+                      return (
+                        <div
+                          key={pick.id}
+                          className="flex flex-col justify-between rounded-2xl border border-border/75 bg-card/60 p-4"
+                        >
+                          <div className="flex items-start gap-3">
+                            <div className="flex size-9 shrink-0 items-center justify-center rounded-xl bg-primary/10 text-primary">
+                              <Icon className="size-4.5" />
+                            </div>
+                            <div className="min-w-0">
+                              <h3 className="text-sm font-semibold text-foreground">{pick.name}</h3>
+                              <p className="mt-1 text-xs text-muted-foreground">
+                                {m(pick.tagline)}
+                              </p>
+                            </div>
+                          </div>
+                          <div className="mt-4">
+                            <Button
+                              type="button"
+                              size="xs"
+                              variant="outline"
+                              onClick={() => void navigate({ to: "/discover" })}
+                            >
+                              <T>Get in Discover</T>
+                              <ArrowUpRightIcon className="size-3" />
+                            </Button>
+                          </div>
+                        </div>
+                      );
+                    })}
+                    <ExtensionSlot kind="home-card" />
                   </div>
-                </div>
+                )}
               </section>
             ) : null}
 
-            {showStarterCards ? (
-              <section
-                aria-label={gt`Quick Notepad`}
-                className="rounded-2xl border border-border/75 bg-card/60 p-4"
-              >
-                <div className="mb-2 flex items-center justify-between gap-2">
-                  <div className="flex items-center gap-2 text-sm font-medium text-foreground">
-                    <NotebookPenIcon className="size-4 text-primary" />
-                    <T>Notepad</T>
-                  </div>
-                  <span className="text-xs text-muted-foreground">
-                    <T>Saved locally on this device</T>
-                  </span>
-                </div>
-                <Textarea
-                  value={notepad}
-                  onChange={(event) => setNotepad(event.target.value)}
-                  placeholder={gt`Jot down quick notes, ideas, or prompts for later...`}
-                  rows={activeStarterPreset === "personal" ? 5 : 3}
-                  className="resize-y"
-                />
-              </section>
-            ) : null}
-
-            <section aria-label={gt`Recent workspaces and threads`} className="flex flex-col gap-3">
+            <section aria-label={gt`Pick up where you left off`} className="flex flex-col gap-3">
               <div className="flex items-center justify-between gap-2">
                 <h2 className="text-xs font-medium uppercase tracking-wider text-muted-foreground">
-                  <T>Recent Threads & Workspaces</T>
+                  <T>Pick Up Where You Left Off</T>
                 </h2>
-                {sortedProjects.length > 0 ? (
-                  <span className="text-xs text-muted-foreground">
-                    {gt`${plural(
-                      { count: sortedProjects.length },
-                      {
-                        one: part`${{ count: sortedProjects.length }} project`,
-                        other: part`${{ count: sortedProjects.length }} projects`,
-                      },
-                    )}`}
-                  </span>
+                {primaryEnvironmentId &&
+                onboardingCompletedAt !== null &&
+                !showOnboardingOverride ? (
+                  <button
+                    type="button"
+                    onClick={() => setShowOnboardingOverride(true)}
+                    className="cursor-pointer text-2xs text-muted-foreground/80 transition-colors hover:text-foreground"
+                  >
+                    <T>Starter setup</T>
+                  </button>
                 ) : null}
               </div>
 
               {recentThreads.length > 0 ? (
                 <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
                   {recentThreads.map((thread) => {
-                    const projectName =
-                      projectNamesById.get(`${thread.environmentId}:${thread.projectId}`) ??
-                      gt`Workspace`;
+                    const project = projectsByKey.get(
+                      `${thread.environmentId}:${thread.projectId}`,
+                    );
+                    const projectLabel = project
+                      ? project.isScratch
+                        ? gt`General Chat`
+                        : project.title
+                      : gt`Workspace`;
                     const threadRef = scopeThreadRef(thread.environmentId, thread.id);
                     return (
                       <button
@@ -433,7 +481,7 @@ export function SandboxHome() {
                             {thread.title}
                           </div>
                           <div className="truncate text-xs text-muted-foreground">
-                            {projectName}
+                            {projectLabel}
                           </div>
                         </div>
                         <ArrowUpRightIcon className="size-3.5 shrink-0 text-muted-foreground" />
@@ -444,7 +492,7 @@ export function SandboxHome() {
               ) : (
                 <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-dashed border-border/75 px-4 py-4 text-sm text-muted-foreground">
                   <span>
-                    <T>No threads yet. Add a project or type an intent above to begin.</T>
+                    <T>No conversations yet. Ask something above or open a project folder.</T>
                   </span>
                   <Button
                     type="button"

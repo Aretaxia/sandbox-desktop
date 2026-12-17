@@ -1,0 +1,136 @@
+import type { InstalledExtension } from "@t3tools/contracts";
+import { ExternalLinkIcon, HomeIcon, SendIcon, SlidersHorizontalIcon } from "lucide-react";
+import { T, useGT } from "gt-react";
+import { type FormEvent, type KeyboardEvent, useState } from "react";
+
+import {
+  openExtensionAgentFromHost,
+  openStandaloneAppWindow,
+  setWorkspaceMode,
+} from "../extensions/extensionRuntime";
+import { Button } from "./ui/button";
+import { Popover, PopoverPopup, PopoverTrigger } from "./ui/popover";
+import { SharedTooltipTrigger } from "./ui/shared-tooltip";
+
+export function AppCanvasControls({
+  extension,
+  appLabel,
+}: {
+  readonly extension: InstalledExtension | undefined;
+  readonly appLabel: string;
+}) {
+  const gt = useGT();
+  const [popoverOpen, setPopoverOpen] = useState(false);
+  const [requestText, setRequestText] = useState("");
+  const [submitting, setSubmitting] = useState(false);
+
+  const submitCustomization = async () => {
+    const trimmed = requestText.trim();
+    if (!extension || !trimmed || submitting) return;
+    setSubmitting(true);
+    try {
+      await openExtensionAgentFromHost({
+        extensionId: extension.manifest.id,
+        prompt: `Customize the installed "${extension.manifest.name}" (${extension.manifest.id}) Sandbox app: ${trimmed}`,
+      });
+      setRequestText("");
+      setPopoverOpen(false);
+    } finally {
+      setSubmitting(false);
+    }
+  };
+
+  const handleSubmit = (event: FormEvent) => {
+    event.preventDefault();
+    void submitCustomization();
+  };
+
+  const handleKeyDown = (event: KeyboardEvent<HTMLTextAreaElement>) => {
+    if (event.key === "Enter" && !event.shiftKey && !event.nativeEvent.isComposing) {
+      event.preventDefault();
+      void submitCustomization();
+    }
+  };
+
+  return (
+    <div
+      data-sandbox-app-controls=""
+      className="pointer-events-none fixed right-3 top-2.5 z-30 flex items-center [-webkit-app-region:no-drag]"
+    >
+      <div className="pointer-events-auto flex items-center gap-0.5 rounded-full border border-border/75 bg-background/85 px-1.5 py-0.5 shadow-xs backdrop-blur-md">
+        {extension ? (
+          <Popover open={popoverOpen} onOpenChange={setPopoverOpen}>
+            <PopoverTrigger
+              render={
+                <Button
+                  type="button"
+                  size="xs"
+                  variant="ghost"
+                  aria-label={gt`Customize ${{ app: appLabel }}`}
+                />
+              }
+            >
+              <SlidersHorizontalIcon className="size-3.5" />
+              <T>Customize</T>
+            </PopoverTrigger>
+            <PopoverPopup align="end" width="md" padding="compact">
+              <form onSubmit={handleSubmit} className="flex flex-col gap-2">
+                <div className="text-xs font-medium text-foreground">
+                  {gt`Customize ${{ app: appLabel }}`}
+                </div>
+                <textarea
+                  rows={3}
+                  value={requestText}
+                  onChange={(event) => setRequestText(event.target.value)}
+                  onKeyDown={handleKeyDown}
+                  placeholder={gt`Describe what to add or change…`}
+                  className="w-full resize-none rounded-lg border border-border/80 bg-background px-2.5 py-2 text-xs text-foreground outline-hidden placeholder:text-muted-foreground focus:border-border focus:ring-1 focus:ring-inset focus:ring-ring/40"
+                />
+                <div className="flex items-center justify-end gap-1.5">
+                  <Button type="submit" size="xs" disabled={!requestText.trim() || submitting}>
+                    <SendIcon className="size-3" />
+                    <T>Send</T>
+                  </Button>
+                </div>
+              </form>
+            </PopoverPopup>
+          </Popover>
+        ) : null}
+
+        {extension ? (
+          <SharedTooltipTrigger
+            render={
+              <Button
+                type="button"
+                size="icon-xs"
+                variant="ghost"
+                aria-label={gt`Open ${{ app: appLabel }} in window`}
+                onClick={() => openStandaloneAppWindow(extension.manifest.id)}
+              />
+            }
+            label={gt`Open in window`}
+            side="bottom"
+          >
+            <ExternalLinkIcon className="size-3.5" />
+          </SharedTooltipTrigger>
+        ) : null}
+
+        <SharedTooltipTrigger
+          render={
+            <Button
+              type="button"
+              size="icon-xs"
+              variant="ghost"
+              aria-label={gt`Back to Home`}
+              onClick={() => setWorkspaceMode("code")}
+            />
+          }
+          label={gt`Back to Home`}
+          side="bottom"
+        >
+          <HomeIcon className="size-3.5" />
+        </SharedTooltipTrigger>
+      </div>
+    </div>
+  );
+}

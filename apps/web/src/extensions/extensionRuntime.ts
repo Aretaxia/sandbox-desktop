@@ -197,6 +197,7 @@ function persistWorkspaceMode(mode: WorkspaceModeId): void {
 interface RegistryState {
   workspaceMode: WorkspaceModeId;
   installed: ReadonlyArray<InstalledExtension>;
+  activationErrors: Record<string, string>;
   slots: ReadonlyArray<LoadedSlotEntry>;
   hooks: ReadonlyArray<HostActionHook>;
   mentionSources: ReadonlyArray<ExtensionMentionSource>;
@@ -207,6 +208,7 @@ interface RegistryState {
 let state: RegistryState = {
   workspaceMode: readInitialWorkspaceMode(),
   installed: [],
+  activationErrors: {},
   slots: [],
   hooks: [],
   mentionSources: [],
@@ -312,6 +314,30 @@ export async function rollbackExtensionFromHost(extensionId: string): Promise<vo
   await hostRollbackExtensionImpl(extensionId);
 }
 
+export async function openExtensionAgentFromHost(input: {
+  readonly extensionId: string;
+  readonly prompt: string;
+  readonly context?: Record<string, unknown>;
+}): Promise<void> {
+  if (!hostOpenAgentImpl) {
+    throw new Error("Extension agent host callback is not configured.");
+  }
+  const liveContext = await readExtensionAgentContext(input.extensionId).catch(() => undefined);
+  await hostOpenAgentImpl({
+    extensionId: input.extensionId,
+    prompt: input.prompt,
+    context: liveContext || input.context ? { ...liveContext, ...input.context } : undefined,
+  });
+}
+
+export function openStandaloneAppWindow(extensionId: string): void {
+  window.open(
+    `/?app=${encodeURIComponent(extensionId)}&standalone=1`,
+    "_blank",
+    "noopener,noreferrer",
+  );
+}
+
 export function installExtensionRuntimeGlobal(): ExtensionRuntimeBridge {
   const globalTarget = globalThis as Record<string, unknown>;
   const existing = globalTarget[RUNTIME_GLOBAL_KEY] as ExtensionRuntimeBridge | undefined;
@@ -344,8 +370,33 @@ export function clearPendingInlineModule(moduleKey: string) {
   inlineModuleResolvers.delete(moduleKey);
 }
 
+export function setExtensionActivationError(extensionId: string, error: string | null): void {
+  const existing = state.activationErrors[extensionId];
+  if (error === null) {
+    if (existing === undefined) return;
+    const next = { ...state.activationErrors };
+    delete next[extensionId];
+    state = { ...state, activationErrors: next };
+    notifyAll();
+    return;
+  }
+  if (existing === error) return;
+  state = {
+    ...state,
+    activationErrors: { ...state.activationErrors, [extensionId]: error },
+  };
+  notifyAll();
+}
+
 export function setInstalledExtensionsSnapshot(installed: ReadonlyArray<InstalledExtension>) {
-  state = { ...state, installed };
+  const installedIds = new Set(
+    installed.filter((ext) => ext.enabled).map((ext) => ext.manifest.id),
+  );
+  const nextErrors: Record<string, string> = {};
+  for (const [id, msg] of Object.entries(state.activationErrors)) {
+    if (installedIds.has(id)) nextErrors[id] = msg;
+  }
+  state = { ...state, installed, activationErrors: nextErrors };
   if (
     state.workspaceMode !== "code" &&
     !installed.some(
