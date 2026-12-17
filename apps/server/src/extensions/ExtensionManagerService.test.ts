@@ -158,7 +158,7 @@ describe("ExtensionManagerService", () => {
           version: "0.2.0",
           relativePath: "dist/ui.mjs",
         });
-        expect(resolved?.filePath).toContain("dist/ui.mjs");
+        expect(resolved?.filePath.replaceAll("\\", "/")).toContain("dist/ui.mjs");
       }),
       (url) => {
         if (url === "https://extensions.example.com/notepad/sandbox-extension.json") {
@@ -226,7 +226,7 @@ export default {
             version: "1.0.0",
             relativePath: "dist/ui.mjs",
           });
-          expect(compiledAsset?.filePath).toContain("dist/ui.mjs");
+          expect(compiledAsset?.filePath.replaceAll("\\", "/")).toContain("dist/ui.mjs");
 
           yield* manager.setStorage({
             id: "community.writer" as ExtensionId,
