@@ -1446,6 +1446,45 @@ const UsageHistoryRetentionDays = Schema.Union([
 const CloudSpeechCredential = SettingsSecretValue.pipe(
   Schema.withDecodingDefault(Effect.succeed("")),
 );
+export const HomeViewMode = Schema.Literals(["sandbox-home", "classic-build"]);
+export type HomeViewMode = typeof HomeViewMode.Type;
+export const DEFAULT_HOME_VIEW_MODE: HomeViewMode = "sandbox-home";
+
+export const StarterPreset = Schema.Literals(["build", "design", "personal", "blank"]);
+export type StarterPreset = typeof StarterPreset.Type;
+
+export const HomeTarget = Schema.Union([
+  Schema.Struct({ kind: Schema.Literal("default") }),
+  Schema.Struct({ kind: Schema.Literal("mini-app"), id: TrimmedNonEmptyString }),
+  Schema.Struct({ kind: Schema.Literal("project"), projectId: ProjectId }),
+]);
+export type HomeTarget = typeof HomeTarget.Type;
+export const DEFAULT_HOME_TARGET: HomeTarget = { kind: "default" };
+
+export const ShellDensity = Schema.Literals(["comfortable", "compact"]);
+export type ShellDensity = typeof ShellDensity.Type;
+
+export const ShellOverrides = Schema.Struct({
+  pinnedItems: Schema.Array(TrimmedNonEmptyString).pipe(
+    Schema.withDecodingDefault(Effect.succeed([])),
+  ),
+  hiddenSidebarSections: Schema.Array(TrimmedNonEmptyString).pipe(
+    Schema.withDecodingDefault(Effect.succeed([])),
+  ),
+  density: ShellDensity.pipe(Schema.withDecodingDefault(Effect.succeed("comfortable" as const))),
+  showStarterCards: Schema.Boolean.pipe(Schema.withDecodingDefault(Effect.succeed(true))),
+});
+export type ShellOverrides = typeof ShellOverrides.Type;
+export const DEFAULT_SHELL_OVERRIDES: ShellOverrides = Schema.decodeSync(ShellOverrides)({});
+
+export const ShellOverridesPatch = Schema.Struct({
+  pinnedItems: Schema.optionalKey(Schema.Array(TrimmedNonEmptyString)),
+  hiddenSidebarSections: Schema.optionalKey(Schema.Array(TrimmedNonEmptyString)),
+  density: Schema.optionalKey(ShellDensity),
+  showStarterCards: Schema.optionalKey(Schema.Boolean),
+});
+export type ShellOverridesPatch = typeof ShellOverridesPatch.Type;
+
 export const CloudSpeechCredentials = Schema.Struct({
   openai: CloudSpeechCredential,
   xai: CloudSpeechCredential,
@@ -1638,6 +1677,16 @@ export const ServerSettings = Schema.Struct({
   defaultAppearanceSetAt: Schema.String.check(Schema.isMaxLength(64)).pipe(
     Schema.withDecodingDefault(Effect.succeed("")),
   ),
+  homeViewMode: HomeViewMode.pipe(
+    Schema.withDecodingDefault(Effect.succeed(DEFAULT_HOME_VIEW_MODE)),
+  ),
+  homeTarget: HomeTarget.pipe(Schema.withDecodingDefault(Effect.succeed(DEFAULT_HOME_TARGET))),
+  activeStarterPreset: ForwardCompatibleNullable(StarterPreset).pipe(
+    Schema.withDecodingDefault(Effect.succeed(null)),
+  ),
+  shellOverrides: ShellOverrides.pipe(
+    Schema.withDecodingDefault(Effect.succeed(DEFAULT_SHELL_OVERRIDES)),
+  ),
   environmentIcon: ForwardCompatibleNullable(EnvironmentMachineKind).pipe(
     Schema.withDecodingDefault(Effect.succeed(null)),
   ),
@@ -1769,6 +1818,7 @@ const SPARSE_NESTED_SETTINGS_KEYS: ReadonlySet<string> = new Set([
   "cloudSpeechCredentials",
   "observability",
   "sourceControlWritingStyle",
+  "shellOverrides",
 ]);
 
 const LEGACY_PROJECT_OVERRIDE_KEYS = [
@@ -2330,6 +2380,10 @@ export const ServerSettingsPatch = Schema.Struct({
   defaultThemeSetAt: Schema.optionalKey(Schema.String.check(Schema.isMaxLength(64))),
   defaultAppearance: Schema.optionalKey(DefaultAppearancePreference),
   defaultAppearanceSetAt: Schema.optionalKey(Schema.String.check(Schema.isMaxLength(64))),
+  homeViewMode: Schema.optionalKey(HomeViewMode),
+  homeTarget: Schema.optionalKey(HomeTarget),
+  activeStarterPreset: Schema.optionalKey(Schema.NullOr(StarterPreset)),
+  shellOverrides: Schema.optionalKey(ShellOverridesPatch),
   environmentIcon: Schema.optionalKey(Schema.NullOr(EnvironmentMachineKind)),
   environmentName: Schema.optionalKey(EnvironmentName),
   defaultThreadEnvMode: Schema.optionalKey(Schema.NullOr(ThreadEnvMode)),

@@ -273,6 +273,18 @@ const SOURCE_CONTROL_HOST_TERMS = sourceControlClients.definitions
 
 const SETTINGS_SEARCH_ITEMS = [
   {
+    id: "home-view-mode",
+    title: msg("Home landing mode"),
+    to: "/settings/general",
+    searchTerms: [msg("sandbox home classic build landing start page")],
+  },
+  {
+    id: "home-target",
+    title: msg("Home target"),
+    to: "/settings/general",
+    searchTerms: [msg("pinned home mini app project reset default home")],
+  },
+  {
     id: "storage-worktree-keep-when",
     targetId: "storage-worktrees",
     title: msg("Keep worktrees with local changes"),

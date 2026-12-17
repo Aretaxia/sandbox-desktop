@@ -1,8 +1,0 @@
-@theme {
-  --color-ink: #111111;
-  --radius-card: 12px;
-}
-
-.dark {
-  --color-ink: #eeeeee;
-}

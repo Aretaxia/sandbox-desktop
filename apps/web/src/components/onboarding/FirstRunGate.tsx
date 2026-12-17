@@ -9,6 +9,7 @@ import {
   ensureClientSettingsHydrated,
   useClientSettings,
   useClientSettingsHydrationStatus,
+  usePrimarySettings,
 } from "../../hooks/useSettings";
 import { completeOnboarding } from "../../onboarding/firstRun";
 import {
@@ -79,6 +80,7 @@ export function FirstRunGate({
   const hydrationStatus = useClientSettingsHydrationStatus();
   const hydrated = hydrationStatus === "ready";
   const onboardingCompletedAt = useClientSettings((settings) => settings.onboardingCompletedAt);
+  const homeViewMode = usePrimarySettings((settings) => settings.homeViewMode);
   const bootstrapped = useAllEnvironmentShellsBootstrapped();
   const { isReady: environmentCatalogReady } = useEnvironments();
   const projects = useProjects();
@@ -159,9 +161,9 @@ export function FirstRunGate({
     return () => window.clearTimeout(timer);
   }, [decision, enabled, hydrated]);
 
-  // Setup opens by itself only from the home route. A direct link, such as
-  // Settings, opens as asked so setup can never lock a user out of the app.
-  const wizardOwnsRoute = pathname === "/";
+  // Setup opens by itself only from the home route in classic-build mode. In sandbox-home mode,
+  // FirstRunOnboarding renders inline on Home, and direct links like Settings always open as asked.
+  const wizardOwnsRoute = pathname === "/" && homeViewMode === "classic-build";
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- navigates from the home route to /welcome when the gate decides on the wizard
   useEffect(() => {
     if (decision === "wizard" && wizardOwnsRoute) {

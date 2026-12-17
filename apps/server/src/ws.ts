@@ -23,6 +23,7 @@ import * as PeerLinkRequests from "./peer/PeerLinkRequests.ts";
 import * as PeerLinks from "./peer/PeerLinks.ts";
 import * as PeerThreadRelay from "./peer/PeerThreadRelay.ts";
 import * as ThreadHandoff from "./peer/handoff/ThreadHandoff.ts";
+import * as ExtensionManagerService from "./extensions/ExtensionManagerService.ts";
 
 import * as DateTime from "effect/DateTime";
 import * as Duration from "effect/Duration";
@@ -2193,6 +2194,7 @@ export const layerWsRpc = (
       const config = yield* ServerConfig.ServerConfig;
       const lifecycleEvents = yield* ServerLifecycleEvents.ServerLifecycleEvents;
       const storageCleanup = yield* StorageCleanup.StorageCleanup;
+      const extensionManager = yield* ExtensionManagerService.ExtensionManagerService;
       const databaseStorage = yield* DatabaseStorage.DatabaseStorage;
       const serverSettings = yield* ServerSettings.ServerSettingsService;
       const hostEnvironment = yield* HostProcess.Environment;
@@ -3664,6 +3666,16 @@ export const layerWsRpc = (
             return compactKeybindingsResult(yield* keybindings.removeKeybindingRule(rule), rule);
           }),
         [WS_METHODS.serverRunStorageCleanup]: () => storageCleanup.runNow,
+        [WS_METHODS.extensionsList]: () =>
+          extensionManager.listInstalled().pipe(Effect.map((extensions) => ({ extensions }))),
+        [WS_METHODS.extensionsCatalog]: (input) => extensionManager.getCatalog(input),
+        [WS_METHODS.extensionsInstall]: (input) => extensionManager.install(input),
+        [WS_METHODS.extensionsUninstall]: (input) => extensionManager.uninstall(input),
+        [WS_METHODS.extensionsSetEnabled]: (input) => extensionManager.setEnabled(input),
+        [WS_METHODS.extensionsRebuild]: (input) => extensionManager.rebuild(input),
+        [WS_METHODS.extensionsRollback]: (input) => extensionManager.rollback(input),
+        [WS_METHODS.extensionsStorageGet]: (input) => extensionManager.getStorage(input),
+        [WS_METHODS.extensionsStorageSet]: (input) => extensionManager.setStorage(input),
         [WS_METHODS.serverGetStorageCleanupReport]: () => storageCleanup.reports,
         [WS_METHODS.serverGetDatabaseStorage]: () => databaseStorage.status,
         [WS_METHODS.serverReclaimDatabaseSpace]: () => databaseStorage.requestReclaim,
@@ -4458,6 +4470,13 @@ export const layerWsRpc = (
         [WS_METHODS.deviceDetail]: (input) => deviceService.detail(input),
         [WS_METHODS.deviceAction]: (input) => deviceService.action(input),
         [WS_METHODS.subscribeDeviceState]: (_input) => DeviceService.stateStream(deviceService),
+        [WS_METHODS.subscribeExtensions]: (_input) =>
+          Stream.concat(
+            Stream.fromEffect(
+              extensionManager.listInstalled().pipe(Effect.map((extensions) => ({ extensions }))),
+            ),
+            extensionManager.changes,
+          ),
         [WS_METHODS.previewStopLocalServer]: (input) => portDiscovery.stopServer(input),
         [WS_METHODS.subscribeDiscoveredLocalServers]: (input) =>
           Stream.callback<DiscoveredLocalServerList>((queue) =>

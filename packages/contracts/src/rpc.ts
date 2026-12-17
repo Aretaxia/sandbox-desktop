@@ -518,6 +518,26 @@ import {
 } from "./sourceControl.ts";
 import { VcsError } from "./vcs.ts";
 import { Project, ProjectMutation, ProjectMutationError } from "./project.ts";
+import {
+  ExtensionInstallInput,
+  ExtensionInstallResult,
+  ExtensionOperationError,
+  ExtensionRebuildInput,
+  ExtensionRebuildResult,
+  ExtensionRollbackInput,
+  ExtensionRollbackResult,
+  ExtensionsCatalogInput,
+  ExtensionsCatalogResult,
+  ExtensionSetEnabledInput,
+  ExtensionSetEnabledResult,
+  ExtensionsListResult,
+  ExtensionStorageGetInput,
+  ExtensionStorageGetResult,
+  ExtensionStorageSetInput,
+  ExtensionStorageSetResult,
+  ExtensionUninstallInput,
+  ExtensionUninstallResult,
+} from "./extensions.ts";
 
 export const WS_METHODS = {
   projectsListEntries: "projects.listEntries",
@@ -791,6 +811,17 @@ export const WS_METHODS = {
   subscribeServerLifecycle: "subscribeServerLifecycle",
   subscribeAuthAccess: "subscribeAuthAccess",
   subscribeResourceTelemetry: "subscribeResourceTelemetry",
+
+  extensionsList: "extensions.list",
+  extensionsCatalog: "extensions.catalog",
+  extensionsInstall: "extensions.install",
+  extensionsUninstall: "extensions.uninstall",
+  extensionsSetEnabled: "extensions.setEnabled",
+  extensionsRebuild: "extensions.rebuild",
+  extensionsRollback: "extensions.rollback",
+  extensionsStorageGet: "extensions.storageGet",
+  extensionsStorageSet: "extensions.storageSet",
+  subscribeExtensions: "subscribeExtensions",
 } as const;
 
 const WsServerUpsertKeybindingRpc = Rpc.make(WS_METHODS.serverUpsertKeybinding, {
@@ -1184,6 +1215,67 @@ const WsServerCheckSecretSourceRpc = Rpc.make(WS_METHODS.serverCheckSecretSource
   payload: Schema.Struct({ source: SecretReference }),
   success: SecretSourceCheckResult,
   error: EnvironmentAuthorizationError,
+});
+
+const WsExtensionsListRpc = Rpc.make(WS_METHODS.extensionsList, {
+  payload: Schema.Struct({}),
+  success: ExtensionsListResult,
+  error: Schema.Union([ExtensionOperationError, EnvironmentAuthorizationError]),
+});
+
+const WsExtensionsCatalogRpc = Rpc.make(WS_METHODS.extensionsCatalog, {
+  payload: ExtensionsCatalogInput,
+  success: ExtensionsCatalogResult,
+  error: Schema.Union([ExtensionOperationError, EnvironmentAuthorizationError]),
+});
+
+const WsExtensionsInstallRpc = Rpc.make(WS_METHODS.extensionsInstall, {
+  payload: ExtensionInstallInput,
+  success: ExtensionInstallResult,
+  error: Schema.Union([ExtensionOperationError, EnvironmentAuthorizationError]),
+});
+
+const WsExtensionsUninstallRpc = Rpc.make(WS_METHODS.extensionsUninstall, {
+  payload: ExtensionUninstallInput,
+  success: ExtensionUninstallResult,
+  error: Schema.Union([ExtensionOperationError, EnvironmentAuthorizationError]),
+});
+
+const WsExtensionsSetEnabledRpc = Rpc.make(WS_METHODS.extensionsSetEnabled, {
+  payload: ExtensionSetEnabledInput,
+  success: ExtensionSetEnabledResult,
+  error: Schema.Union([ExtensionOperationError, EnvironmentAuthorizationError]),
+});
+
+const WsExtensionsRebuildRpc = Rpc.make(WS_METHODS.extensionsRebuild, {
+  payload: ExtensionRebuildInput,
+  success: ExtensionRebuildResult,
+  error: Schema.Union([ExtensionOperationError, EnvironmentAuthorizationError]),
+});
+
+const WsExtensionsRollbackRpc = Rpc.make(WS_METHODS.extensionsRollback, {
+  payload: ExtensionRollbackInput,
+  success: ExtensionRollbackResult,
+  error: Schema.Union([ExtensionOperationError, EnvironmentAuthorizationError]),
+});
+
+const WsExtensionsStorageGetRpc = Rpc.make(WS_METHODS.extensionsStorageGet, {
+  payload: ExtensionStorageGetInput,
+  success: ExtensionStorageGetResult,
+  error: Schema.Union([ExtensionOperationError, EnvironmentAuthorizationError]),
+});
+
+const WsExtensionsStorageSetRpc = Rpc.make(WS_METHODS.extensionsStorageSet, {
+  payload: ExtensionStorageSetInput,
+  success: ExtensionStorageSetResult,
+  error: Schema.Union([ExtensionOperationError, EnvironmentAuthorizationError]),
+});
+
+const WsSubscribeExtensionsRpc = Rpc.make(WS_METHODS.subscribeExtensions, {
+  payload: Schema.Struct({}),
+  success: ExtensionsListResult,
+  error: EnvironmentAuthorizationError,
+  stream: true,
 });
 
 const WsServerSearchAcpRegistryRpc = Rpc.make(WS_METHODS.serverSearchAcpRegistry, {
@@ -2958,6 +3050,16 @@ export const WsRpcGroup = RpcGroup.make(
   WsSubscribeServerLifecycleRpc,
   WsSubscribeAuthAccessRpc,
   WsSubscribeResourceTelemetryRpc,
+  WsExtensionsListRpc,
+  WsExtensionsCatalogRpc,
+  WsExtensionsInstallRpc,
+  WsExtensionsUninstallRpc,
+  WsExtensionsSetEnabledRpc,
+  WsExtensionsRebuildRpc,
+  WsExtensionsRollbackRpc,
+  WsExtensionsStorageGetRpc,
+  WsExtensionsStorageSetRpc,
+  WsSubscribeExtensionsRpc,
   WsOrchestrationV2DispatchCommandRpc,
   WsOrchestrationV2GetWorkflowScriptRpc,
   WsOrchestrationV2GetNativeChildWorkRpc,

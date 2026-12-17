@@ -193,45 +193,15 @@ function offerDownload(download: PreviewStreamDownload) {
   });
 }
 
-export interface DesignNormalizedRect {
-  readonly left: number;
-  readonly top: number;
-  readonly width: number;
-  readonly height: number;
-}
-
-export interface DesignCrossContainerDropPreview {
-  readonly containerRect: DesignNormalizedRect;
-  readonly lineRect?: DesignNormalizedRect | null | undefined;
-  readonly place: "before" | "after" | "inside";
-  readonly label?: string | null | undefined;
-}
-
-export interface DesignSiblingLayout {
-  readonly parentRect: DesignNormalizedRect;
-  readonly axis: "x" | "y";
-  readonly fromIndex: number;
-  readonly isDynamic?: boolean | undefined;
-  readonly siblings: ReadonlyArray<{
-    readonly index: number;
-    readonly rect: DesignNormalizedRect;
-  }>;
-}
-
-const DYNAMIC_LIST_BLOCKED_REASON =
-  "This element is rendered inside a repeated list (.map()), so reordering it in JSX cannot be saved automatically. You can still restyle it here, or ask AI to reorder the list data.";
-
-function computeNormalizedDropSlot(
-  layout: DesignSiblingLayout,
-  point: { readonly x: number; readonly y: number },
-): number {
-  for (let i = 0; i < layout.siblings.length; i += 1) {
-    const r = layout.siblings[i]!.rect;
-    const mid = layout.axis === "x" ? r.left + r.width / 2 : r.top + r.height / 2;
-    const pos = layout.axis === "x" ? point.x : point.y;
-    if (pos < mid) return i;
-  }
-  return layout.siblings.length;
+export interface ServerBrowserOverlayContext {
+  readonly clientToPage: (clientX: number, clientY: number) => { x: number; y: number } | null;
+  readonly pageToDisplay: (rect: {
+    readonly left: number;
+    readonly top: number;
+    readonly width: number;
+    readonly height: number;
+  }) => { left: number; top: number; width: number; height: number } | null;
+  readonly sendWheel: (dx: number, dy: number, x: number, y: number) => void;
 }
 
 export function ServerBrowserSurface(props: {
@@ -247,57 +217,10 @@ export function ServerBrowserSurface(props: {
   readonly onViewport?: (viewport: PreviewStreamViewport) => void;
   readonly onControl?: (control: PreviewStreamControl | null) => void;
   readonly onPopup?: (tabId: string) => void;
-  readonly onDesignClick?: (point: {
-    readonly x: number;
-    readonly y: number;
-    readonly drillDown?: boolean;
-  }) => void;
-  readonly onDesignDeselect?: () => void;
-  readonly onDesignDoubleClick?: (point: { readonly x: number; readonly y: number }) => void;
-  readonly onDesignHover?: (point: { readonly x: number; readonly y: number } | null) => void;
-  readonly onDesignDragEnd?: (delta: { readonly dx: number; readonly dy: number }) => void;
-  readonly onDesignResizeEnd?: (next: { readonly width: number; readonly height: number }) => void;
-  readonly designInlineTextEdit?: {
-    readonly initialText: string;
-    readonly onCommit: (nextText: string) => void;
-    readonly onCancel: () => void;
-  } | null;
-  readonly onDesignBlockReorder?: (move: {
-    readonly fromIndex: number;
-    readonly toIndex: number;
-  }) => void;
-  readonly onDesignBlockDragMove?: (
-    point: { readonly x: number; readonly y: number } | null,
-  ) => void;
-  readonly onDesignBlockMove?: (move: { readonly dropX: number; readonly dropY: number }) => void;
-  readonly onDesignReorderBlocked?: (reason: string) => void;
-  readonly onDesignDrop?: (payload: {
-    readonly kind: string;
-    readonly promptHint?: string;
-    readonly dropX: number;
-    readonly dropY: number;
-  }) => void;
-  readonly onDesignViewportChange?: () => void;
-  readonly designDragMode?: "blocks" | "freeform";
-  readonly designElementLocked?: boolean;
-  readonly designSiblingLayout?: DesignSiblingLayout | null;
-  readonly designCrossContainerDrop?: DesignCrossContainerDropPreview | null;
-  readonly designHoverBox?: {
-    readonly left: number;
-    readonly top: number;
-    readonly width: number;
-    readonly height: number;
-    readonly label?: string | null;
-  } | null;
-  readonly designSelectedBox?: {
-    readonly left: number;
-    readonly top: number;
-    readonly width: number;
-    readonly height: number;
-    readonly label?: string | null;
-  } | null;
   readonly className?: string;
   readonly pdfUrl?: string | null;
+  readonly interceptPointer?: boolean;
+  readonly overlay?: import("react").ComponentType<ServerBrowserOverlayContext>;
   readonly ref?: Ref<ServerBrowserHandle>;
 }) {
   const {
@@ -313,27 +236,10 @@ export function ServerBrowserSurface(props: {
     onViewport,
     onControl,
     onPopup,
-    onDesignClick,
-    onDesignDeselect,
-    onDesignDoubleClick,
-    onDesignHover,
-    onDesignDragEnd,
-    onDesignResizeEnd,
-    designInlineTextEdit = null,
-    onDesignBlockReorder,
-    onDesignBlockDragMove,
-    onDesignBlockMove,
-    onDesignReorderBlocked,
-    onDesignDrop,
-    onDesignViewportChange,
-    designDragMode = "blocks",
-    designElementLocked = false,
-    designSiblingLayout = null,
-    designCrossContainerDrop = null,
-    designHoverBox,
-    designSelectedBox,
     className,
     pdfUrl = null,
+    interceptPointer = false,
+    overlay,
     ref,
   } = props;
   const gt = useGT();
@@ -403,75 +309,6 @@ export function ServerBrowserSurface(props: {
   const touchRef = useRef<TouchGesture | null>(null);
   const probeRef = useRef<TouchProbe | null>(null);
   const lastProbeRef = useRef<{ x: number; y: number; editable: boolean; at: number } | null>(null);
-  const designDragRef = useRef<{
-    kind: "blocks" | "freeform";
-    startClientX: number;
-    startClientY: number;
-    startPoint: { readonly x: number; readonly y: number } | null;
-    canDrag: boolean;
-    dragging: boolean;
-    siblingLayout: DesignSiblingLayout | null;
-    toIndex: number;
-    crossContainerActive: boolean;
-  } | null>(null);
-  const [designDragOffset, setDesignDragOffset] = useState<{
-    readonly x: number;
-    readonly y: number;
-  } | null>(null);
-  const [designSnapGuides, setDesignSnapGuides] = useState<
-    ReadonlyArray<{ readonly axis: "x" | "y"; readonly pos: number }>
-  >([]);
-  const [designResizePreview, setDesignResizePreview] = useState<{
-    readonly left: number;
-    readonly top: number;
-    readonly width: number;
-    readonly height: number;
-  } | null>(null);
-  const designResizeRef = useRef<{
-    corner: "nw" | "n" | "ne" | "e" | "se" | "s" | "sw" | "w";
-    startClientX: number;
-    startClientY: number;
-    startLeft: number;
-    startTop: number;
-    startWidth: number;
-    startHeight: number;
-    boundsWidth: number;
-    boundsHeight: number;
-  } | null>(null);
-  const [inlineDraftText, setInlineDraftText] = useState("");
-  const [prevInlineTextEdit, setPrevInlineTextEdit] = useState(designInlineTextEdit);
-  if (designInlineTextEdit !== prevInlineTextEdit) {
-    setPrevInlineTextEdit(designInlineTextEdit);
-    if (designInlineTextEdit) {
-      setInlineDraftText(designInlineTextEdit.initialText);
-    }
-  }
-  const inlineTextInputRef = useRef<HTMLTextAreaElement | null>(null);
-  const lastDesignDoubleClickAtRef = useRef(0);
-  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- focuses inline canvas text input when double-click editing opens
-  useEffect(() => {
-    if (!designInlineTextEdit) return;
-    const rafId = requestAnimationFrame(() => {
-      const el = inlineTextInputRef.current;
-      if (!el) return;
-      el.focus();
-      el.select();
-    });
-    return () => cancelAnimationFrame(rafId);
-  }, [designInlineTextEdit]);
-  const [designBlockDrop, setDesignBlockDrop] = useState<{
-    readonly layout: DesignSiblingLayout;
-    readonly slot: number;
-  } | null>(null);
-  const [designBlockDragCursor, setDesignBlockDragCursor] = useState<{
-    readonly x: number;
-    readonly y: number;
-  } | null>(null);
-  const [designPendingDrop, setDesignPendingDrop] = useState<{
-    readonly anchorBox: typeof designSelectedBox;
-    readonly x: number;
-    readonly y: number;
-  } | null>(null);
   const firstFrame = useEffectEvent(() => onFirstFrame?.());
   const [framesStalled, setFramesStalled] = useState(false);
   const syncNoFrameTimer = useEffectEvent((paused: boolean) => {
@@ -579,13 +416,6 @@ export function ServerBrowserSurface(props: {
     scheduleFlush();
   };
 
-  const [designCanvasBounds, setDesignCanvasBounds] = useState<{
-    readonly offsetX: number;
-    readonly offsetY: number;
-    readonly width: number;
-    readonly height: number;
-  } | null>(null);
-
   const canvasImageBounds = () => {
     const canvas = canvasRef.current;
     if (!canvas || !hasFrameRef.current || !(canvas.width > 0 && canvas.height > 0)) return null;
@@ -599,65 +429,9 @@ export function ServerBrowserSurface(props: {
     return { rect, offsetX, offsetY, width, height };
   };
 
-  const syncDesignCanvasBounds = useEffectEvent(() => {
-    const bounds = canvasImageBounds();
-    if (!bounds) return null;
-    setDesignCanvasBounds((prev) =>
-      prev &&
-      prev.offsetX === bounds.offsetX &&
-      prev.offsetY === bounds.offsetY &&
-      prev.width === bounds.width &&
-      prev.height === bounds.height
-        ? prev
-        : {
-            offsetX: bounds.offsetX,
-            offsetY: bounds.offsetY,
-            width: bounds.width,
-            height: bounds.height,
-          },
-    );
-    return bounds;
-  });
-
-  const designViewportSyncTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
-  const designViewportSyncLastRunRef = useRef(0);
-  const designViewportChanged = useEffectEvent(() => onDesignViewportChange?.());
-  const clearDesignHover = useEffectEvent(() => onDesignHover?.(null));
-  const scheduleDesignViewportSync = useEffectEvent((delayMs = 100) => {
-    syncDesignCanvasBounds();
-    const now = performance.now();
-    if (now - designViewportSyncLastRunRef.current >= delayMs) {
-      designViewportSyncLastRunRef.current = now;
-      designViewportChanged();
-    }
-    if (designViewportSyncTimerRef.current !== null) {
-      clearTimeout(designViewportSyncTimerRef.current);
-    }
-    designViewportSyncTimerRef.current = setTimeout(() => {
-      designViewportSyncTimerRef.current = null;
-      designViewportSyncLastRunRef.current = performance.now();
-      syncDesignCanvasBounds();
-      designViewportChanged();
-    }, delayMs);
-  });
-
   const normalizedPagePoint = (clientX: number, clientY: number) => {
     const bounds = canvasImageBounds();
     if (!bounds) return null;
-    setDesignCanvasBounds((prev) =>
-      prev &&
-      prev.offsetX === bounds.offsetX &&
-      prev.offsetY === bounds.offsetY &&
-      prev.width === bounds.width &&
-      prev.height === bounds.height
-        ? prev
-        : {
-            offsetX: bounds.offsetX,
-            offsetY: bounds.offsetY,
-            width: bounds.width,
-            height: bounds.height,
-          },
-    );
     const nx = (clientX - bounds.rect.left - bounds.offsetX) / bounds.width;
     const ny = (clientY - bounds.rect.top - bounds.offsetY) / bounds.height;
     if (nx < 0 || ny < 0 || nx > 1 || ny > 1) return null;
@@ -769,13 +543,11 @@ export function ServerBrowserSurface(props: {
       if (previous?.width === size.width && previous.height === size.height) return;
       sizeRef.current = size;
       if (followSize) clientRef.current?.send({ type: "resize", ...size });
-      scheduleDesignViewportSync(RESIZE_THROTTLE_MS);
       // Updating the cap restarts the screencast; wait until resizing settles.
       if (capTimer !== null) clearTimeout(capTimer);
       capTimer = setTimeout(updateCap, previous === null ? 0 : RESIZE_THROTTLE_MS * 2);
     };
     const stopObserving = observeResize(element, () => {
-      syncDesignCanvasBounds();
       if (timer !== null) return;
       timer = setTimeout(measure, sizeRef.current === null ? 0 : RESIZE_THROTTLE_MS);
     });
@@ -809,7 +581,6 @@ export function ServerBrowserSurface(props: {
         setFramesStalled(false);
         firstFrame();
       }
-      syncDesignCanvasBounds();
     });
     const client = createPreviewStreamClient(
       {
@@ -849,7 +620,6 @@ export function ServerBrowserSurface(props: {
         onViewport: (viewport) => {
           viewportRef.current = viewport;
           viewportChanged(viewport);
-          scheduleDesignViewportSync(120);
         },
         onControl: (next) => {
           const previous = controlRef.current;
@@ -883,9 +653,6 @@ export function ServerBrowserSurface(props: {
           } else if (previous?.controller !== "you") {
             const size = sizeRef.current;
             if (followSize && size) client.send({ type: "resize", ...size });
-          }
-          if (next.controller !== previous?.controller) {
-            scheduleDesignViewportSync(220);
           }
         },
         onConnectedChange: (connected) => {
@@ -970,9 +737,6 @@ export function ServerBrowserSurface(props: {
             ? (viewportRef.current?.height ?? 0)
             : 1;
       queueWheel(point, event.deltaX * unit, event.deltaY * unit, previewStreamModifiers(event));
-      clearDesignHover();
-      setDesignPendingDrop(null);
-      scheduleDesignViewportSync(120);
     };
     canvas.addEventListener("wheel", onWheel, { passive: false });
     return () => canvas.removeEventListener("wheel", onWheel);
@@ -982,258 +746,37 @@ export function ServerBrowserSurface(props: {
   useEffect(
     () => () => {
       if (inputFrameRef.current !== null) cancelAnimationFrame(inputFrameRef.current);
-      if (designViewportSyncTimerRef.current !== null) {
-        clearTimeout(designViewportSyncTimerRef.current);
-      }
     },
     [],
   );
 
+  const handleOverlayClientToPage = useEffectEvent((clientX: number, clientY: number) =>
+    normalizedPagePoint(clientX, clientY),
+  );
+  const handleOverlayPageToDisplay = useEffectEvent(
+    (rect: {
+      readonly left: number;
+      readonly top: number;
+      readonly width: number;
+      readonly height: number;
+    }) => {
+      const bounds = canvasImageBounds();
+      if (!bounds) return null;
+      return {
+        left: bounds.offsetX + rect.left * bounds.width,
+        top: bounds.offsetY + rect.top * bounds.height,
+        width: rect.width * bounds.width,
+        height: rect.height * bounds.height,
+      };
+    },
+  );
+  const handleOverlaySendWheel = useEffectEvent((dx: number, dy: number, x: number, y: number) => {
+    queueWheel({ x, y, scale: 1 }, dx, dy, 0);
+  });
+  const OverlayComponent = overlay;
+
   const handlePointer = (event: PointerEvent<HTMLCanvasElement>) => {
-    if (onDesignClick && event.pointerType !== "touch") {
-      if (event.type === "pointerdown" && event.button === 0) {
-        const point = normalizedPagePoint(event.clientX, event.clientY);
-        const inSelected = Boolean(
-          point &&
-          designSelectedBox &&
-          point.x >= designSelectedBox.left &&
-          point.x <= designSelectedBox.left + designSelectedBox.width &&
-          point.y >= designSelectedBox.top &&
-          point.y <= designSelectedBox.top + designSelectedBox.height,
-        );
-        const clickCount = countClick("left", event.clientX, event.clientY, event.timeStamp);
-        const drillDown = clickCount >= 2;
-        const wantsAltNudge = event.altKey && Boolean(onDesignDragEnd);
-        const isBlocksDrag =
-          !wantsAltNudge &&
-          designDragMode === "blocks" &&
-          (Boolean(onDesignBlockReorder) || Boolean(onDesignBlockMove)) &&
-          (Boolean(designSiblingLayout) || Boolean(onDesignBlockMove));
-        const canDrag =
-          !drillDown &&
-          !designElementLocked &&
-          inSelected &&
-          (isBlocksDrag || Boolean(onDesignDragEnd));
-        designDragRef.current = {
-          kind: isBlocksDrag ? "blocks" : "freeform",
-          startClientX: event.clientX,
-          startClientY: event.clientY,
-          startPoint: point,
-          canDrag,
-          dragging: false,
-          siblingLayout: isBlocksDrag ? designSiblingLayout : null,
-          toIndex: isBlocksDrag && designSiblingLayout ? designSiblingLayout.fromIndex : 0,
-          crossContainerActive: false,
-        };
-        if (canDrag) {
-          event.currentTarget.setPointerCapture(event.pointerId);
-        }
-        if (drillDown) {
-          designDragRef.current = null;
-          setDesignPendingDrop(null);
-          setDesignBlockDrop(null);
-          if (point) {
-            if (onDesignDoubleClick) {
-              lastDesignDoubleClickAtRef.current = performance.now();
-              onDesignDoubleClick(point);
-            } else {
-              onDesignClick({ ...point, drillDown: true });
-            }
-          }
-        }
-        return;
-      }
-      if (event.type === "pointermove") {
-        const drag = designDragRef.current;
-        if (drag?.canDrag) {
-          const dx = event.clientX - drag.startClientX;
-          const dy = event.clientY - drag.startClientY;
-          if (drag.dragging || Math.hypot(dx, dy) > 5) {
-            drag.dragging = true;
-            if (drag.kind === "blocks") {
-              const canvasRect = canvasRef.current?.getBoundingClientRect();
-              if (canvasRect) {
-                setDesignBlockDragCursor({
-                  x: event.clientX - canvasRect.left,
-                  y: event.clientY - canvasRect.top,
-                });
-              }
-              const layout = drag.siblingLayout;
-              const pt = normalizedPagePoint(event.clientX, event.clientY);
-              if (pt && !layout?.isDynamic) {
-                const insideParent = Boolean(
-                  layout &&
-                  layout.siblings.length > 1 &&
-                  pt.x >= layout.parentRect.left - 0.005 &&
-                  pt.x <= layout.parentRect.left + layout.parentRect.width + 0.005 &&
-                  pt.y >= layout.parentRect.top - 0.005 &&
-                  pt.y <= layout.parentRect.top + layout.parentRect.height + 0.005,
-                );
-                if (insideParent && layout) {
-                  if (drag.crossContainerActive) {
-                    drag.crossContainerActive = false;
-                    onDesignBlockDragMove?.(null);
-                  }
-                  const slot = computeNormalizedDropSlot(layout, pt);
-                  drag.toIndex = slot > layout.fromIndex ? slot - 1 : slot;
-                  setDesignBlockDrop((prev) =>
-                    prev && prev.layout === layout && prev.slot === slot ? prev : { layout, slot },
-                  );
-                } else if (onDesignBlockMove) {
-                  drag.crossContainerActive = true;
-                  setDesignBlockDrop(null);
-                  onDesignBlockDragMove?.(pt);
-                }
-              }
-              return;
-            }
-            const bounds = designCanvasBounds ?? canvasImageBounds();
-            let snappedDx = dx;
-            let snappedDy = dy;
-            const activeGuides: Array<{ readonly axis: "x" | "y"; readonly pos: number }> = [];
-            if (bounds && designSelectedBox && !event.altKey) {
-              const snapThresh = 6;
-              const candLeft = bounds.offsetX + designSelectedBox.left * bounds.width + dx;
-              const candWidth = designSelectedBox.width * bounds.width;
-              const candRight = candLeft + candWidth;
-              const candCenterX = candLeft + candWidth / 2;
-              const candTop = bounds.offsetY + designSelectedBox.top * bounds.height + dy;
-              const candHeight = designSelectedBox.height * bounds.height;
-              const candBottom = candTop + candHeight;
-              const candCenterY = candTop + candHeight / 2;
-
-              const xTargets = [0.5];
-              const yTargets = [0.5];
-              if (designSiblingLayout) {
-                const pr = designSiblingLayout.parentRect;
-                xTargets.push(pr.left, pr.left + pr.width / 2, pr.left + pr.width);
-                yTargets.push(pr.top, pr.top + pr.height / 2, pr.top + pr.height);
-                for (const sib of designSiblingLayout.siblings) {
-                  if (sib.index === designSiblingLayout.fromIndex) continue;
-                  xTargets.push(
-                    sib.rect.left,
-                    sib.rect.left + sib.rect.width / 2,
-                    sib.rect.left + sib.rect.width,
-                  );
-                  yTargets.push(
-                    sib.rect.top,
-                    sib.rect.top + sib.rect.height / 2,
-                    sib.rect.top + sib.rect.height,
-                  );
-                }
-              }
-
-              let bestXDiff = snapThresh + 1;
-              let bestXDelta = 0;
-              let bestXGuide: number | null = null;
-              for (const normX of xTargets) {
-                const targetPx = bounds.offsetX + normX * bounds.width;
-                for (const edgePx of [candLeft, candCenterX, candRight]) {
-                  const diff = targetPx - edgePx;
-                  if (Math.abs(diff) < Math.abs(bestXDiff)) {
-                    bestXDiff = diff;
-                    bestXDelta = diff;
-                    bestXGuide = normX;
-                  }
-                }
-              }
-              if (bestXGuide !== null) {
-                snappedDx = Math.round(dx + bestXDelta);
-                activeGuides.push({ axis: "x", pos: bestXGuide });
-              }
-
-              let bestYDiff = snapThresh + 1;
-              let bestYDelta = 0;
-              let bestYGuide: number | null = null;
-              for (const normY of yTargets) {
-                const targetPx = bounds.offsetY + normY * bounds.height;
-                for (const edgePx of [candTop, candCenterY, candBottom]) {
-                  const diff = targetPx - edgePx;
-                  if (Math.abs(diff) < Math.abs(bestYDiff)) {
-                    bestYDiff = diff;
-                    bestYDelta = diff;
-                    bestYGuide = normY;
-                  }
-                }
-              }
-              if (bestYGuide !== null) {
-                snappedDy = Math.round(dy + bestYDelta);
-                activeGuides.push({ axis: "y", pos: bestYGuide });
-              }
-            }
-            setDesignSnapGuides(activeGuides);
-            setDesignDragOffset({ x: snappedDx, y: snappedDy });
-            return;
-          }
-        }
-        onDesignHover?.(normalizedPagePoint(event.clientX, event.clientY));
-        return;
-      }
-      if (event.type === "pointerup" || event.type === "pointercancel") {
-        const drag = designDragRef.current;
-        const lastOffset = designDragOffset;
-        designDragRef.current = null;
-        setDesignDragOffset(null);
-        setDesignSnapGuides([]);
-        setDesignBlockDrop(null);
-        setDesignBlockDragCursor(null);
-        if (event.currentTarget.hasPointerCapture?.(event.pointerId)) {
-          event.currentTarget.releasePointerCapture(event.pointerId);
-        }
-        if (drag) {
-          if (drag.kind === "blocks") {
-            onDesignBlockDragMove?.(null);
-          }
-          if (drag.dragging && event.type === "pointerup") {
-            if (drag.kind === "blocks") {
-              if (drag.siblingLayout?.isDynamic) {
-                onDesignReorderBlocked?.(DYNAMIC_LIST_BLOCKED_REASON);
-              } else if (drag.crossContainerActive && onDesignBlockMove) {
-                const pt = normalizedPagePoint(event.clientX, event.clientY);
-                if (pt) {
-                  onDesignBlockMove({ dropX: pt.x, dropY: pt.y });
-                }
-              } else if (drag.siblingLayout && drag.toIndex !== drag.siblingLayout.fromIndex) {
-                onDesignBlockReorder?.({
-                  fromIndex: drag.siblingLayout.fromIndex,
-                  toIndex: drag.toIndex,
-                });
-              }
-            } else if (drag.kind === "freeform" && onDesignDragEnd) {
-              const bounds = designCanvasBounds ?? canvasImageBounds();
-              if (bounds) {
-                const clientDx = lastOffset ? lastOffset.x : event.clientX - drag.startClientX;
-                const clientDy = lastOffset ? lastOffset.y : event.clientY - drag.startClientY;
-                const pageW = viewportRef.current?.width ?? canvasRef.current?.width ?? 1280;
-                const pageH = viewportRef.current?.height ?? canvasRef.current?.height ?? 800;
-                const dxPx = Math.round((clientDx / bounds.width) * pageW);
-                const dyPx = Math.round((clientDy / bounds.height) * pageH);
-                if (dxPx !== 0 || dyPx !== 0) {
-                  setDesignPendingDrop({
-                    anchorBox: designSelectedBox,
-                    x: clientDx,
-                    y: clientDy,
-                  });
-                  onDesignDragEnd({ dx: dxPx, dy: dyPx });
-                }
-              }
-            }
-          } else if (!drag.dragging && event.type === "pointerup") {
-            setDesignPendingDrop(null);
-            if (drag.startPoint) {
-              onDesignClick(drag.startPoint);
-            } else {
-              onDesignDeselect?.();
-            }
-          }
-          return;
-        }
-      }
-    }
-    if (onDesignHover && event.pointerType !== "touch" && event.type === "pointermove") {
-      onDesignHover(normalizedPagePoint(event.clientX, event.clientY));
-      return;
-    }
+    if (interceptPointer) return;
     if (controlRef.current?.controller !== "you") return;
     // Thumb buttons drive this tab's history in handleMouseUp, never the page.
     if (historyDeltaOf(event.button) !== null) return;
@@ -1305,10 +848,6 @@ export function ServerBrowserSurface(props: {
       else if (probe?.editable === false) inputRef.current?.blur();
       if (probe && !probe.answered) probe.tapped = true;
       else probeRef.current = null;
-      if (onDesignClick) {
-        onDesignClick({ x: point.x, y: point.y });
-        return;
-      }
       flushInput();
       const clickCount = countClick("left", clientX, clientY, event.timeStamp);
       const at = { x: point.x, y: point.y, modifiers: 0 };
@@ -1534,420 +1073,21 @@ export function ServerBrowserSurface(props: {
         ) : null}
         <canvas
           ref={canvasRef}
-          className={cn(
-            "block size-full touch-none object-contain",
-            designDragOffset || designBlockDragCursor
-              ? "cursor-grabbing"
-              : onDesignClick && "cursor-crosshair",
-          )}
+          className={cn("block size-full touch-none object-contain")}
           onPointerDown={handlePointer}
           onPointerMove={handlePointer}
           onPointerUp={handlePointer}
           onPointerCancel={handlePointer}
-          onPointerLeave={() => onDesignHover?.(null)}
-          onDoubleClick={(event) => {
-            if (!onDesignDoubleClick || designInlineTextEdit) return;
-            designDragRef.current = null;
-            if (performance.now() - lastDesignDoubleClickAtRef.current < 350) return;
-            const point = normalizedPagePoint(event.clientX, event.clientY);
-            if (!point) return;
-            lastDesignDoubleClickAtRef.current = performance.now();
-            onDesignDoubleClick(point);
-          }}
           onMouseDown={(event) => event.preventDefault()}
           onContextMenu={(event) => event.preventDefault()}
-          onDragOver={(event) => {
-            if (!onDesignDrop) return;
-            if (!event.dataTransfer.types.includes("application/x-sandbox-insert")) return;
-            event.preventDefault();
-            event.dataTransfer.dropEffect = "copy";
-          }}
-          onDrop={(event) => {
-            if (!onDesignDrop) return;
-            const raw = event.dataTransfer.getData("application/x-sandbox-insert");
-            if (!raw) return;
-            event.preventDefault();
-            const point = normalizedPagePoint(event.clientX, event.clientY);
-            if (!point) return;
-            try {
-              const parsed = JSON.parse(raw) as { kind?: unknown; promptHint?: unknown };
-              if (typeof parsed.kind === "string") {
-                onDesignDrop({
-                  kind: parsed.kind,
-                  ...(typeof parsed.promptHint === "string"
-                    ? { promptHint: parsed.promptHint }
-                    : {}),
-                  dropX: point.x,
-                  dropY: point.y,
-                });
-              }
-            } catch {
-              // ignore malformed drag payload
-            }
-          }}
         />
-        {(designHoverBox || designSelectedBox) &&
-          designCanvasBounds &&
-          (() => {
-            const bounds = designCanvasBounds;
-            const renderBox = (
-              box: {
-                readonly left: number;
-                readonly top: number;
-                readonly width: number;
-                readonly height: number;
-                readonly label?: string | null;
-              },
-              kind: "hover" | "selected",
-            ) => {
-              const activeSelectedBox =
-                kind === "selected" && designResizePreview ? designResizePreview : box;
-              const left = bounds.offsetX + activeSelectedBox.left * bounds.width;
-              const top = bounds.offsetY + activeSelectedBox.top * bounds.height;
-              const width = Math.max(2, activeSelectedBox.width * bounds.width);
-              const height = Math.max(2, activeSelectedBox.height * bounds.height);
-              const showResizeHandles =
-                kind === "selected" && !designElementLocked && Boolean(onDesignResizeEnd);
-              return (
-                <div
-                  key={kind}
-                  className={cn(
-                    "pointer-events-none absolute rounded-xs transition-opacity",
-                    kind === "selected"
-                      ? designBlockDragCursor
-                        ? "z-20 border-2 border-dashed border-primary/70 bg-primary/5 opacity-40"
-                        : "z-20 border-2 border-primary bg-primary/10"
-                      : "z-10 border border-dashed border-info bg-info/10",
-                  )}
-                  style={{
-                    left,
-                    top,
-                    width,
-                    height,
-                    ...(kind === "selected" &&
-                    (designDragOffset ||
-                      (designPendingDrop && designPendingDrop.anchorBox === designSelectedBox))
-                      ? {
-                          transform: `translate(${(designDragOffset ?? designPendingDrop)!.x}px, ${(designDragOffset ?? designPendingDrop)!.y}px)`,
-                        }
-                      : {}),
-                  }}
-                >
-                  {box.label ? (
-                    <span
-                      className={cn(
-                        "absolute -top-5 left-0 max-w-52 truncate rounded-xs px-1.5 py-0.5 font-mono text-2xs leading-none shadow-xs",
-                        kind === "selected"
-                          ? "bg-primary text-primary-foreground"
-                          : "bg-info text-info-foreground",
-                      )}
-                    >
-                      {box.label}
-                    </span>
-                  ) : null}
-                  {showResizeHandles
-                    ? (
-                        [
-                          { id: "nw", cls: "-top-1 -left-1 cursor-nwse-resize" },
-                          { id: "n", cls: "-top-1 left-1/2 -translate-x-1/2 cursor-ns-resize" },
-                          { id: "ne", cls: "-top-1 -right-1 cursor-nesw-resize" },
-                          { id: "e", cls: "top-1/2 -right-1 -translate-y-1/2 cursor-ew-resize" },
-                          { id: "se", cls: "-bottom-1 -right-1 cursor-nwse-resize" },
-                          {
-                            id: "s",
-                            cls: "-bottom-1 left-1/2 -translate-x-1/2 cursor-ns-resize",
-                          },
-                          { id: "sw", cls: "-bottom-1 -left-1 cursor-nesw-resize" },
-                          { id: "w", cls: "top-1/2 -left-1 -translate-y-1/2 cursor-ew-resize" },
-                        ] as const
-                      ).map((handle) => (
-                        <span
-                          key={handle.id}
-                          role="presentation"
-                          onPointerDown={(e) => {
-                            e.stopPropagation();
-                            e.preventDefault();
-                            e.currentTarget.setPointerCapture(e.pointerId);
-                            designResizeRef.current = {
-                              corner: handle.id,
-                              startClientX: e.clientX,
-                              startClientY: e.clientY,
-                              startLeft: box.left,
-                              startTop: box.top,
-                              startWidth: box.width,
-                              startHeight: box.height,
-                              boundsWidth: bounds.width,
-                              boundsHeight: bounds.height,
-                            };
-                          }}
-                          onPointerMove={(e) => {
-                            const r = designResizeRef.current;
-                            if (!r || r.corner !== handle.id) return;
-                            e.stopPropagation();
-                            const dxNorm = (e.clientX - r.startClientX) / r.boundsWidth;
-                            const dyNorm = (e.clientY - r.startClientY) / r.boundsHeight;
-                            let nextLeft = r.startLeft;
-                            let nextTop = r.startTop;
-                            let nextWidth = r.startWidth;
-                            let nextHeight = r.startHeight;
-                            const minW = 16 / r.boundsWidth;
-                            const minH = 16 / r.boundsHeight;
-                            const hasEast = r.corner.includes("e");
-                            const hasWest = r.corner.includes("w");
-                            const hasSouth = r.corner.includes("s");
-                            const hasNorth = r.corner.includes("n");
-                            if (hasEast) {
-                              nextWidth = Math.max(minW, r.startWidth + dxNorm);
-                            } else if (hasWest) {
-                              nextWidth = Math.max(minW, r.startWidth - dxNorm);
-                              nextLeft = r.startLeft + (r.startWidth - nextWidth);
-                            }
-                            if (hasSouth) {
-                              nextHeight = Math.max(minH, r.startHeight + dyNorm);
-                            } else if (hasNorth) {
-                              nextHeight = Math.max(minH, r.startHeight - dyNorm);
-                              nextTop = r.startTop + (r.startHeight - nextHeight);
-                            }
-                            const isCorner = (hasEast || hasWest) && (hasNorth || hasSouth);
-                            if (isCorner && e.shiftKey && r.startWidth > 0 && r.startHeight > 0) {
-                              const aspect = r.startWidth / r.startHeight;
-                              if (Math.abs(dxNorm) >= Math.abs(dyNorm)) {
-                                const lockedH = Math.max(minH, nextWidth / aspect);
-                                if (hasNorth) {
-                                  nextTop = r.startTop + (r.startHeight - lockedH);
-                                }
-                                nextHeight = lockedH;
-                              } else {
-                                const lockedW = Math.max(minW, nextHeight * aspect);
-                                if (hasWest) {
-                                  nextLeft = r.startLeft + (r.startWidth - lockedW);
-                                }
-                                nextWidth = lockedW;
-                              }
-                            }
-                            setDesignResizePreview({
-                              left: nextLeft,
-                              top: nextTop,
-                              width: nextWidth,
-                              height: nextHeight,
-                            });
-                          }}
-                          onPointerUp={(e) => {
-                            const r = designResizeRef.current;
-                            if (!r || r.corner !== handle.id) return;
-                            e.stopPropagation();
-                            designResizeRef.current = null;
-                            if (e.currentTarget.hasPointerCapture?.(e.pointerId)) {
-                              e.currentTarget.releasePointerCapture(e.pointerId);
-                            }
-                            const finalPreview = designResizePreview;
-                            setDesignResizePreview(null);
-                            if (finalPreview && onDesignResizeEnd) {
-                              const pageW =
-                                viewportRef.current?.width ?? canvasRef.current?.width ?? 1280;
-                              const pageH =
-                                viewportRef.current?.height ?? canvasRef.current?.height ?? 800;
-                              onDesignResizeEnd({
-                                width: Math.round(finalPreview.width * pageW),
-                                height: Math.round(finalPreview.height * pageH),
-                              });
-                            }
-                          }}
-                          onPointerCancel={() => {
-                            designResizeRef.current = null;
-                            setDesignResizePreview(null);
-                          }}
-                          className={cn(
-                            "pointer-events-auto absolute size-2 rounded-xs border border-primary bg-primary-foreground shadow-xs",
-                            handle.cls,
-                          )}
-                        />
-                      ))
-                    : null}
-                  {kind === "selected" && designInlineTextEdit ? (
-                    <textarea
-                      ref={inlineTextInputRef}
-                      data-sandbox-inline-text-editor
-                      autoFocus
-                      value={inlineDraftText}
-                      onChange={(e) => setInlineDraftText(e.target.value)}
-                      onPointerDown={(e) => e.stopPropagation()}
-                      onMouseDown={(e) => e.stopPropagation()}
-                      onDoubleClick={(e) => e.stopPropagation()}
-                      onKeyDown={(e) => {
-                        e.stopPropagation();
-                        if (e.key === "Escape") {
-                          e.preventDefault();
-                          designInlineTextEdit.onCancel();
-                        } else if (e.key === "Enter" && !e.shiftKey) {
-                          e.preventDefault();
-                          designInlineTextEdit.onCommit(inlineDraftText);
-                        }
-                      }}
-                      onBlur={() => designInlineTextEdit.onCommit(inlineDraftText)}
-                      className="pointer-events-auto absolute inset-0 z-40 size-full resize-none rounded-xs border-2 border-primary bg-background/95 px-2 py-1 text-xs leading-snug text-foreground shadow-md outline-none"
-                    />
-                  ) : null}
-                </div>
-              );
-            };
-            const renderSnapGuides = () =>
-              designSnapGuides.map((guide) => (
-                <div
-                  key={`${guide.axis}:${guide.pos}`}
-                  data-sandbox-snap-guide={guide.axis}
-                  className="pointer-events-none absolute z-30 border-primary/80"
-                  style={
-                    guide.axis === "x"
-                      ? {
-                          left: bounds.offsetX + guide.pos * bounds.width,
-                          top: bounds.offsetY,
-                          width: 0,
-                          height: bounds.height,
-                          borderLeftWidth: 1,
-                          borderLeftStyle: "dashed",
-                        }
-                      : {
-                          left: bounds.offsetX,
-                          top: bounds.offsetY + guide.pos * bounds.height,
-                          width: bounds.width,
-                          height: 0,
-                          borderTopWidth: 1,
-                          borderTopStyle: "dashed",
-                        }
-                  }
-                />
-              ));
-            const renderBlockDropOverlay = () => {
-              if (!designBlockDrop) return null;
-              const { layout, slot } = designBlockDrop;
-              const pr = layout.parentRect;
-              const prev = slot > 0 ? layout.siblings[slot - 1]!.rect : null;
-              const next = slot < layout.siblings.length ? layout.siblings[slot]!.rect : null;
-              const refRect = next ?? prev ?? pr;
-
-              let lineStyle: { left: number; top: number; width: number; height: number };
-              if (layout.axis === "x") {
-                const xNorm =
-                  prev && next
-                    ? (prev.left + prev.width + next.left) / 2
-                    : next
-                      ? next.left
-                      : prev
-                        ? prev.left + prev.width
-                        : pr.left;
-                lineStyle = {
-                  left: bounds.offsetX + xNorm * bounds.width - 1,
-                  top: bounds.offsetY + refRect.top * bounds.height,
-                  width: 2,
-                  height: Math.max(12, refRect.height * bounds.height),
-                };
-              } else {
-                const yNorm =
-                  prev && next
-                    ? (prev.top + prev.height + next.top) / 2
-                    : next
-                      ? next.top
-                      : prev
-                        ? prev.top + prev.height
-                        : pr.top;
-                lineStyle = {
-                  left: bounds.offsetX + refRect.left * bounds.width,
-                  top: bounds.offsetY + yNorm * bounds.height - 1,
-                  width: Math.max(12, refRect.width * bounds.width),
-                  height: 2,
-                };
-              }
-
-              return (
-                <>
-                  <div
-                    data-design-parent-bounds
-                    className="pointer-events-none absolute z-15 rounded border border-dashed border-primary/55 bg-primary/[0.04]"
-                    style={{
-                      left: bounds.offsetX + pr.left * bounds.width,
-                      top: bounds.offsetY + pr.top * bounds.height,
-                      width: Math.max(2, pr.width * bounds.width),
-                      height: Math.max(2, pr.height * bounds.height),
-                    }}
-                  />
-                  <div
-                    data-design-drop-line
-                    className="pointer-events-none absolute z-30 rounded-full bg-primary shadow-xs"
-                    style={lineStyle}
-                  />
-                </>
-              );
-            };
-            const renderCrossContainerDropOverlay = () => {
-              if (!designCrossContainerDrop) return null;
-              const { containerRect, lineRect, place, label } = designCrossContainerDrop;
-              const isInside = place === "inside";
-              return (
-                <>
-                  <div
-                    data-design-cross-container-bounds
-                    className={cn(
-                      "pointer-events-none absolute z-15 rounded border-dashed",
-                      isInside
-                        ? "border-2 border-primary bg-primary/12"
-                        : "border border-primary/55 bg-primary/[0.04]",
-                    )}
-                    style={{
-                      left: bounds.offsetX + containerRect.left * bounds.width,
-                      top: bounds.offsetY + containerRect.top * bounds.height,
-                      width: Math.max(2, containerRect.width * bounds.width),
-                      height: Math.max(2, containerRect.height * bounds.height),
-                    }}
-                  >
-                    {label ? (
-                      <span
-                        className="absolute left-0 max-w-52 truncate rounded-xs bg-primary px-1.5 py-0.5 font-mono text-3xs leading-none font-medium text-primary-foreground shadow-xs"
-                        style={{
-                          top: containerRect.top * bounds.height < 20 ? 2 : -18,
-                        }}
-                      >
-                        {label}
-                      </span>
-                    ) : null}
-                  </div>
-                  {lineRect ? (
-                    <div
-                      data-design-cross-drop-line
-                      className="pointer-events-none absolute z-30 rounded-full bg-primary shadow-xs"
-                      style={{
-                        left: bounds.offsetX + lineRect.left * bounds.width,
-                        top: bounds.offsetY + lineRect.top * bounds.height,
-                        width: Math.max(2, lineRect.width * bounds.width),
-                        height: Math.max(2, lineRect.height * bounds.height),
-                      }}
-                    />
-                  ) : null}
-                </>
-              );
-            };
-            return (
-              <>
-                {renderBlockDropOverlay()}
-                {renderCrossContainerDropOverlay()}
-                {designBlockDragCursor ? (
-                  <div
-                    data-design-drag-ghost
-                    className="pointer-events-none absolute z-30 max-w-44 truncate rounded-full bg-primary px-2 py-0.5 font-mono text-3xs font-medium text-primary-foreground shadow-sm"
-                    style={{
-                      left: designBlockDragCursor.x + 12,
-                      top: designBlockDragCursor.y + 12,
-                    }}
-                  >
-                    {gt`Moving ${{ label: designSelectedBox?.label || gt`Block` }}`}
-                  </div>
-                ) : null}
-                {renderSnapGuides()}
-                {designHoverBox ? renderBox(designHoverBox, "hover") : null}
-                {designSelectedBox ? renderBox(designSelectedBox, "selected") : null}
-              </>
-            );
-          })()}
+        {OverlayComponent ? (
+          <OverlayComponent
+            clientToPage={handleOverlayClientToPage}
+            pageToDisplay={handleOverlayPageToDisplay}
+            sendWheel={handleOverlaySendWheel}
+          />
+        ) : null}
         {!pdfUrl && agentCursor && control?.controller !== "you" ? (
           <AgentCursorMark
             {...agentCursor}

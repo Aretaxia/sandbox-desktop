@@ -123,20 +123,11 @@ describe("T3 device instructions", () => {
     });
     assert.include(withProxy, "including `delegate_task`");
     assert.include(withProxy, "tool_call({ name, arguments })");
-    assert.include(withProxy, "`sandbox_design_*`");
-    assert.include(withProxy, "`sandbox_design_control`");
+    assert.notInclude(withProxy, "`sandbox_design_*`");
     assert.notInclude(t3AcpPromptWithInstructions({ prompt: "Hi.", state }), "tool_call(");
   });
 
-  it("advertises sandbox_design_* tools in browser instructions", () => {
-    for (const toolName of [
-      "`sandbox_design_status`",
-      "`sandbox_design_control`",
-      "`sandbox_design_inspect`",
-      "`sandbox_design_edit`",
-      "`sandbox_design_reorder`",
-    ]) {
-      assert.include(T3_CODE_BROWSER_TOOL_INSTRUCTIONS, toolName);
-    }
+  it("does not advertise DLC sandbox_design_* tools in base browser instructions", () => {
+    assert.notInclude(T3_CODE_BROWSER_TOOL_INSTRUCTIONS, "sandbox_design");
   });
 });

@@ -1,0 +1,769 @@
+import type { ExtensionSlotKind, InstalledExtension } from "@t3tools/contracts";
+import * as React from "react";
+import * as ReactDOM from "react-dom";
+import * as ReactJSXRuntime from "react/jsx-runtime";
+import { useSyncExternalStore } from "react";
+
+import { ServerBrowserSurface } from "../browser/ServerBrowserSurface";
+import { Button } from "../components/ui/button";
+import { cn } from "../lib/utils";
+
+export type WorkspaceModeId = "code" | (string & {});
+
+export interface LoadedSlotEntry {
+  readonly extensionId: string;
+  readonly kind: ExtensionSlotKind;
+  readonly id: string;
+  readonly label?: string | undefined;
+  readonly description?: string | undefined;
+  readonly order?: number | undefined;
+  readonly render: (props: Record<string, unknown>) => React.ReactNode;
+}
+
+export interface HostActionHook {
+  readonly extensionId: string;
+  readonly hookId: string;
+  readonly run: (...args: ReadonlyArray<unknown>) => unknown;
+}
+
+export interface SandboxExtensionStorage {
+  readonly get: <T = unknown>(key: string) => Promise<T | undefined>;
+  readonly getAll: () => Promise<Record<string, unknown>>;
+  readonly set: (key: string, value: unknown) => Promise<Record<string, unknown>>;
+}
+
+export interface SandboxExtensionAgentBridge {
+  readonly openWithContext: (input: {
+    readonly prompt: string;
+    readonly context?: Record<string, unknown> | undefined;
+  }) => Promise<void>;
+  readonly registerContextProvider: (
+    provider: () => Record<string, unknown> | Promise<Record<string, unknown>>,
+  ) => () => void;
+}
+
+export interface ExtensionMentionItem {
+  readonly path: string;
+  readonly label?: string | undefined;
+  readonly kind?: "file" | "directory" | "asset" | undefined;
+}
+
+export interface ExtensionMentionSource {
+  readonly extensionId: string;
+  readonly id: string;
+  readonly fetchItems: (input: {
+    readonly environmentId: string;
+    readonly workspaceRoot: string | null;
+    readonly query: string | null;
+    readonly signal?: AbortSignal | undefined;
+  }) => Promise<ReadonlyArray<ExtensionMentionItem>>;
+}
+
+export type ExtensionArtifactTarget = "image" | "html-render";
+
+export interface ExtensionArtifactContext {
+  readonly target: ExtensionArtifactTarget;
+  readonly environmentId: string | null;
+  readonly workspaceRoot: string | null;
+  readonly title: string;
+  readonly filePath?: string | undefined;
+  readonly htmlSourcePath?: string | undefined;
+  readonly readDataUrl?: (() => Promise<string>) | undefined;
+  readonly readHtml?: (() => Promise<string | null>) | undefined;
+  readonly width?: number | undefined;
+  readonly height?: number | undefined;
+}
+
+export interface ExtensionArtifactAction {
+  readonly extensionId: string;
+  readonly id: string;
+  readonly targets: ReadonlyArray<ExtensionArtifactTarget>;
+  readonly label: string;
+  readonly run: (artifact: ExtensionArtifactContext) => Promise<void> | void;
+}
+
+export interface ExtensionPreviewToolbarAction {
+  readonly extensionId: string;
+  readonly id: string;
+  readonly label: string;
+  readonly run: (ctx: {
+    readonly tabId: string | null;
+    readonly url: string | null;
+  }) => Promise<void> | void;
+}
+
+export interface ExtensionWorkspaceScope {
+  readonly environmentId: string | null;
+  readonly projectId: string | null;
+  readonly threadId: string | null;
+  readonly workspaceRoot: string | null;
+}
+
+export interface SandboxExtensionHttp {
+  readonly fetch: (subPath: string, init?: RequestInit) => Promise<Response>;
+  readonly subscribeSse: (
+    subPath: string,
+    query: Record<string, string>,
+    onEvent: (event: string, data: unknown) => void,
+  ) => () => void;
+}
+
+export interface SandboxExtensionWorkspace {
+  readonly requestMode: (mode: WorkspaceModeId, handoffPayload?: unknown) => void;
+  readonly consumeHandoff: <T = unknown>(mode: WorkspaceModeId) => T | undefined;
+  readonly getActiveScope: () => ExtensionWorkspaceScope;
+  readonly subscribeScope: (listener: (scope: ExtensionWorkspaceScope) => void) => () => void;
+}
+
+export interface SandboxExtensionPreview {
+  readonly Surface: typeof ServerBrowserSurface;
+}
+
+export interface SandboxExtensionUi {
+  readonly Button: typeof Button;
+  readonly cn: typeof cn;
+}
+
+export interface SandboxExtensionSdk {
+  readonly extensionId: string;
+  readonly React: typeof React;
+  readonly ui: SandboxExtensionUi;
+  readonly preview: SandboxExtensionPreview;
+  readonly registerSlot: (entry: Omit<LoadedSlotEntry, "extensionId">) => () => void;
+  readonly registerHostHook: (
+    hookId: string,
+    run: (...args: ReadonlyArray<unknown>) => unknown,
+  ) => () => void;
+  readonly registerMentionSource: (
+    source: Omit<ExtensionMentionSource, "extensionId">,
+  ) => () => void;
+  readonly registerArtifactAction: (
+    action: Omit<ExtensionArtifactAction, "extensionId">,
+  ) => () => void;
+  readonly registerPreviewToolbarAction: (
+    action: Omit<ExtensionPreviewToolbarAction, "extensionId">,
+  ) => () => void;
+  readonly getWorkspaceMode: () => WorkspaceModeId;
+  readonly setWorkspaceMode: (mode: WorkspaceModeId) => void;
+  readonly subscribeWorkspaceMode: (listener: () => void) => () => void;
+  readonly fetchExtensionApi: (pathname: string, init?: RequestInit) => Promise<Response>;
+  readonly http: SandboxExtensionHttp;
+  readonly workspace: SandboxExtensionWorkspace;
+  readonly navigate: (to: string) => void;
+  readonly notify: (toast: {
+    readonly type?: "info" | "success" | "warning" | "error";
+    readonly title: string;
+    readonly description?: string;
+  }) => void;
+  readonly storage: SandboxExtensionStorage;
+  readonly agent: SandboxExtensionAgentBridge;
+}
+
+export interface SandboxExtensionModule {
+  readonly id?: string;
+  activate(sdk: SandboxExtensionSdk): void | (() => void) | Promise<void | (() => void)>;
+}
+
+export interface ExtensionRuntimeBridge {
+  readonly React: typeof React;
+  readonly ReactDOM: typeof ReactDOM;
+  readonly jsxRuntime: typeof ReactJSXRuntime;
+  readonly registerInlineModule?: (moduleKey: string, mod: SandboxExtensionModule) => void;
+}
+
+const RUNTIME_GLOBAL_KEY = "__SANDBOX_EXTENSION_RUNTIME__";
+const WORKSPACE_MODE_STORAGE_KEY = "sandbox:workspace-mode:v1";
+
+function readInitialWorkspaceMode(): WorkspaceModeId {
+  try {
+    const raw = globalThis.localStorage?.getItem(WORKSPACE_MODE_STORAGE_KEY);
+    if (raw && raw.trim().length > 0) {
+      return raw.trim();
+    }
+  } catch {
+    // Ignore storage access failures
+  }
+  return "code";
+}
+
+function persistWorkspaceMode(mode: WorkspaceModeId): void {
+  try {
+    globalThis.localStorage?.setItem(WORKSPACE_MODE_STORAGE_KEY, mode);
+  } catch {
+    // Ignore storage access failures
+  }
+}
+
+interface RegistryState {
+  workspaceMode: WorkspaceModeId;
+  installed: ReadonlyArray<InstalledExtension>;
+  slots: ReadonlyArray<LoadedSlotEntry>;
+  hooks: ReadonlyArray<HostActionHook>;
+  mentionSources: ReadonlyArray<ExtensionMentionSource>;
+  artifactActions: ReadonlyArray<ExtensionArtifactAction>;
+  previewToolbarActions: ReadonlyArray<ExtensionPreviewToolbarAction>;
+}
+
+let state: RegistryState = {
+  workspaceMode: readInitialWorkspaceMode(),
+  installed: [],
+  slots: [],
+  hooks: [],
+  mentionSources: [],
+  artifactActions: [],
+  previewToolbarActions: [],
+};
+
+let activeScope: ExtensionWorkspaceScope = {
+  environmentId: null,
+  projectId: null,
+  threadId: null,
+  workspaceRoot: null,
+};
+
+const listeners = new Set<() => void>();
+const modeListeners = new Set<() => void>();
+const scopeListeners = new Set<(scope: ExtensionWorkspaceScope) => void>();
+const modeHandoffs = new Map<WorkspaceModeId, unknown>();
+const inlineModuleResolvers = new Map<string, (mod: SandboxExtensionModule) => void>();
+const contextProviders = new Map<
+  string,
+  () => Record<string, unknown> | Promise<Record<string, unknown>>
+>();
+
+let hostFetchImpl: ((pathname: string, init?: RequestInit) => Promise<Response>) | null = null;
+let hostNavigateImpl: ((to: string) => void) | null = null;
+let hostNotifyImpl:
+  | ((toast: {
+      readonly type?: "info" | "success" | "warning" | "error";
+      readonly title: string;
+      readonly description?: string;
+    }) => void)
+  | null = null;
+let hostStorageGetImpl:
+  | ((extensionId: string, key?: string) => Promise<Record<string, unknown>>)
+  | null = null;
+let hostStorageSetImpl:
+  | ((extensionId: string, key: string, value: unknown) => Promise<Record<string, unknown>>)
+  | null = null;
+let hostOpenAgentImpl:
+  | ((input: {
+      readonly extensionId: string;
+      readonly prompt: string;
+      readonly context?: Record<string, unknown> | undefined;
+    }) => Promise<void>)
+  | null = null;
+let hostRollbackExtensionImpl: ((extensionId: string) => Promise<void>) | null = null;
+
+function notifyAll() {
+  for (const listener of listeners) {
+    listener();
+  }
+}
+
+function notifyModeListeners() {
+  for (const listener of modeListeners) {
+    listener();
+  }
+}
+
+export function configureExtensionHostCallbacks(callbacks: {
+  readonly fetchExtensionApi: (pathname: string, init?: RequestInit) => Promise<Response>;
+  readonly navigate: (to: string) => void;
+  readonly notify: (toast: {
+    readonly type?: "info" | "success" | "warning" | "error";
+    readonly title: string;
+    readonly description?: string;
+  }) => void;
+  readonly storageGet?: (extensionId: string, key?: string) => Promise<Record<string, unknown>>;
+  readonly storageSet?: (
+    extensionId: string,
+    key: string,
+    value: unknown,
+  ) => Promise<Record<string, unknown>>;
+  readonly openAgentWithContext?: (input: {
+    readonly extensionId: string;
+    readonly prompt: string;
+    readonly context?: Record<string, unknown> | undefined;
+  }) => Promise<void>;
+  readonly rollbackExtension?: (extensionId: string) => Promise<void>;
+}) {
+  hostFetchImpl = callbacks.fetchExtensionApi;
+  hostNavigateImpl = callbacks.navigate;
+  hostNotifyImpl = callbacks.notify;
+  hostStorageGetImpl = callbacks.storageGet ?? null;
+  hostStorageSetImpl = callbacks.storageSet ?? null;
+  hostOpenAgentImpl = callbacks.openAgentWithContext ?? null;
+  hostRollbackExtensionImpl = callbacks.rollbackExtension ?? null;
+}
+
+export async function readExtensionAgentContext(
+  extensionId: string,
+): Promise<Record<string, unknown> | undefined> {
+  const provider = contextProviders.get(extensionId);
+  if (!provider) return undefined;
+  return await provider();
+}
+
+export async function rollbackExtensionFromHost(extensionId: string): Promise<void> {
+  if (!hostRollbackExtensionImpl) {
+    throw new Error("Extension rollback host callback is not configured.");
+  }
+  await hostRollbackExtensionImpl(extensionId);
+}
+
+export function installExtensionRuntimeGlobal(): ExtensionRuntimeBridge {
+  const globalTarget = globalThis as Record<string, unknown>;
+  const existing = globalTarget[RUNTIME_GLOBAL_KEY] as ExtensionRuntimeBridge | undefined;
+  if (existing) return existing;
+
+  const bridge: ExtensionRuntimeBridge = {
+    React,
+    ReactDOM,
+    jsxRuntime: ReactJSXRuntime,
+    registerInlineModule: (moduleKey, mod) => {
+      const resolver = inlineModuleResolvers.get(moduleKey);
+      if (resolver) {
+        inlineModuleResolvers.delete(moduleKey);
+        resolver(mod);
+      }
+    },
+  };
+  globalTarget[RUNTIME_GLOBAL_KEY] = bridge;
+  return bridge;
+}
+
+export function registerPendingInlineModule(
+  moduleKey: string,
+  resolve: (mod: SandboxExtensionModule) => void,
+) {
+  inlineModuleResolvers.set(moduleKey, resolve);
+}
+
+export function clearPendingInlineModule(moduleKey: string) {
+  inlineModuleResolvers.delete(moduleKey);
+}
+
+export function setInstalledExtensionsSnapshot(installed: ReadonlyArray<InstalledExtension>) {
+  state = { ...state, installed };
+  if (
+    state.workspaceMode !== "code" &&
+    !installed.some(
+      (ext) =>
+        ext.enabled &&
+        ext.manifest.slots.some(
+          (slot) => slot.kind === "workspace-mode" && slot.id === state.workspaceMode,
+        ),
+    )
+  ) {
+    state = { ...state, workspaceMode: "code" };
+    persistWorkspaceMode("code");
+    notifyModeListeners();
+  }
+  notifyAll();
+}
+
+export function registerExtensionSlot(
+  extensionId: string,
+  entry: Omit<LoadedSlotEntry, "extensionId">,
+): () => void {
+  const nextEntry: LoadedSlotEntry = { ...entry, extensionId };
+  state = {
+    ...state,
+    slots: [
+      ...state.slots.filter(
+        (s) => !(s.extensionId === extensionId && s.kind === entry.kind && s.id === entry.id),
+      ),
+      nextEntry,
+    ],
+  };
+  notifyAll();
+  return () => {
+    const filtered = state.slots.filter((s) => s !== nextEntry);
+    if (filtered.length !== state.slots.length) {
+      state = { ...state, slots: filtered };
+      notifyAll();
+    }
+  };
+}
+
+export function unregisterExtensionContributions(extensionId: string) {
+  const nextSlots = state.slots.filter((s) => s.extensionId !== extensionId);
+  const nextHooks = state.hooks.filter((h) => h.extensionId !== extensionId);
+  const nextMentions = state.mentionSources.filter((m) => m.extensionId !== extensionId);
+  const nextArtifacts = state.artifactActions.filter((a) => a.extensionId !== extensionId);
+  const nextPreviewActions = state.previewToolbarActions.filter(
+    (p) => p.extensionId !== extensionId,
+  );
+  const activeModeBelongsToRemoved = state.slots.some(
+    (s) =>
+      s.extensionId === extensionId && s.kind === "workspace-mode" && s.id === state.workspaceMode,
+  );
+  if (
+    nextSlots.length === state.slots.length &&
+    nextHooks.length === state.hooks.length &&
+    nextMentions.length === state.mentionSources.length &&
+    nextArtifacts.length === state.artifactActions.length &&
+    nextPreviewActions.length === state.previewToolbarActions.length &&
+    !activeModeBelongsToRemoved
+  ) {
+    return;
+  }
+  state = {
+    ...state,
+    slots: nextSlots,
+    hooks: nextHooks,
+    mentionSources: nextMentions,
+    artifactActions: nextArtifacts,
+    previewToolbarActions: nextPreviewActions,
+    workspaceMode: activeModeBelongsToRemoved ? "code" : state.workspaceMode,
+  };
+  if (activeModeBelongsToRemoved) {
+    persistWorkspaceMode("code");
+    notifyModeListeners();
+  }
+  notifyAll();
+}
+
+export function registerHostHook(
+  extensionId: string,
+  hookId: string,
+  run: (...args: ReadonlyArray<unknown>) => unknown,
+): () => void {
+  const entry: HostActionHook = { extensionId, hookId, run };
+  state = {
+    ...state,
+    hooks: [
+      ...state.hooks.filter((h) => !(h.extensionId === extensionId && h.hookId === hookId)),
+      entry,
+    ],
+  };
+  notifyAll();
+  return () => {
+    const filtered = state.hooks.filter((h) => h !== entry);
+    if (filtered.length !== state.hooks.length) {
+      state = { ...state, hooks: filtered };
+      notifyAll();
+    }
+  };
+}
+
+export function getHostHook(hookId: string): HostActionHook["run"] | undefined {
+  return state.hooks.find((hook) => hook.hookId === hookId)?.run;
+}
+
+export function hasHostHook(hookId: string): boolean {
+  return state.hooks.some((hook) => hook.hookId === hookId);
+}
+
+export function getWorkspaceMode(): WorkspaceModeId {
+  return state.workspaceMode;
+}
+
+export function setWorkspaceMode(mode: WorkspaceModeId): void {
+  if (mode !== "code") {
+    const hasEnabledMode =
+      state.slots.some((s) => s.kind === "workspace-mode" && s.id === mode) ||
+      state.installed.some(
+        (ext) =>
+          ext.enabled &&
+          ext.manifest.slots.some((slot) => slot.kind === "workspace-mode" && slot.id === mode),
+      );
+    if (!hasEnabledMode) {
+      return;
+    }
+  }
+  if (state.workspaceMode === mode) return;
+  state = { ...state, workspaceMode: mode };
+  persistWorkspaceMode(mode);
+  notifyModeListeners();
+  notifyAll();
+}
+
+export function subscribeExtensionsRegistry(listener: () => void): () => void {
+  listeners.add(listener);
+  return () => {
+    listeners.delete(listener);
+  };
+}
+
+export function subscribeWorkspaceMode(listener: () => void): () => void {
+  modeListeners.add(listener);
+  return () => {
+    modeListeners.delete(listener);
+  };
+}
+
+export function getExtensionsRegistrySnapshot(): RegistryState {
+  return state;
+}
+
+export function useExtensionsRegistryState(): RegistryState {
+  return useSyncExternalStore(
+    subscribeExtensionsRegistry,
+    getExtensionsRegistrySnapshot,
+    getExtensionsRegistrySnapshot,
+  );
+}
+
+export function useWorkspaceMode(): WorkspaceModeId {
+  return useSyncExternalStore(subscribeWorkspaceMode, getWorkspaceMode, getWorkspaceMode);
+}
+
+export function useExtensionEnabled(extensionId: string): boolean {
+  const { installed } = useExtensionsRegistryState();
+  return installed.some((ext) => ext.manifest.id === extensionId && ext.enabled);
+}
+
+export function setActiveExtensionScope(next: ExtensionWorkspaceScope): void {
+  if (
+    activeScope.environmentId === next.environmentId &&
+    activeScope.projectId === next.projectId &&
+    activeScope.threadId === next.threadId &&
+    activeScope.workspaceRoot === next.workspaceRoot
+  ) {
+    return;
+  }
+  activeScope = next;
+  for (const listener of scopeListeners) {
+    listener(activeScope);
+  }
+}
+
+export function getActiveExtensionScope(): ExtensionWorkspaceScope {
+  return activeScope;
+}
+
+export function subscribeExtensionScope(
+  listener: (scope: ExtensionWorkspaceScope) => void,
+): () => void {
+  scopeListeners.add(listener);
+  return () => {
+    scopeListeners.delete(listener);
+  };
+}
+
+export function registerExtensionMentionSource(
+  extensionId: string,
+  source: Omit<ExtensionMentionSource, "extensionId">,
+): () => void {
+  const entry: ExtensionMentionSource = { ...source, extensionId };
+  state = {
+    ...state,
+    mentionSources: [
+      ...state.mentionSources.filter((m) => !(m.extensionId === extensionId && m.id === source.id)),
+      entry,
+    ],
+  };
+  notifyAll();
+  return () => {
+    const filtered = state.mentionSources.filter((m) => m !== entry);
+    if (filtered.length !== state.mentionSources.length) {
+      state = { ...state, mentionSources: filtered };
+      notifyAll();
+    }
+  };
+}
+
+export function getRegisteredMentionSources(): ReadonlyArray<ExtensionMentionSource> {
+  return state.mentionSources;
+}
+
+export function registerExtensionArtifactAction(
+  extensionId: string,
+  action: Omit<ExtensionArtifactAction, "extensionId">,
+): () => void {
+  const entry: ExtensionArtifactAction = { ...action, extensionId };
+  state = {
+    ...state,
+    artifactActions: [
+      ...state.artifactActions.filter(
+        (a) => !(a.extensionId === extensionId && a.id === action.id),
+      ),
+      entry,
+    ],
+  };
+  notifyAll();
+  return () => {
+    const filtered = state.artifactActions.filter((a) => a !== entry);
+    if (filtered.length !== state.artifactActions.length) {
+      state = { ...state, artifactActions: filtered };
+      notifyAll();
+    }
+  };
+}
+
+export function useExtensionArtifactActions(
+  target: ExtensionArtifactTarget,
+): ReadonlyArray<ExtensionArtifactAction> {
+  const { artifactActions } = useExtensionsRegistryState();
+  return artifactActions.filter((action) => action.targets.includes(target));
+}
+
+export function registerExtensionPreviewToolbarAction(
+  extensionId: string,
+  action: Omit<ExtensionPreviewToolbarAction, "extensionId">,
+): () => void {
+  const entry: ExtensionPreviewToolbarAction = { ...action, extensionId };
+  state = {
+    ...state,
+    previewToolbarActions: [
+      ...state.previewToolbarActions.filter(
+        (a) => !(a.extensionId === extensionId && a.id === action.id),
+      ),
+      entry,
+    ],
+  };
+  notifyAll();
+  return () => {
+    const filtered = state.previewToolbarActions.filter((a) => a !== entry);
+    if (filtered.length !== state.previewToolbarActions.length) {
+      state = { ...state, previewToolbarActions: filtered };
+      notifyAll();
+    }
+  };
+}
+
+export function useExtensionPreviewToolbarActions(): ReadonlyArray<ExtensionPreviewToolbarAction> {
+  return useExtensionsRegistryState().previewToolbarActions;
+}
+
+export function createExtensionSdk(extensionId: string): SandboxExtensionSdk {
+  installExtensionRuntimeGlobal();
+  const buildServerUrl = (subPath: string, query?: Record<string, string>) => {
+    const clean = subPath.replace(/^\/+/, "");
+    const base = `/api/extensions/${encodeURIComponent(extensionId)}/srv/${clean}`;
+    if (!query || Object.keys(query).length === 0) return base;
+    const params = new URLSearchParams(query);
+    return `${base}?${params.toString()}`;
+  };
+  return {
+    extensionId,
+    React,
+    ui: {
+      Button,
+      cn,
+    },
+    preview: {
+      Surface: ServerBrowserSurface,
+    },
+    registerSlot: (entry) => registerExtensionSlot(extensionId, entry),
+    registerHostHook: (hookId, run) => registerHostHook(extensionId, hookId, run),
+    registerMentionSource: (source) => registerExtensionMentionSource(extensionId, source),
+    registerArtifactAction: (action) => registerExtensionArtifactAction(extensionId, action),
+    registerPreviewToolbarAction: (action) =>
+      registerExtensionPreviewToolbarAction(extensionId, action),
+    getWorkspaceMode,
+    setWorkspaceMode,
+    subscribeWorkspaceMode,
+    fetchExtensionApi: (pathname, init) => {
+      if (!hostFetchImpl) {
+        return fetch(pathname, init);
+      }
+      return hostFetchImpl(pathname, init);
+    },
+    http: {
+      fetch: (subPath, init) => {
+        const pathname = buildServerUrl(subPath);
+        return hostFetchImpl ? hostFetchImpl(pathname, init) : fetch(pathname, init);
+      },
+      subscribeSse: (subPath, query, onEvent) => {
+        const controller = new AbortController();
+        const pathname = buildServerUrl(subPath, query);
+        void (async () => {
+          try {
+            const res = await (hostFetchImpl
+              ? hostFetchImpl(pathname, { signal: controller.signal })
+              : fetch(pathname, { signal: controller.signal }));
+            if (!res.ok || !res.body) return;
+            const reader = res.body.getReader();
+            const decoder = new TextDecoder();
+            let buffer = "";
+            while (!controller.signal.aborted) {
+              const { done, value } = await reader.read();
+              if (done) break;
+              buffer += decoder.decode(value, { stream: true });
+              let sepIndex = buffer.indexOf("\n\n");
+              while (sepIndex !== -1) {
+                const frame = buffer.slice(0, sepIndex);
+                buffer = buffer.slice(sepIndex + 2);
+                let eventName = "message";
+                let dataText = "";
+                for (const line of frame.split(/\r?\n/)) {
+                  if (line.startsWith("event:")) eventName = line.slice(6).trim();
+                  else if (line.startsWith("data:")) dataText += line.slice(5).trim();
+                }
+                if (dataText) {
+                  try {
+                    onEvent(eventName, JSON.parse(dataText));
+                  } catch {
+                    onEvent(eventName, dataText);
+                  }
+                }
+                sepIndex = buffer.indexOf("\n\n");
+              }
+            }
+          } catch {
+            // Stream aborted or closed
+          }
+        })();
+        return () => controller.abort();
+      },
+    },
+    workspace: {
+      requestMode: (mode, handoffPayload) => {
+        if (handoffPayload !== undefined) {
+          modeHandoffs.set(mode, handoffPayload);
+        }
+        setWorkspaceMode(mode);
+      },
+      consumeHandoff: <T = unknown>(mode: WorkspaceModeId) => {
+        const value = modeHandoffs.get(mode) as T | undefined;
+        modeHandoffs.delete(mode);
+        return value;
+      },
+      getActiveScope: getActiveExtensionScope,
+      subscribeScope: subscribeExtensionScope,
+    },
+    navigate: (to) => {
+      hostNavigateImpl?.(to);
+    },
+    notify: (toast) => {
+      hostNotifyImpl?.(toast);
+    },
+    storage: {
+      get: async <T = unknown>(key: string) => {
+        if (!hostStorageGetImpl) return undefined;
+        const data = await hostStorageGetImpl(extensionId, key);
+        return data[key] as T | undefined;
+      },
+      getAll: async () => {
+        if (!hostStorageGetImpl) return {};
+        return await hostStorageGetImpl(extensionId);
+      },
+      set: async (key: string, value: unknown) => {
+        if (!hostStorageSetImpl) return {};
+        return await hostStorageSetImpl(extensionId, key, value);
+      },
+    },
+    agent: {
+      openWithContext: async (input) => {
+        if (!hostOpenAgentImpl) return;
+        const liveContext = await readExtensionAgentContext(extensionId).catch(() => undefined);
+        await hostOpenAgentImpl({
+          extensionId,
+          prompt: input.prompt,
+          context: liveContext || input.context ? { ...liveContext, ...input.context } : undefined,
+        });
+      },
+      registerContextProvider: (provider) => {
+        contextProviders.set(extensionId, provider);
+        return () => {
+          if (contextProviders.get(extensionId) === provider) {
+            contextProviders.delete(extensionId);
+          }
+        };
+      },
+    },
+  };
+}

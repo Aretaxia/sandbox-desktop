@@ -3,8 +3,6 @@ import { useGT } from "gt-react";
 import * as Schema from "effect/Schema";
 import {
   startTransition,
-  Suspense,
-  lazy,
   useEffect,
   useEffectEvent,
   useState,
@@ -45,15 +43,13 @@ import {
 } from "../panelAnimations";
 import { BackgroundThreadAnnouncer } from "./BackgroundThreadAnnouncer";
 import { HistorySwipeNavigation } from "./HistorySwipeNavigation";
+import { ExtensionSlot, useExtensionSlotEntries } from "../extensions/ExtensionSlot";
 import {
-  getDesignWorkspaceState,
-  setDesignWorkspaceMode,
-  useDesignFullPreview,
-  useDesignWorkspaceMode,
-} from "@sandbox/design/react/designWorkspaceStore";
-const DesignLeftSidebar = lazy(() =>
-  import("./design/DesignLeftSidebar").then((mod) => ({ default: mod.DesignLeftSidebar })),
-);
+  getHostHook,
+  getWorkspaceMode,
+  setWorkspaceMode,
+  useWorkspaceMode,
+} from "../extensions/extensionRuntime";
 import ThreadSidebar from "./Sidebar";
 import { SidebarBrandWidthProbe } from "./sidebar/SidebarChrome";
 import {
@@ -446,15 +442,19 @@ export function AppSidebarLayout({
   const gt = useGT();
   const router = useRouter();
   const navigateToMainApp = useNavigateToMainApp();
-  const designMode = useDesignWorkspaceMode() === "design";
-  const designFullPreview = useDesignFullPreview();
+  const workspaceMode = useWorkspaceMode();
+  const designMode = workspaceMode === "design";
+  const sidebarSlots = useExtensionSlotEntries("sidebar", workspaceMode);
+  const hasExtensionSidebar = workspaceMode !== "code" && sidebarSlots.length > 0;
+  const fullPreviewHook = getHostHook("design.isFullPreview");
+  const designFullPreview = designMode && fullPreviewHook ? Boolean(fullPreviewHook()) : false;
   const effectiveShowSidebar = showSidebar && !(designMode && designFullPreview);
 
   const handleNavigateToMainApp = useEffectEvent(() => {
     void navigateToMainApp().catch(() => router.navigate({ to: "/" }));
   });
 
-  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- global keyboard shortcuts (Cmd+1/2, Cmd+Shift+D) to switch Build and Design
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- global keyboard shortcuts (Cmd+1/2, Cmd+Shift+D) to switch Build and installed workspace modes
   useEffect(() => {
     const onKeyDown = (event: KeyboardEvent) => {
       if (
@@ -475,13 +475,18 @@ export function AppSidebarLayout({
       if (!hasPrimaryMod) return;
 
       const pathname = router.state.location.pathname;
-      const currentMode = getDesignWorkspaceState().mode;
+      const currentMode = getWorkspaceMode();
 
-      const switchTo = (target: "build" | "design") => {
+      const switchTo = (target: string) => {
+        if (target !== "code" && target !== "build") {
+          setWorkspaceMode(target);
+          if (getWorkspaceMode() !== target) return;
+        } else {
+          setWorkspaceMode("code");
+        }
         event.preventDefault();
         event.stopPropagation();
         startTransition(() => {
-          setDesignWorkspaceMode(target === "design" ? "design" : "code");
           if (isSidebarUtilityPage(pathname) || isAppModalPage(pathname)) {
             handleNavigateToMainApp();
           }
@@ -489,13 +494,13 @@ export function AppSidebarLayout({
       };
 
       if (event.shiftKey && !event.altKey && event.code === "KeyD" && !isEditableFocused()) {
-        switchTo(currentMode === "design" ? "build" : "design");
+        switchTo(currentMode === "design" ? "code" : "design");
         return;
       }
 
       if (!event.shiftKey && !event.altKey && !isEditableFocused()) {
         if (event.code === "Digit1") {
-          switchTo("build");
+          switchTo("code");
         } else if (event.code === "Digit2") {
           switchTo("design");
         }
@@ -506,7 +511,11 @@ export function AppSidebarLayout({
       window.removeEventListener("keydown", onKeyDown, true);
     };
   }, [router]);
-  const sidebarArea = workspaceAreaProps("sidebar", 0, designMode ? gt`Design` : gt`Threads`);
+  const sidebarArea = workspaceAreaProps(
+    "sidebar",
+    0,
+    hasExtensionSidebar ? gt`Extension` : gt`Threads`,
+  );
   const [sidebarRouteReveal] = useState<SidebarRouteReveal>(() => ({
     observedKey: null,
     pendingKey: null,
@@ -582,10 +591,12 @@ export function AppSidebarLayout({
               }}
               style={windowControlsInsetStyle}
             >
-              {designMode ? (
-                <Suspense fallback={null}>
-                  <DesignLeftSidebar />
-                </Suspense>
+              {hasExtensionSidebar ? (
+                <ExtensionSlot
+                  kind="sidebar"
+                  slotId={workspaceMode}
+                  fallback={<ThreadSidebar routeReveal={sidebarRouteReveal} />}
+                />
               ) : (
                 <ThreadSidebar routeReveal={sidebarRouteReveal} />
               )}

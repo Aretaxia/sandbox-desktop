@@ -11,6 +11,10 @@ import { NoProjectsHero } from "../components/NoProjectsHero";
 import { sortScopedProjectsForSidebar } from "../components/Sidebar.logic";
 import { Button } from "../components/ui/button";
 import { HostedEmptyState } from "../components/HostedEmptyState";
+import { SandboxHome } from "../components/home/SandboxHome";
+import { ExtensionSlot, useExtensionSlotEntries } from "../extensions/ExtensionSlot";
+import { useExtensionsRegistryState, useWorkspaceMode } from "../extensions/extensionRuntime";
+import { usePrimarySettings } from "../hooks/useSettings";
 import { Empty, EmptyDescription, EmptyHeader, EmptyTitle } from "../components/ui/empty";
 import { SidebarInset } from "../components/ui/sidebar";
 import { WorkspacePageHeader } from "../components/WorkspacePageHeader";
@@ -34,10 +38,44 @@ const PRIMARY_STARTUP_TIMEOUT_MS = 5_000;
 function ChatIndexRouteView() {
   const { authGateState } = Route.useRouteContext();
   const { environments, isReady } = useEnvironments();
+  const homeViewMode = usePrimarySettings((settings) => settings.homeViewMode);
+  const workspaceMode = useWorkspaceMode();
+  const { installed } = useExtensionsRegistryState();
+  const mainCanvasSlots = useExtensionSlotEntries("main-canvas", workspaceMode);
 
   if (authGateState.status === "hosted-static") {
     if (!isReady) return null;
     if (environments.length === 0) return <HostedEmptyState />;
+  }
+
+  if (workspaceMode !== "code") {
+    if (mainCanvasSlots.length > 0) {
+      return (
+        <SidebarInset className="h-dvh min-h-0 overflow-hidden overscroll-y-none">
+          <ExtensionSlot kind="main-canvas" slotId={workspaceMode} />
+        </SidebarInset>
+      );
+    }
+    const pendingExtensionWorkspace = installed.some(
+      (ext) =>
+        ext.enabled &&
+        ext.manifest.slots.some(
+          (slot) => slot.kind === "workspace-mode" && slot.id === workspaceMode,
+        ),
+    );
+    if (pendingExtensionWorkspace) {
+      return (
+        <SidebarInset className="h-dvh min-h-0 overflow-hidden overscroll-y-none">
+          <div className="flex h-full items-center justify-center text-xs text-muted-foreground">
+            <T>Loading workspace...</T>
+          </div>
+        </SidebarInset>
+      );
+    }
+  }
+
+  if (homeViewMode === "sandbox-home") {
+    return <SandboxHome />;
   }
 
   return <IndexDraftLanding />;

@@ -9,7 +9,7 @@ import {
   matchComposerThreadItems,
 } from "@t3tools/client-runtime/composerThreadItems";
 import { useAtomValue } from "@effect/atom-react";
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import type {
   EnvironmentId,
   ProjectId,
@@ -54,7 +54,7 @@ import type { ComposerCommandItem } from "./ComposerCommandMenu";
 import { matchComposerModelItems } from "./composerModelMentions";
 import type { ModelEsque } from "./providerIconUtils";
 import type { ProviderInstanceEntry } from "../../providerInstances";
-import { filterAndMapDesignMentionAssets, useDesignMentionAssets } from "./useDesignMentionAssets";
+import { getRegisteredMentionSources } from "~/extensions/extensionRuntime";
 import {
   searchSlashCommandItems,
   slashCommandItemsForPromptPosition,
@@ -155,11 +155,40 @@ export function useComposerMenuItems({
     },
     messages,
   );
-  const designMentionAssets = useDesignMentionAssets({
-    enabled: isPathTrigger,
-    environmentId,
-    workspaceRoot: gitCwd,
-  });
+  const [extensionMentionItems, setExtensionMentionItems] = useState<
+    ReadonlyArray<{ readonly id: string; readonly path: string; readonly label?: string }>
+  >([]);
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- queries registered extension mention sources when @ path trigger is active
+  useEffect(() => {
+    if (!isPathTrigger) return;
+    const sources = getRegisteredMentionSources();
+    if (sources.length === 0) return;
+    const controller = new AbortController();
+    void Promise.all(
+      sources.map((src) =>
+        src
+          .fetchItems({
+            environmentId,
+            workspaceRoot: gitCwd,
+            query: pathTriggerQuery,
+            signal: controller.signal,
+          })
+          .then((list) =>
+            list.map((item) => ({
+              id: `ext:${src.extensionId}:${src.id}:${item.path}`,
+              path: item.path,
+              ...(item.label ? { label: item.label } : {}),
+            })),
+          )
+          .catch(() => []),
+      ),
+    ).then((batches) => {
+      if (!controller.signal.aborted) {
+        setExtensionMentionItems(batches.flat());
+      }
+    });
+    return () => controller.abort();
+  }, [environmentId, gitCwd, isPathTrigger, pathTriggerQuery]);
 
   const pullRequestListTargets =
     composerTriggerKind !== "pull-request" ||
@@ -223,13 +252,27 @@ export function useComposerMenuItems({
     if (!composerTrigger) return [];
     if (composerTrigger.kind === "path") {
       const hasPathQuery = composerTrigger.query.trim().length > 0;
-      const designMentionItems = filterAndMapDesignMentionAssets({
-        assets: designMentionAssets.assets,
-        query: composerTrigger.query,
-        existingPaths: new Set(workspaceEntries.entries.map((entry) => entry.path)),
-        studioLabel: designMentionAssets.studioLabel,
-        searchTarget: { environmentId, cwd: gitCwd, query: composerTrigger.query.trim() },
-      });
+      const existingPaths = new Set(workspaceEntries.entries.map((entry) => entry.path));
+      const trimmedQuery = composerTrigger.query.trim().toLowerCase();
+      const activeExtensionMentionItems =
+        isPathTrigger && getRegisteredMentionSources().length > 0 ? extensionMentionItems : [];
+      const extensionItems: ComposerCommandItem[] = activeExtensionMentionItems
+        .filter(
+          (item) =>
+            !existingPaths.has(item.path) &&
+            (trimmedQuery.length === 0 ||
+              item.path.toLowerCase().includes(trimmedQuery) ||
+              (item.label?.toLowerCase().includes(trimmedQuery) ?? false)),
+        )
+        .map((item) => ({
+          id: item.id,
+          type: "path" as const,
+          path: item.path,
+          pathKind: "file" as const,
+          searchTarget: { environmentId, cwd: gitCwd, query: composerTrigger.query.trim() },
+          label: (item.label ?? basenameOfPath(item.path)).normalize("NFC"),
+          description: item.path,
+        }));
       const workspacePathItems = workspaceEntries.entries.map((entry) => ({
         id: `path:${entry.kind}:${entry.path}`,
         type: "path" as const,
@@ -277,8 +320,8 @@ export function useComposerMenuItems({
           pathKind: "directory" as const,
           searchTarget: { environmentId, cwd: gitCwd, query: composerTrigger.query.trim() },
         })),
-        ...(hasPathQuery ? designMentionItems : workspacePathItems),
-        ...(hasPathQuery ? workspacePathItems : designMentionItems),
+        ...(hasPathQuery ? extensionItems : workspacePathItems),
+        ...(hasPathQuery ? workspacePathItems : extensionItems),
       ];
     }
     if (composerTrigger.kind === "slash-command") {

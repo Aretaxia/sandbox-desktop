@@ -80,5 +80,5 @@ export * from "./agentFeedback.ts";
 export * from "./secretReference.ts";
 export * from "./settingsSecretValue.ts";
 export * from "./clientRpcPermissions.ts";
-export * from "./sandboxDesign.ts";
+export * from "./extensions.ts";
 export * from "./readAloud.ts";

@@ -211,7 +211,7 @@ describe("browser API CORS", () => {
     const layerRoute = Layer.effectDiscard(
       Effect.gen(function* () {
         const router = yield* HttpRouter.HttpRouter;
-        yield* router.add("POST", "/api/sandbox-design/apply", HttpServerResponse.empty());
+        yield* router.add("POST", "/api/test-desktop-cors", HttpServerResponse.empty());
       }),
     );
     const layerApp = Layer.merge(layerRoute, ServerHttp.layerBrowserApiCors).pipe(
@@ -222,7 +222,7 @@ describe("browser API CORS", () => {
 
     try {
       const preflight = await handler(
-        new Request("http://127.0.0.1:3773/api/sandbox-design/apply", {
+        new Request("http://127.0.0.1:3773/api/test-desktop-cors", {
           method: "OPTIONS",
           headers: {
             origin: "t3code://app",
@@ -236,7 +236,7 @@ describe("browser API CORS", () => {
       expect(preflight.headers.get("access-control-allow-credentials")).toBe("true");
 
       const post = await handler(
-        new Request("http://127.0.0.1:3773/api/sandbox-design/apply", {
+        new Request("http://127.0.0.1:3773/api/test-desktop-cors", {
           method: "POST",
           headers: {
             origin: "t3code://app",

@@ -686,6 +686,15 @@ export function applyServerSettingsPatch(
       ? { mcpServers: mergeSettingsEntries(current.mcpServers, mcpServersPatch) }
       : {}),
     ...(patch.disabledSkills !== undefined ? { disabledSkills: patch.disabledSkills } : {}),
+    ...(patch.homeTarget !== undefined ? { homeTarget: patch.homeTarget } : {}),
+    ...(patch.shellOverrides !== undefined
+      ? {
+          shellOverrides: {
+            ...current.shellOverrides,
+            ...patch.shellOverrides,
+          },
+        }
+      : {}),
     ...(patch.sourceControlWriterModelSelection !== undefined
       ? { sourceControlWriterModelSelection: patch.sourceControlWriterModelSelection }
       : {}),

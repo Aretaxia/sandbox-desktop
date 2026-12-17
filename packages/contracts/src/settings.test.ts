@@ -13,6 +13,7 @@ import {
   ClaudeSettings,
   DEFAULT_SERVER_SETTINGS,
   requiredScopesForProjectMutation,
+  requiredScopesForServerSettingsPatch,
   resolveIdleCompaction,
   resolveProjectProviderInstanceEnabled,
   resolveProviderInstanceEnabled,
@@ -341,3 +342,37 @@ it.each(["chatgpt", "openai"])(
     expect(settings.speechCorrectionWord).toBe("correct");
   },
 );
+
+describe("sandbox shell settings", () => {
+  it("defaults to sandbox-home and default homeTarget with comfortable shellOverrides", () => {
+    const settings = decodeServerSettings({});
+    expect(settings.homeViewMode).toBe("sandbox-home");
+    expect(settings.homeTarget).toEqual({ kind: "default" });
+    expect(settings.activeStarterPreset).toBeNull();
+    expect(settings.shellOverrides).toEqual({
+      pinnedItems: [],
+      hiddenSidebarSections: [],
+      density: "comfortable",
+      showStarterCards: true,
+    });
+  });
+
+  it("decodes forward-compatible unknown starter presets as null and validates patches", () => {
+    expect(
+      decodeServerSettings({ activeStarterPreset: "future-preset" }).activeStarterPreset,
+    ).toBeNull();
+    const patch = decodeServerSettingsPatch({
+      homeViewMode: "classic-build",
+      homeTarget: { kind: "mini-app", id: "notepad" },
+      activeStarterPreset: "personal",
+      shellOverrides: { density: "compact", pinnedItems: ["notepad"] },
+    });
+    expect(patch).toEqual({
+      homeViewMode: "classic-build",
+      homeTarget: { kind: "mini-app", id: "notepad" },
+      activeStarterPreset: "personal",
+      shellOverrides: { density: "compact", pinnedItems: ["notepad"] },
+    });
+    expect(requiredScopesForServerSettingsPatch(patch)).toEqual(["settings:write"]);
+  });
+});

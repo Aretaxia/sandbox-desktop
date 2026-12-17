@@ -25,6 +25,7 @@ import {
 import {
   DEFAULT_UNIFIED_SETTINGS,
   type DiffLayout,
+  HomeViewMode,
   MAX_SIDEBAR_AUTO_SETTLE_AFTER_DAYS,
   MIN_SIDEBAR_AUTO_SETTLE_AFTER_DAYS,
   type ResponseStreamingMode,
@@ -165,6 +166,12 @@ const SIDEBAR_PROJECT_SORT_ORDER_LABELS: Record<SidebarProjectSortOrder, string>
   manual: msg("Manual"),
 };
 const isSidebarProjectSortOrder = Schema.is(SidebarProjectSortOrder);
+
+const HOME_VIEW_MODE_LABELS: Record<HomeViewMode, string> = {
+  "sandbox-home": msg("Sandbox Home"),
+  "classic-build": msg("Classic Build landing"),
+};
+const isHomeViewMode = Schema.is(HomeViewMode);
 
 const TIMESTAMP_FORMAT_LABELS = {
   locale: msg("System default"),
@@ -916,6 +923,74 @@ export function GeneralSettingsPanel() {
 
   return (
     <SettingsPageContainer>
+      <SettingsSection id="home" title={gt`Home`}>
+        <SettingsRow
+          {...setting("home-view-mode")}
+          description={<T>Choose whether opening Sandbox lands on Home or starts a Build draft.</T>}
+          resetAction={
+            settings.homeViewMode !== DEFAULT_UNIFIED_SETTINGS.homeViewMode ? (
+              <SettingResetButton
+                ariaLabel={gt`Reset home landing mode to default`}
+                onClick={() =>
+                  updateSettings({ homeViewMode: DEFAULT_UNIFIED_SETTINGS.homeViewMode })
+                }
+              />
+            ) : null
+          }
+          control={
+            <Select
+              value={settings.homeViewMode}
+              onValueChange={(value) => {
+                if (isHomeViewMode(value)) {
+                  updateSettings({ homeViewMode: value });
+                }
+              }}
+            >
+              <SelectTrigger
+                size="sm"
+                className="w-full sm:w-48"
+                aria-label={gt`Home landing mode`}
+              >
+                <SelectValue>{m(HOME_VIEW_MODE_LABELS[settings.homeViewMode])}</SelectValue>
+              </SelectTrigger>
+              <SelectPopup align="end" alignItemWithTrigger={false}>
+                {HomeViewMode.literals.map((mode) => (
+                  <SelectItem hideIndicator key={mode} value={mode}>
+                    {m(HOME_VIEW_MODE_LABELS[mode])}
+                  </SelectItem>
+                ))}
+              </SelectPopup>
+            </Select>
+          }
+        />
+        <SettingsRow
+          {...setting("home-target")}
+          description={
+            settings.homeTarget.kind === "default"
+              ? gt`Using the built-in Sandbox Default Home.`
+              : settings.homeTarget.kind === "mini-app"
+                ? gt`Pinned to mini-app "${{ id: settings.homeTarget.id }}".`
+                : gt`Pinned to project "${{ id: settings.homeTarget.projectId }}".`
+          }
+          control={
+            settings.homeTarget.kind === "default" ? (
+              <span className="text-xs text-muted-foreground">
+                <T>Default</T>
+              </span>
+            ) : (
+              <Button
+                type="button"
+                size="sm"
+                variant="outline"
+                onClick={() => updateSettings({ homeTarget: DEFAULT_UNIFIED_SETTINGS.homeTarget })}
+              >
+                <T>Reset to Default Home</T>
+              </Button>
+            )
+          }
+        />
+      </SettingsSection>
+
       <SettingsSection id="notifications" title={gt`Notifications`}>
         <NotificationSettings />
         <SettingsRow

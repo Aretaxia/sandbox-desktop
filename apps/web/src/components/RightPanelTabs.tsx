@@ -81,7 +81,7 @@ import {
   useState,
 } from "react";
 
-import { useDesignWorkspaceMode } from "@sandbox/design/react/designWorkspaceStore";
+import { useWorkspaceMode } from "~/extensions/extensionRuntime";
 import { isElectron } from "~/env";
 import type { DesktopPreviewOverlay } from "~/previewStateStore";
 import { linkedThreadTitle } from "~/linkedThreadSurface";
@@ -1301,7 +1301,7 @@ function RightPanelTab(
 export function RightPanelTabs({ ref, ...props }: RightPanelTabsProps) {
   const gt = useGT();
   const messages = useMessages();
-  const designMode = useDesignWorkspaceMode() === "design";
+  const designMode = useWorkspaceMode() === "design";
   const focusedSurface = props.surfaces.find((surface) => surface.id === props.activeSurfaceId);
   const ownsDesktopTitleBar = isElectron && props.mode === "inline";
   const browserProfiles = useBrowserDefaults().profiles;

@@ -2681,5 +2681,72 @@ export function createServerEnvironmentAtoms<R, E>(
         key: ({ environmentId }) => environmentId,
       },
     }),
+    extensionsInstalled: createEnvironmentRpcSubscriptionAtomFamily(runtime, {
+      label: "environment-data:server:extensions-installed",
+      tag: WS_METHODS.subscribeExtensions,
+      idleTtlMs: 30_000,
+    }),
+    extensionsCatalog: createEnvironmentRpcQueryAtomFamily(runtime, {
+      label: "environment-data:server:extensions-catalog",
+      tag: WS_METHODS.extensionsCatalog,
+      staleTimeMs: 15_000,
+    }),
+    installExtension: createEnvironmentRpcCommand(runtime, {
+      label: "environment-data:server:extensions-install",
+      tag: WS_METHODS.extensionsInstall,
+      concurrency: {
+        mode: "singleFlight",
+        key: ({ environmentId, input }) => JSON.stringify([environmentId, input.source]),
+      },
+    }),
+    uninstallExtension: createEnvironmentRpcCommand(runtime, {
+      label: "environment-data:server:extensions-uninstall",
+      tag: WS_METHODS.extensionsUninstall,
+      concurrency: {
+        mode: "singleFlight",
+        key: ({ environmentId, input }) => JSON.stringify([environmentId, input.id]),
+      },
+    }),
+    setExtensionEnabled: createEnvironmentRpcCommand(runtime, {
+      label: "environment-data:server:extensions-set-enabled",
+      tag: WS_METHODS.extensionsSetEnabled,
+      concurrency: {
+        mode: "singleFlight",
+        key: ({ environmentId, input }) => JSON.stringify([environmentId, input.id]),
+      },
+    }),
+    rebuildExtension: createEnvironmentRpcCommand(runtime, {
+      label: "environment-data:server:extensions-rebuild",
+      tag: WS_METHODS.extensionsRebuild,
+      concurrency: {
+        mode: "singleFlight",
+        key: ({ environmentId, input }) => JSON.stringify([environmentId, input.id]),
+      },
+    }),
+    rollbackExtension: createEnvironmentRpcCommand(runtime, {
+      label: "environment-data:server:extensions-rollback",
+      tag: WS_METHODS.extensionsRollback,
+      concurrency: {
+        mode: "singleFlight",
+        key: ({ environmentId, input }) => JSON.stringify([environmentId, input.id]),
+      },
+    }),
+    extensionStorageGet: createEnvironmentRpcCommand(runtime, {
+      label: "environment-data:server:extensions-storage-get",
+      tag: WS_METHODS.extensionsStorageGet,
+      concurrency: {
+        mode: "singleFlight",
+        key: ({ environmentId, input }) =>
+          JSON.stringify([environmentId, input.id, input.key ?? null]),
+      },
+    }),
+    extensionStorageSet: createEnvironmentRpcCommand(runtime, {
+      label: "environment-data:server:extensions-storage-set",
+      tag: WS_METHODS.extensionsStorageSet,
+      concurrency: {
+        mode: "singleFlight",
+        key: ({ environmentId, input }) => JSON.stringify([environmentId, input.id, input.key]),
+      },
+    }),
   };
 }

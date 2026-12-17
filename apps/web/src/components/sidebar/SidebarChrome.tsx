@@ -3,17 +3,16 @@ import {
   ArrowRightIcon,
   ChartNoAxesColumnIcon,
   Code2Icon,
-  PaletteIcon,
+  CompassIcon,
   SettingsIcon,
 } from "lucide-react";
 import type { ReactNode } from "react";
-import { T, useGT } from "gt-react";
+import { T, useGT, Var } from "gt-react";
 import { memo, startTransition } from "react";
 import { useLocation, useNavigate } from "@tanstack/react-router";
-import {
-  setDesignWorkspaceMode,
-  useDesignWorkspaceMode,
-} from "@sandbox/design/react/designWorkspaceStore";
+
+import { useExtensionSlotEntries } from "../../extensions/ExtensionSlot";
+import { setWorkspaceMode, useWorkspaceMode } from "../../extensions/extensionRuntime";
 
 import { useAtomValue } from "@effect/atom-react";
 import { useEnvironmentIdentificationMode } from "../../hooks/useSettings";
@@ -65,6 +64,7 @@ export const SidebarChromeHeader = memo(function SidebarChromeHeader({
   const stageLabel = useEnvironmentStageLabel();
   const environmentIdentificationMode = useEnvironmentIdentificationMode();
   const gt = useGT();
+  const navigate = useNavigate();
   const backdropVariant = resolveSidebarStageBackdropVariant(
     stageLabel,
     environmentIdentificationMode,
@@ -74,7 +74,11 @@ export const SidebarChromeHeader = memo(function SidebarChromeHeader({
       ? resolveEnvironmentIdentificationPillLabel(stageLabel)
       : null;
 
-  const studioMode = useDesignWorkspaceMode() === "design" ? "design" : "build";
+  const studioMode = useWorkspaceMode() === "code" ? "build" : "extension";
+
+  const handleHomeClick = () => {
+    void navigate({ to: "/" });
+  };
 
   return (
     <div className="flex shrink-0 flex-col">
@@ -94,7 +98,7 @@ export const SidebarChromeHeader = memo(function SidebarChromeHeader({
         </div>
         <div className="relative z-10 flex h-8 min-w-0 flex-1 flex-wrap content-start items-center gap-x-2 overflow-hidden py-0.5">
           <div className="flex shrink-0 items-center gap-1">
-            <SidebarBrand onBackdrop={backdropVariant !== null} />
+            <SidebarBrand onBackdrop={backdropVariant !== null} onClick={handleHomeClick} />
             {isElectron ? (
               <div className="hidden items-center md:flex">
                 <HistoryNavigationButton direction="back" onBackdrop={backdropVariant !== null} />
@@ -192,7 +196,7 @@ function HistoryNavigationButton({
   );
 }
 
-type StudioSurfaceMode = "build" | "design";
+type StudioSurfaceMode = "build" | (string & {});
 
 export function SidebarStudioSwitch({
   mode,
@@ -204,21 +208,18 @@ export function SidebarStudioSwitch({
   const gt = useGT();
   const navigate = useNavigate();
   const navigateToMainApp = useNavigateToMainApp();
-  const storeMode: StudioSurfaceMode = useDesignWorkspaceMode() === "design" ? "design" : "build";
-  const activeMode = mode ?? storeMode;
+  const workspaceMode = useWorkspaceMode();
+  const workspaceModeSlots = useExtensionSlotEntries("workspace-mode");
+  const activeMode: StudioSurfaceMode =
+    mode ?? (workspaceMode === "code" ? "build" : workspaceMode);
   const pathname = useLocation({ select: (location) => location.pathname });
   const isMac = isMacPlatform(navigator.platform);
   const { isMobile, setOpenMobile } = useSidebarMobile();
 
-  const preloadDesignSurface = () => {
-    void import("../design/DesignLeftSidebar");
-    void import("../design/DesignHome");
-  };
-
-  const selectStudioMode = (target: StudioSurfaceMode) => {
+  const selectStudioMode = (target: string) => {
     if (isMobile) setOpenMobile(false);
     startTransition(() => {
-      setDesignWorkspaceMode(target === "design" ? "design" : "code");
+      setWorkspaceMode(target === "build" ? "code" : target);
       if (isSidebarUtilityPage(pathname) || isAppModalPage(pathname)) {
         void navigateToMainApp().catch(() => navigate({ to: "/" }));
       }
@@ -231,59 +232,117 @@ export function SidebarStudioSwitch({
       aria-label={gt`Studio mode`}
       data-sandbox-studio-switcher=""
       className={cn(
-        "grid grid-cols-2 items-center gap-0.5 rounded-lg border border-sidebar-border/70 bg-muted/45 p-0.5 [-webkit-app-region:no-drag]",
+        "flex items-center gap-0.5 rounded-lg border border-sidebar-border/70 bg-muted/45 p-0.5 [-webkit-app-region:no-drag]",
         className,
       )}
     >
-      <button
-        type="button"
-        role="tab"
-        aria-selected={activeMode === "build"}
-        title={isMac ? `${gt`Build`} (⌘1)` : `${gt`Build`} (Ctrl+1)`}
-        onClick={() => selectStudioMode("build")}
-        className={cn(
-          "flex h-6.5 cursor-pointer items-center justify-center gap-1.5 rounded-[6px] px-2 text-xs font-medium transition-all outline-hidden focus-visible:ring-2 focus-visible:ring-ring",
-          activeMode === "build"
-            ? "bg-background text-foreground shadow-xs ring-1 ring-border/50"
-            : "text-sidebar-muted-foreground hover:text-sidebar-foreground",
-        )}
+      <SharedTooltipTrigger
+        render={
+          <button
+            type="button"
+            role="tab"
+            aria-selected={activeMode === "build"}
+            onClick={() => selectStudioMode("build")}
+            className={cn(
+              "flex h-6.5 flex-1 cursor-pointer items-center justify-center gap-1.5 rounded-md px-2 text-xs font-medium transition-all outline-hidden focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring",
+              activeMode === "build"
+                ? "bg-background text-foreground shadow-xs ring-1 ring-border/50"
+                : "text-sidebar-muted-foreground hover:text-sidebar-foreground",
+            )}
+          />
+        }
+        label={isMac ? `${gt`Build`} (⌘1)` : `${gt`Build`} (Ctrl+1)`}
+        side="bottom"
       >
         <Code2Icon className="size-3.5 shrink-0" />
         <span>
           <T>Build</T>
         </span>
-      </button>
-      <button
-        type="button"
-        role="tab"
-        aria-selected={activeMode === "design"}
-        title={isMac ? `${gt`Design`} (⌘2)` : `${gt`Design`} (Ctrl+2)`}
-        onPointerEnter={preloadDesignSurface}
-        onFocus={preloadDesignSurface}
-        onClick={() => selectStudioMode("design")}
-        className={cn(
-          "flex h-6.5 cursor-pointer items-center justify-center gap-1.5 rounded-[6px] px-2 text-xs font-medium transition-all outline-hidden focus-visible:ring-2 focus-visible:ring-ring",
-          activeMode === "design"
-            ? "bg-background text-foreground shadow-xs ring-1 ring-border/50"
-            : "text-sidebar-muted-foreground hover:text-sidebar-foreground",
-        )}
-      >
-        <PaletteIcon className="size-3.5 shrink-0" />
-        <span>
-          <T>Design</T>
-        </span>
-      </button>
+      </SharedTooltipTrigger>
+
+      {workspaceModeSlots.length > 0 ? (
+        workspaceModeSlots.map((slot, index) => {
+          const isSelected = activeMode === slot.id;
+          const label = slot.label ?? slot.id;
+          const shortcutHint =
+            index === 0 ? (isMac ? `${label} (⌘2)` : `${label} (Ctrl+2)`) : label;
+          return (
+            <SharedTooltipTrigger
+              key={`${slot.extensionId}:${slot.id}`}
+              render={
+                <button
+                  type="button"
+                  role="tab"
+                  aria-selected={isSelected}
+                  onClick={() => selectStudioMode(slot.id)}
+                  className={cn(
+                    "flex h-6.5 flex-1 cursor-pointer items-center justify-center gap-1.5 rounded-md px-2 text-xs font-medium transition-all outline-hidden focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring",
+                    isSelected
+                      ? "bg-background text-foreground shadow-xs ring-1 ring-border/50"
+                      : "text-sidebar-muted-foreground hover:text-sidebar-foreground",
+                  )}
+                />
+              }
+              label={shortcutHint}
+              side="bottom"
+            >
+              <span className="truncate">
+                <Var>{label}</Var>
+              </span>
+            </SharedTooltipTrigger>
+          );
+        })
+      ) : (
+        <SharedTooltipTrigger
+          render={
+            <button
+              type="button"
+              onClick={() => {
+                if (isMobile) setOpenMobile(false);
+                void navigate({ to: "/discover" });
+              }}
+              className="flex h-6.5 flex-1 cursor-pointer items-center justify-center gap-1.5 rounded-md px-2 text-xs font-medium text-sidebar-muted-foreground transition-all outline-hidden hover:text-sidebar-foreground focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
+            />
+          }
+          label={gt`Discover extensions`}
+          side="bottom"
+        >
+          <CompassIcon className="size-3.5 shrink-0" />
+          <span>
+            <T>Discover</T>
+          </span>
+        </SharedTooltipTrigger>
+      )}
     </div>
   );
 }
 
 export function SidebarBrand({
   onBackdrop,
+  onClick,
   className,
 }: {
   onBackdrop: boolean;
+  onClick?: () => void;
   className?: string;
 }) {
+  const gt = useGT();
+  if (onClick) {
+    return (
+      <button
+        type="button"
+        onClick={onClick}
+        aria-label={gt`Go to Sandbox Home`}
+        className={cn(
+          "relative z-10 ml-1 flex h-7 w-fit min-w-0 shrink-0 cursor-pointer items-center overflow-hidden rounded-md px-1.5 transition-colors hover:bg-accent/70 focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring outline-hidden [-webkit-app-region:no-drag] md:ml-[var(--workspace-titlebar-content-left)]",
+          onBackdrop ? "text-white hover:bg-white/15" : "text-foreground",
+          className,
+        )}
+      >
+        <SidebarBrandMark onBackdrop={onBackdrop} />
+      </button>
+    );
+  }
   return (
     <span
       className={cn(
@@ -380,6 +439,11 @@ const SidebarUtilityMenu = memo(function SidebarUtilityMenu() {
     void navigate({ to: "/usage" });
   };
 
+  const handleDiscoverClick = () => {
+    closeMobileSidebar();
+    void navigate({ to: "/discover" });
+  };
+
   const handleBackClick = () => {
     closeMobileSidebar();
     void navigateToMainApp();
@@ -435,6 +499,11 @@ const SidebarUtilityMenu = memo(function SidebarUtilityMenu() {
               onClick={handleUsageClick}
             />
           ) : null}
+          <SidebarUtilityItem
+            icon={<CompassIcon />}
+            label={gt`Discover`}
+            onClick={handleDiscoverClick}
+          />
         </>
       )}
       <SidebarThreadUndoNotice />

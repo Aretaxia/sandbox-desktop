@@ -79,8 +79,6 @@ import {
 import * as OrchestratorMcpService from "./OrchestratorMcpService.ts";
 import { PreviewControlsToolkit } from "./toolkits/previewControls/tools.ts";
 import * as PreviewControlsHandlers from "./toolkits/previewControls/handlers.ts";
-import { SandboxDesignToolkit } from "./toolkits/sandboxDesign/tools.ts";
-import * as SandboxDesignHandlers from "./toolkits/sandboxDesign/handlers.ts";
 import * as FeedbackHandlers from "./toolkits/feedback/handlers.ts";
 import { FeedbackToolkit } from "./toolkits/feedback/tools.ts";
 import * as Feedback from "../feedback/FeedbackService.ts";
@@ -88,6 +86,12 @@ import { EnvironmentToolkit } from "./toolkits/environment/tools.ts";
 import * as EnvironmentHandlers from "./toolkits/environment/handlers.ts";
 import { ThemeToolkit } from "./toolkits/theme/tools.ts";
 import * as ThemeHandlers from "./toolkits/theme/handlers.ts";
+import { ShellToolkit } from "./toolkits/shell/tools.ts";
+import * as ShellHandlers from "./toolkits/shell/handlers.ts";
+import { AppsToolkit } from "./toolkits/apps/tools.ts";
+import * as AppsHandlers from "./toolkits/apps/handlers.ts";
+import * as ExtensionManagerService from "../extensions/ExtensionManagerService.ts";
+import * as ExtensionServerHost from "../extensions/ExtensionServerHost.ts";
 import { ProjectToolkit } from "./toolkits/project/tools.ts";
 import * as ProjectHandlers from "./toolkits/project/handlers.ts";
 import { AttachmentToolkit } from "./toolkits/attachment/tools.ts";
@@ -1589,11 +1593,6 @@ const layerPreviewControlsRegistration = toolkitRegistration(
   PreviewControlsHandlers.layer,
 );
 
-const layerSandboxDesignRegistration = toolkitRegistration(
-  SandboxDesignToolkit,
-  SandboxDesignHandlers.layer,
-).pipe(Layer.provide(HtmlRender.layer));
-
 const layerEnvironmentToolkit = toolkitRegistration(
   EnvironmentToolkit,
   EnvironmentHandlers.layer,
@@ -1603,15 +1602,32 @@ const layerThemeToolkit = toolkitRegistration(ThemeToolkit, ThemeHandlers.layer)
   Layer.provide(ThreadCommandExecutor.layer),
 );
 
+const layerShellToolkit = toolkitRegistration(ShellToolkit, ShellHandlers.layer).pipe(
+  Layer.provide(ThreadCommandExecutor.layer),
+);
+
+const layerAppsToolkit = toolkitRegistration(AppsToolkit, AppsHandlers.layer).pipe(
+  Layer.provide(ThreadCommandExecutor.layer),
+);
+
 export const layerProjectRegistration = toolkitRegistration(ProjectToolkit, ProjectHandlers.layer);
 
 // Reports may name any tool this server advertises, read when a report arrives.
 const layerFeedbackToolkit = toolkitRegistration(FeedbackToolkit, FeedbackHandlers.layer).pipe(
   Layer.provide(
     Layer.unwrap(
-      Effect.map(McpServer.McpServer, (server) =>
-        Feedback.layer(() => server.tools.map(({ tool }) => tool.name)),
-      ),
+      Effect.gen(function* () {
+        const server = yield* McpServer.McpServer;
+        const extensionServerHost = Option.getOrUndefined(
+          yield* Effect.serviceOption(ExtensionServerHost.ExtensionServerHost),
+        );
+        return Feedback.layer(() => [
+          ...server.tools.map(({ tool }) => tool.name),
+          ...(extensionServerHost
+            ? extensionServerHost.listSearchableMcpTools().map((tool) => tool.name)
+            : []),
+        ]);
+      }),
     ),
   ),
 );
@@ -1672,6 +1688,22 @@ export const layerMcpTransport = <RA, RE, RR>(registrations: Layer.Layer<RA, RE,
     registrations,
   }).pipe(Layer.provide(layerMcpAuthMiddleware));
 
+const layerExtensionMcpTools = Layer.unwrap(
+  Effect.gen(function* () {
+    const extHost = Option.getOrUndefined(
+      yield* Effect.serviceOption(ExtensionServerHost.ExtensionServerHost),
+    );
+    if (!extHost) {
+      return Layer.empty;
+    }
+    return McpServer.toolSource({
+      owns: (name) => extHost.ownsMcpToolSync(name),
+      list: extHost.listMcpTools(),
+      call: (name, payload) => extHost.callMcpTool(name, payload),
+    });
+  }),
+);
+
 /** Every tool the T3 MCP server advertises. AgentContextBudget.test.ts measures this set. */
 export const layerTools = Layer.mergeAll(
   layerPreviewToolkit,
@@ -1683,14 +1715,16 @@ export const layerTools = Layer.mergeAll(
   layerFeedbackToolkit,
   layerEnvironmentToolkit,
   layerThemeToolkit,
+  layerShellToolkit,
+  layerAppsToolkit,
   layerPreviewControlsRegistration,
-  layerSandboxDesignRegistration,
   layerWorktreeToolkitRegistration,
   layerPullRequestsToolkit,
   layerIssuesToolkit,
   layerDeviceToolkit,
   layerHtmlToolkit,
   layerMessageToolkit,
+  layerExtensionMcpTools,
 );
 
 const enabledWhenFallbackClient = {
@@ -1717,15 +1751,34 @@ const layerToolExposure = Layer.effect(
   McpToolExposure.McpToolExposure,
   Effect.gen(function* () {
     const server = yield* McpServer.McpServer;
+    const extensionManager = Option.getOrUndefined(
+      yield* Effect.serviceOption(ExtensionManagerService.ExtensionManagerService),
+    );
+    const extensionServerHost = Option.getOrUndefined(
+      yield* Effect.serviceOption(ExtensionServerHost.ExtensionServerHost),
+    );
+    const notifyListChanged = () => server.notifications["notifications/tools/list_changed"]({});
+    if (extensionServerHost) {
+      yield* extensionServerHost.toolsChanged.pipe(
+        Stream.mapEffect(() => notifyListChanged()),
+        Stream.runDrain,
+        Effect.ignore,
+        Effect.forkScoped,
+      );
+    }
     return McpToolExposure.make(
-      () =>
-        server.tools.map(({ tool, annotations }) => ({
+      () => [
+        ...server.tools.map(({ tool, annotations }) => ({
           name: tool.name,
           description: tool.description ?? "",
           inputSchema: tool.inputSchema,
-          isEnabled: () => isToolRegistrationEnabled(annotations),
+          isEnabled: () =>
+            isToolRegistrationEnabled(annotations) &&
+            (extensionManager === undefined || extensionManager.isToolEnabled(tool.name)),
         })),
-      () => server.notifications["notifications/tools/list_changed"]({}),
+        ...(extensionServerHost ? extensionServerHost.listSearchableMcpTools() : []),
+      ],
+      notifyListChanged,
     );
   }),
 );
@@ -1785,6 +1838,16 @@ const registerToolCall = Effect.fn("McpHttpServer.registerToolCall")(function* (
         if (name === McpToolExposure.TOOL_CALL || name === McpToolExposure.TOOL_SEARCH) {
           return Effect.fail(
             new McpSchema.InvalidParams({ message: `Cannot invoke '${name}' via tool_call.` }),
+          );
+        }
+        const extensionManager = Option.getOrUndefined(
+          Context.getOption(fiber.context, ExtensionManagerService.ExtensionManagerService),
+        );
+        if (extensionManager !== undefined && !extensionManager.isToolEnabled(name)) {
+          return Effect.fail(
+            new McpSchema.InvalidParams({
+              message: `Tool '${name}' belongs to an extension that is not currently installed or enabled.`,
+            }),
           );
         }
         const rawArgs = record?.arguments;

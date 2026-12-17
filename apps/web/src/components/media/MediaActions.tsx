@@ -2,13 +2,7 @@ import { GENERIC_MIME_TYPES, imageMimeTypeFromBytes } from "@t3tools/shared/imag
 import { FrameIcon } from "lucide-react";
 import { T } from "gt-react";
 import { thrownErrorMessage } from "@t3tools/client-runtime/errors";
-import {
-  requestDesignCreateArtboard,
-  requestDesignOpenArtboard,
-  setDesignWorkspaceMode,
-  type DesignArtboardSummary,
-} from "@sandbox/design/react/designWorkspaceStore";
-import { designEndpointUrl, designFetchInit } from "../preview/designFetch";
+import { useExtensionArtifactActions } from "~/extensions/extensionRuntime";
 import { contextMenuSourceOf } from "../../contextMenuSource";
 import {
   formatFilePathForClipboard,
@@ -75,7 +69,8 @@ function canReadHostMedia(environmentId: EnvironmentId | null): boolean {
   return result._tag !== "Failure" && allowsHostMedia(AsyncResult.getOrElse(result, () => null));
 }
 
-export function useMediaActions(source: MediaActionSource) {
+function useMediaActions(source: MediaActionSource) {
+  const artifactActions = useExtensionArtifactActions("image");
   const hostEnvironmentId =
     source.asset &&
     (source.asset.resource._tag === "workspace-file" || source.asset.resource._tag === "media-file")
@@ -146,108 +141,38 @@ export function useMediaActions(source: MediaActionSource) {
     return new File([blob], mediaFileName(source), { type: sniffedType ?? reportedType });
   };
   const editInDesignMode = async () => {
-    const resolvedEnvId = source.environmentId ?? source.asset?.environmentId ?? null;
-    const imagePath = source.reference?.kind === "file" ? source.reference.path : undefined;
-    const title = mediaFileName(source).replace(/\.[^.]+$/, "") || "Poster";
-    const resolvedScope = source.workspaceRoot ? ("project" as const) : ("studio" as const);
-
-    if (resolvedEnvId && (imagePath || source.htmlSourcePath)) {
-      const connection = readPreparedConnection(resolvedEnvId);
-      if (connection?.httpBaseUrl) {
-        const authHeaders: Record<string, string> =
-          connection.httpAuthorization?._tag === "Bearer"
-            ? { Authorization: ["Bearer", connection.httpAuthorization.token].join(" ") }
-            : {};
-        const resolved = await fetch(
-          designEndpointUrl(connection.httpBaseUrl, "/api/sandbox-design/artboards/resolve-source"),
-          designFetchInit(
-            {
-              scope: resolvedScope,
-              ...(source.workspaceRoot ? { workspaceRoot: source.workspaceRoot } : {}),
-              ...(imagePath ? { imagePath } : {}),
-              ...(source.htmlSourcePath ? { htmlSourcePath: source.htmlSourcePath } : {}),
-              title,
-            },
-            authHeaders,
-          ),
-        )
-          .then(async (res) =>
-            res.ok
-              ? ((await res.json().catch(() => null)) as {
-                  readonly ok?: boolean;
-                  readonly matched?: boolean;
-                  readonly artboard?: DesignArtboardSummary;
-                } | null)
-              : null,
-          )
-          .catch(() => null);
-        if (resolved?.ok && resolved.matched && resolved.artboard) {
-          requestDesignOpenArtboard(resolved.artboard);
-          setDesignWorkspaceMode("design");
-          return;
-        }
-      }
+    if (artifactActions.length > 0) {
+      const action = artifactActions[0]!;
+      await action.run({
+        target: "image",
+        environmentId: source.environmentId ?? source.asset?.environmentId ?? null,
+        workspaceRoot: source.workspaceRoot ?? null,
+        title: mediaFileName(source).replace(/\.[^.]+$/, "") || "media",
+        ...(source.reference?.kind === "file" ? { filePath: source.reference.path } : {}),
+        ...(source.htmlSourcePath ? { htmlSourcePath: source.htmlSourcePath } : {}),
+        readDataUrl: async () => {
+          const url = await actionUrl();
+          const blob = await readMediaBlob(url);
+          return await new Promise<string>((resolve, reject) => {
+            const reader = new FileReader();
+            reader.onload = () => {
+              if (typeof reader.result === "string") resolve(reader.result);
+              else reject(new Error("Could not read image data."));
+            };
+            reader.onerror = () => reject(reader.error ?? new Error("Could not read image data."));
+            reader.readAsDataURL(blob);
+          });
+        },
+      });
+      return;
     }
-
-    const url = await actionUrl();
-    const blob = await readMediaBlob(url);
-    const dataUrl = await new Promise<string>((resolve, reject) => {
-      const reader = new FileReader();
-      reader.onload = () => {
-        if (typeof reader.result === "string") resolve(reader.result);
-        else reject(new Error("Could not read image data."));
-      };
-      reader.onerror = () => reject(reader.error ?? new Error("Could not read image data."));
-      reader.readAsDataURL(blob);
-    });
-    const dims = await new Promise<{ width: number; height: number } | null>((resolve) => {
-      const img = new Image();
-      img.onload = () => {
-        if (img.naturalWidth > 0 && img.naturalHeight > 0) {
-          resolve({ width: img.naturalWidth, height: img.naturalHeight });
-        } else {
-          resolve(null);
-        }
-      };
-      img.onerror = () => resolve(null);
-      img.src = dataUrl;
-    });
-    const fittedDims = (() => {
-      if (!dims) return { width: 1080, height: 1350 };
-      let width = dims.width;
-      let height = dims.height;
-      const largest = Math.max(width, height);
-      if (largest > 2048) {
-        const scale = 2048 / largest;
-        width = Math.round(width * scale);
-        height = Math.round(height * scale);
-      }
-      const smallest = Math.min(width, height);
-      if (smallest < 120) {
-        const scale = 120 / smallest;
-        width = Math.round(width * scale);
-        height = Math.round(height * scale);
-      }
-      return {
-        width: Math.max(120, Math.min(4096, width)),
-        height: Math.max(120, Math.min(4096, height)),
-      };
-    })();
-    requestDesignCreateArtboard({
-      scope: resolvedScope,
-      title,
-      preset: "custom",
-      width: fittedDims.width,
-      height: fittedDims.height,
-      initialImageSrc: dataUrl,
-    });
-    setDesignWorkspaceMode("design");
   };
   return {
     save,
     copyImage,
     readAttachmentFile,
     editInDesignMode,
+    designExtensionEnabled: artifactActions.length > 0,
     canReadMedia,
     assertCanReadMedia,
   };
@@ -262,8 +187,14 @@ export function MediaActions({
   children: ReactElement;
   showTooltip?: boolean;
 }) {
-  const { save, copyImage, editInDesignMode, canReadMedia, assertCanReadMedia } =
-    useMediaActions(source);
+  const {
+    save,
+    copyImage,
+    editInDesignMode,
+    designExtensionEnabled,
+    canReadMedia,
+    assertCanReadMedia,
+  } = useMediaActions(source);
   const [tooltipOpen, setTooltipOpen] = useState(false);
   const menuOpen = useRef(false);
   const reference = source.reference;
@@ -308,11 +239,13 @@ export function MediaActions({
           label: m(msg("Copy image")),
           disabled: unavailable || !canCopyImage,
         });
-        items.push({
-          id: "edit-in-design-mode",
-          label: m(msg("Edit in Design")),
-          disabled: unavailable,
-        });
+        if (designExtensionEnabled) {
+          items.push({
+            id: "edit-in-design-mode",
+            label: m(msg("Edit in Design")),
+            disabled: unavailable,
+          });
+        }
       }
 
       const action = await api.contextMenu.show(items, position, menuSource);
@@ -433,7 +366,7 @@ export function MediaActions({
           {tooltip}
         </TooltipPopup>
       </Tooltip>
-      {source.kind === "image" && !unavailable ? (
+      {designExtensionEnabled && source.kind === "image" && !unavailable ? (
         <button
           type="button"
           data-sandbox-open-in-design
