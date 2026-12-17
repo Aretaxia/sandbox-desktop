@@ -29,6 +29,9 @@ const CLI_RUNTIME_EXTERNAL_PREFIXES = [
   "node-addon-api",
   "bufferutil",
   "utf-8-validate",
+  // esbuild locates its platform binary relative to its JS entry point on disk.
+  "esbuild",
+  "@esbuild/",
 ] as const;
 
 // Match Cursor dependency boundaries so zod does not externalize zod-to-json-schema.
