@@ -48,6 +48,23 @@ function ChatIndexRouteView() {
   const workspaceMode = useWorkspaceMode();
   const standaloneTarget = useStandaloneAppTarget();
   const { installed, activationErrors } = useExtensionsRegistryState();
+  const standaloneExtension = standaloneTarget
+    ? installed.find((ext) => ext.manifest.id === standaloneTarget.extensionId && ext.enabled)
+    : undefined;
+  const isMacDesktopStandalone =
+    isElectron && window.desktopBridge?.getClientPlatform?.() === "darwin";
+
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- Syncs the OS window title with the standalone mini-app name.
+  useEffect(() => {
+    if (!standaloneTarget?.standalone || !standaloneExtension) {
+      return;
+    }
+    const previousTitle = document.title;
+    document.title = standaloneExtension.manifest.name;
+    return () => {
+      document.title = previousTitle;
+    };
+  }, [standaloneExtension, standaloneTarget?.standalone]);
   const mainCanvasSlots = useExtensionSlotEntries("main-canvas", workspaceMode);
   const sidebarSlots = useExtensionSlotEntries("sidebar", workspaceMode);
   const router = useRouter();
@@ -58,23 +75,29 @@ function ChatIndexRouteView() {
   }
 
   if (standaloneTarget) {
-    const targetExt = installed.find(
-      (ext) => ext.manifest.id === standaloneTarget.extensionId && ext.enabled,
-    );
+    const targetExt = standaloneExtension;
     const canvasSlot =
       targetExt?.manifest.slots.find((slot) => slot.kind === "main-canvas") ??
       targetExt?.manifest.slots.find((slot) => slot.kind === "workspace-mode");
     if (targetExt && canvasSlot) {
       return (
-        <SidebarInset className="relative h-dvh min-h-0 overflow-hidden overscroll-y-none">
-          <ExtensionSlot kind="main-canvas" slotId={canvasSlot.id} />
+        <SidebarInset className="flex h-dvh min-h-0 flex-col overflow-hidden overscroll-y-none">
           {standaloneTarget.standalone ? (
-            <div className="pointer-events-none fixed right-3 top-3 z-30 flex items-center gap-1.5">
+            <div
+              className={`flex h-9 shrink-0 items-center justify-between gap-2 border-b border-border/60 bg-background/85 pr-3 [-webkit-app-region:drag] ${isMacDesktopStandalone ? "pl-20" : "pl-3"}`}
+            >
+              <span className="truncate text-xs font-medium text-muted-foreground">
+                {targetExt.manifest.name}
+              </span>
               <Button
                 size="xs"
-                variant="glass"
-                className="pointer-events-auto"
+                variant="ghost"
+                className="[-webkit-app-region:no-drag]"
                 onClick={() => {
+                  if (isElectron && window.desktopBridge?.revealWindow) {
+                    void window.desktopBridge.revealWindow().catch(() => undefined);
+                    return;
+                  }
                   setWorkspaceMode("code");
                   void router.navigate({ to: "/" });
                 }}
@@ -83,6 +106,9 @@ function ChatIndexRouteView() {
               </Button>
             </div>
           ) : null}
+          <div className="min-h-0 flex-1 overflow-hidden">
+            <ExtensionSlot kind="main-canvas" slotId={canvasSlot.id} />
+          </div>
         </SidebarInset>
       );
     }

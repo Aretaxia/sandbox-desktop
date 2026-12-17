@@ -330,7 +330,11 @@ export async function openExtensionAgentFromHost(input: {
   });
 }
 
-export function openStandaloneAppWindow(extensionId: string): void {
+export function openStandaloneAppWindow(extensionId: string, title?: string): void {
+  if (window.desktopBridge?.openStandaloneAppWindow) {
+    void window.desktopBridge.openStandaloneAppWindow(extensionId, title).catch(() => undefined);
+    return;
+  }
   window.open(
     `/?app=${encodeURIComponent(extensionId)}&standalone=1`,
     "_blank",
