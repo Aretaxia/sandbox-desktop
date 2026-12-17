@@ -860,150 +860,151 @@ export const layerAttachmentUploadRoute = HttpRouter.add(
   SIGNED_URL_ROUTE_OPTIONS,
 );
 
-export const layerExtensionAssetRoute = HttpRouter.add(
-  "GET",
-  `${EXTENSION_ASSET_ROUTE_PREFIX}/*`,
-  Effect.gen(function* () {
-    yield* authenticateRawRouteWithScope(AuthOrchestrationReadScope);
-    const request = yield* HttpServerRequest.HttpServerRequest;
-    const url = requestUrl(request);
-    if (Option.isNone(url)) {
+const handleExtensionAssetRequest = Effect.gen(function* () {
+  const request = yield* HttpServerRequest.HttpServerRequest;
+  const url = requestUrl(request);
+  if (Option.isNone(url)) {
+    return HttpServerResponse.text("Bad Request", { status: 400 });
+  }
+  const suffix = url.value.pathname.slice(`${EXTENSION_ASSET_ROUTE_PREFIX}/`.length);
+  const parts = suffix.split("/");
+  if (parts.length >= 2 && parts[0] && parts[1] === "srv") {
+    const extId = yield* Effect.try({
+      try: () => decodeURIComponent(parts[0]!),
+      catch: () => ({ _tag: "InvalidExtensionServerPath" as const }),
+    }).pipe(Effect.option);
+    if (Option.isNone(extId)) {
       return HttpServerResponse.text("Bad Request", { status: 400 });
     }
-    const suffix = url.value.pathname.slice(`${EXTENSION_ASSET_ROUTE_PREFIX}/`.length);
-    const parts = suffix.split("/");
-    if (parts.length >= 2 && parts[0] && parts[1] === "srv") {
-      const extId = yield* Effect.try({
-        try: () => decodeURIComponent(parts[0]!),
-        catch: () => ({ _tag: "InvalidExtensionServerPath" as const }),
-      }).pipe(Effect.option);
-      if (Option.isNone(extId)) {
-        return HttpServerResponse.text("Bad Request", { status: 400 });
-      }
-      const subPath = parts
-        .slice(2)
-        .map((segment) => decodeURIComponent(segment))
-        .join("/");
-      const serverHost = Option.getOrUndefined(
-        yield* Effect.serviceOption(ExtensionServerHost.ExtensionServerHost),
-      );
-      if (!serverHost) {
-        return HttpServerResponse.text("Not Found", { status: 404 });
-      }
-      const matched = serverHost.matchHttpRoute({
-        extensionId: extId.value,
-        method: request.method,
-        subPath,
-      });
-      if (!matched) {
-        return HttpServerResponse.text("Not Found", { status: 404 });
-      }
-      yield* authenticateRawRouteWithScope(
-        matched.auth === "read" ? AuthOrchestrationReadScope : AuthOrchestrationOperateScope,
-      );
-      const query: Record<string, string> = {};
-      for (const [k, v] of url.value.searchParams.entries()) {
-        query[k] = v;
-      }
-      const headers: Record<string, string | undefined> = {};
-      for (const [k, v] of Object.entries(request.headers)) {
-        if (typeof v === "string") headers[k] = v;
-      }
-      if (matched.kind === "sse") {
-        const reqInfo: ExtensionServerHost.ExtensionHttpRequest = {
-          method: "GET",
-          subPath,
-          query,
-          bodyText: "",
-          headers,
-        };
-        return HttpServerResponse.stream(matched.stream(reqInfo), {
-          status: 200,
-          contentType: "text/event-stream; charset=utf-8",
-          headers: {
-            "cache-control": "no-cache, no-transform",
-            connection: "keep-alive",
-            "x-accel-buffering": "no",
-          },
-        });
-      }
-      const bodyText =
-        request.method === "POST" ? yield* request.text.pipe(Effect.orElseSucceed(() => "")) : "";
+    const subPath = parts
+      .slice(2)
+      .map((segment) => decodeURIComponent(segment))
+      .join("/");
+    const serverHost = Option.getOrUndefined(
+      yield* Effect.serviceOption(ExtensionServerHost.ExtensionServerHost),
+    );
+    if (!serverHost) {
+      return HttpServerResponse.text("Not Found", { status: 404 });
+    }
+    const matched = serverHost.matchHttpRoute({
+      extensionId: extId.value,
+      method: request.method,
+      subPath,
+    });
+    if (!matched) {
+      return HttpServerResponse.text("Not Found", { status: 404 });
+    }
+    yield* authenticateRawRouteWithScope(
+      matched.auth === "read" ? AuthOrchestrationReadScope : AuthOrchestrationOperateScope,
+    );
+    const query: Record<string, string> = {};
+    for (const [k, v] of url.value.searchParams.entries()) {
+      query[k] = v;
+    }
+    const headers: Record<string, string | undefined> = {};
+    for (const [k, v] of Object.entries(request.headers)) {
+      if (typeof v === "string") headers[k] = v;
+    }
+    if (matched.kind === "sse") {
       const reqInfo: ExtensionServerHost.ExtensionHttpRequest = {
-        method: request.method === "POST" ? "POST" : "GET",
+        method: "GET",
         subPath,
         query,
-        bodyText,
+        bodyText: "",
         headers,
       };
-      const result = yield* matched
-        .execute(reqInfo)
-        .pipe(Effect.catch((cause) => failEnvironmentInternal("internal_error", cause)));
-      if ("json" in result) {
-        return HttpServerResponse.jsonUnsafe(result.json, {
-          status: result.status ?? 200,
-          ...(result.headers ? { headers: result.headers } : {}),
-        });
-      }
-      if ("text" in result) {
-        return HttpServerResponse.text(result.text, {
-          status: result.status ?? 200,
-          ...(result.headers ? { headers: result.headers } : {}),
-        });
-      }
-      return HttpServerResponse.uint8Array(result.bytes, {
+      return HttpServerResponse.stream(matched.stream(reqInfo), {
+        status: 200,
+        contentType: "text/event-stream; charset=utf-8",
+        headers: {
+          "cache-control": "no-cache, no-transform",
+          connection: "keep-alive",
+          "x-accel-buffering": "no",
+        },
+      });
+    }
+    const bodyText =
+      request.method === "POST" ? yield* request.text.pipe(Effect.orElseSucceed(() => "")) : "";
+    const reqInfo: ExtensionServerHost.ExtensionHttpRequest = {
+      method: request.method === "POST" ? "POST" : "GET",
+      subPath,
+      query,
+      bodyText,
+      headers,
+    };
+    const result = yield* matched
+      .execute(reqInfo)
+      .pipe(Effect.catch((cause) => failEnvironmentInternal("internal_error", cause)));
+    if ("json" in result) {
+      return HttpServerResponse.jsonUnsafe(result.json, {
         status: result.status ?? 200,
-        contentType: result.contentType,
         ...(result.headers ? { headers: result.headers } : {}),
       });
     }
-    if (parts.length < 3 || !parts[0] || !parts[1]) {
-      return HttpServerResponse.text("Not Found", { status: 404 });
+    if ("text" in result) {
+      return HttpServerResponse.text(result.text, {
+        status: result.status ?? 200,
+        ...(result.headers ? { headers: result.headers } : {}),
+      });
     }
-    const decodedParts = yield* Effect.try({
-      try: () => ({
-        id: decodeURIComponent(parts[0]!),
-        version: decodeURIComponent(parts[1]!),
-        relativePath: decodeURIComponent(parts.slice(2).join("/")),
-      }),
-      catch: () => ({ _tag: "InvalidExtensionAssetPath" as const }),
-    }).pipe(Effect.option);
-    if (Option.isNone(decodedParts)) {
-      return HttpServerResponse.text("Bad Request", { status: 400 });
-    }
-    const { id, version, relativePath } = decodedParts.value;
-
-    const extensionManager = yield* ExtensionManagerService.ExtensionManagerService;
-    const resolved = yield* extensionManager.resolveAsset({ id, version, relativePath });
-    if (!resolved) {
-      return HttpServerResponse.text("Not Found", { status: 404 });
-    }
-    const fs = yield* FileSystem.FileSystem;
-    const bytes = yield* fs.readFile(resolved.filePath);
-    const digest = yield* Digest.Digest;
-    const hash = yield* digest.digestHex(Digest.sha256, bytes);
-    const etag = `W/"ext-${hash.slice(0, 24)}"`;
-    const headers = {
-      "cache-control": "private, max-age=60",
-      "x-content-type-options": "nosniff",
-      etag,
-    };
-    if (matchesIfNoneMatch(request.headers["if-none-match"], etag)) {
-      return HttpServerResponse.empty({ status: 304, headers });
-    }
-    return HttpServerResponse.uint8Array(bytes, {
-      status: 200,
-      contentType: resolved.mimeType,
-      headers,
+    return HttpServerResponse.uint8Array(result.bytes, {
+      status: result.status ?? 200,
+      contentType: result.contentType,
+      ...(result.headers ? { headers: result.headers } : {}),
     });
-  }).pipe(
-    Effect.catchTags({
-      EnvironmentAuthInvalidError: HttpServerRespondable.toResponse,
-      EnvironmentInternalError: HttpServerRespondable.toResponse,
-      EnvironmentScopeRequiredError: HttpServerRespondable.toResponse,
+  }
+  if (request.method !== "GET" || parts.length < 3 || !parts[0] || !parts[1]) {
+    return HttpServerResponse.text("Not Found", { status: 404 });
+  }
+  yield* authenticateRawRouteWithScope(AuthOrchestrationReadScope);
+  const decodedParts = yield* Effect.try({
+    try: () => ({
+      id: decodeURIComponent(parts[0]!),
+      version: decodeURIComponent(parts[1]!),
+      relativePath: decodeURIComponent(parts.slice(2).join("/")),
     }),
-    Effect.orElseSucceed(() => HttpServerResponse.text("Internal Server Error", { status: 500 })),
-  ),
+    catch: () => ({ _tag: "InvalidExtensionAssetPath" as const }),
+  }).pipe(Effect.option);
+  if (Option.isNone(decodedParts)) {
+    return HttpServerResponse.text("Bad Request", { status: 400 });
+  }
+  const { id, version, relativePath } = decodedParts.value;
+
+  const extensionManager = yield* ExtensionManagerService.ExtensionManagerService;
+  const resolved = yield* extensionManager.resolveAsset({ id, version, relativePath });
+  if (!resolved) {
+    return HttpServerResponse.text("Not Found", { status: 404 });
+  }
+  const fs = yield* FileSystem.FileSystem;
+  const bytes = yield* fs.readFile(resolved.filePath);
+  const digest = yield* Digest.Digest;
+  const hash = yield* digest.digestHex(Digest.sha256, bytes);
+  const etag = `W/"ext-${hash.slice(0, 24)}"`;
+  const headers = {
+    "cache-control": "private, max-age=60",
+    "x-content-type-options": "nosniff",
+    etag,
+  };
+  if (matchesIfNoneMatch(request.headers["if-none-match"], etag)) {
+    return HttpServerResponse.empty({ status: 304, headers });
+  }
+  return HttpServerResponse.uint8Array(bytes, {
+    status: 200,
+    contentType: resolved.mimeType,
+    headers,
+  });
+}).pipe(
+  Effect.catchTags({
+    EnvironmentAuthInvalidError: HttpServerRespondable.toResponse,
+    EnvironmentInternalError: HttpServerRespondable.toResponse,
+    EnvironmentScopeRequiredError: HttpServerRespondable.toResponse,
+  }),
+  Effect.orElseSucceed(() => HttpServerResponse.text("Internal Server Error", { status: 500 })),
+);
+
+export const layerExtensionAssetRoute = Layer.mergeAll(
+  HttpRouter.add("GET", `${EXTENSION_ASSET_ROUTE_PREFIX}/*`, handleExtensionAssetRequest),
+  HttpRouter.add("POST", `${EXTENSION_ASSET_ROUTE_PREFIX}/*`, handleExtensionAssetRequest),
 );
 
 const decodeBuildManifest = Schema.decodeUnknownEffect(
