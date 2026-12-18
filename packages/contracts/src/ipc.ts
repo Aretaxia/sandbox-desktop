@@ -1158,6 +1158,12 @@ export interface DesktopBridge {
    */
   allowThreadPopout: (name: string) => Promise<void>;
   revealThreadPopout: (name: string) => Promise<void>;
+  /** Creates a lightweight macOS `~/Applications/<App>.app` launcher for an installed Sandbox app. */
+  installAppDockLauncher?: (input: {
+    readonly extensionId: string;
+    readonly appName: string;
+    readonly appUrl: string;
+  }) => Promise<{ readonly path: string }>;
   /**
    * The OS locale as a BCP-47 tag, which the renderer cannot read for itself:
    * the packaged app ships only the `en-US` Chromium locale pak, so

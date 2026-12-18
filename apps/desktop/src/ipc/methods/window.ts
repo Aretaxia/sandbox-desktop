@@ -20,6 +20,7 @@ import { PROJECT_FAVICON_EXTENSIONS } from "@t3tools/shared/projectFavicon";
 import { resolveEditorCommand } from "@t3tools/shared/editor";
 import * as HostProcess from "@t3tools/shared/HostProcess";
 import { isRelayTracingEnabled } from "@t3tools/shared/otelEnvironment";
+import * as NodeOS from "node:os";
 import * as FileSystem from "effect/FileSystem";
 import * as Path from "effect/Path";
 import * as Effect from "effect/Effect";
@@ -646,6 +647,82 @@ export const revealThreadPopout = DesktopIpc.makeIpcMethod({
   result: Schema.Void,
   handler: Effect.fn("desktop.ipc.window.revealThreadPopout")(function* (name) {
     yield* (yield* DesktopWindow.DesktopWindow).revealThreadPopout(name);
+  }),
+});
+
+export const installAppDockLauncher = DesktopIpc.makeIpcMethod({
+  channel: IpcChannels.INSTALL_APP_DOCK_LAUNCHER_CHANNEL,
+  payload: Schema.Struct({
+    extensionId: Schema.String,
+    appName: Schema.String,
+    appUrl: Schema.String,
+  }),
+  result: Schema.Struct({
+    path: Schema.String,
+  }),
+  handler: Effect.fn("desktop.ipc.window.installAppDockLauncher")(function* (input) {
+    const fs = yield* FileSystem.FileSystem;
+    const pathService = yield* Path.Path;
+    const platform = yield* HostProcess.Platform;
+    const safeName =
+      input.appName.replace(/[^a-zA-Z0-9 _-]+/g, "").trim() || input.extensionId || "Sandbox App";
+    const safeBundleSuffix = input.extensionId.replace(/[^a-zA-Z0-9.-]+/g, "-");
+    const applicationsDir = pathService.join(NodeOS.homedir(), "Applications");
+    const appDir = pathService.join(applicationsDir, `${safeName}.app`);
+    const contentsDir = pathService.join(appDir, "Contents");
+    const macOsDir = pathService.join(contentsDir, "MacOS");
+    const resourcesDir = pathService.join(contentsDir, "Resources");
+
+    yield* fs.makeDirectory(macOsDir, { recursive: true });
+    yield* fs.makeDirectory(resourcesDir, { recursive: true });
+
+    const plist = `<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+  <key>CFBundleExecutable</key>
+  <string>launch</string>
+  <key>CFBundleIconFile</key>
+  <string>icon</string>
+  <key>CFBundleIdentifier</key>
+  <string>codes.t3.sandbox.app.${safeBundleSuffix}</string>
+  <key>CFBundleName</key>
+  <string>${safeName}</string>
+  <key>CFBundleDisplayName</key>
+  <string>${safeName}</string>
+  <key>CFBundlePackageType</key>
+  <string>APPL</string>
+  <key>CFBundleShortVersionString</key>
+  <string>1.0</string>
+  <key>NSHighResolutionCapable</key>
+  <true/>
+</dict>
+</plist>
+`;
+    yield* fs.writeFileString(pathService.join(contentsDir, "Info.plist"), plist);
+
+    const escapedUrl = input.appUrl.replaceAll("'", "'\\''");
+    const launcher = `#!/bin/sh
+URL='${escapedUrl}'
+if [ -d "/Applications/Google Chrome.app" ]; then
+  exec open -na "Google Chrome" --args --app="$URL" --new-window
+else
+  exec open "$URL"
+fi
+`;
+    const launchPath = pathService.join(macOsDir, "launch");
+    yield* fs.writeFileString(launchPath, launcher);
+    yield* fs.chmod(launchPath, 0o755);
+
+    const hostIconPath = pathService.join(process.resourcesPath ?? "", "icon.icns");
+    if (yield* fs.exists(hostIconPath)) {
+      yield* fs.copyFile(hostIconPath, pathService.join(resourcesDir, "icon.icns"));
+    }
+
+    if (platform === "darwin") {
+      Electron.shell.showItemInFolder(appDir);
+    }
+    return { path: appDir };
   }),
 });
 

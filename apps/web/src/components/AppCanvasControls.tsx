@@ -1,5 +1,6 @@
 import type { InstalledExtension } from "@t3tools/contracts";
 import {
+  AppWindowIcon,
   ExternalLinkIcon,
   HomeIcon,
   RotateCcwIcon,
@@ -9,6 +10,7 @@ import {
 import { T, useGT } from "gt-react";
 import { type FormEvent, type KeyboardEvent, useState } from "react";
 
+import { isElectron } from "../env";
 import {
   openExtensionAgentFromHost,
   openStandaloneAppWindow,
@@ -32,6 +34,26 @@ export function AppCanvasControls({
   const [submitting, setSubmitting] = useState(false);
   const [reverting, setReverting] = useState(false);
   const [feedback, setFeedback] = useState<string | null>(null);
+  const canAddToDock =
+    isElectron &&
+    window.desktopBridge?.getClientPlatform?.() === "darwin" &&
+    typeof window.desktopBridge?.installAppDockLauncher === "function";
+
+  const handleAddToDock = async () => {
+    if (!extension || !window.desktopBridge?.installAppDockLauncher) return;
+    const url = new URL(window.location.href);
+    url.searchParams.set("standaloneApp", extension.manifest.id);
+    url.searchParams.set("appName", appLabel);
+    try {
+      await window.desktopBridge.installAppDockLauncher({
+        extensionId: extension.manifest.id,
+        appName: appLabel,
+        appUrl: url.toString(),
+      });
+    } catch {
+      // Errors are surfaced by desktop IPC logs
+    }
+  };
 
   const handleRevert = async () => {
     if (!extension || reverting) return;
@@ -130,6 +152,24 @@ export function AppCanvasControls({
               </form>
             </PopoverPopup>
           </Popover>
+        ) : null}
+
+        {extension && canAddToDock ? (
+          <SharedTooltipTrigger
+            render={
+              <Button
+                type="button"
+                size="icon-xs"
+                variant="ghost"
+                aria-label={gt`Add ${{ app: appLabel }} to Dock`}
+                onClick={() => void handleAddToDock()}
+              />
+            }
+            label={gt`Add to Dock`}
+            side="bottom"
+          >
+            <AppWindowIcon className="size-3.5" />
+          </SharedTooltipTrigger>
         ) : null}
 
         {extension ? (
