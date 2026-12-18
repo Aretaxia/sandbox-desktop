@@ -60,6 +60,7 @@ import {
 } from "./sidebar/mainAppLocation";
 import type { SidebarRouteReveal } from "./sidebar/routeReveal";
 import { useSidebarStageBackdropVariant } from "./SidebarStageBackdrop";
+import { WorkspaceTabBar } from "./WorkspaceTabBar";
 import {
   clampThreadSidebarWidth,
   resolveInitialThreadSidebarWidth,
@@ -607,7 +608,16 @@ export function AppSidebarLayout({
             </Sidebar>
           </>
         ) : null}
-        {children}
+        {effectiveShowSidebar ? (
+          <div className="flex h-dvh min-h-0 min-w-0 flex-1 flex-col overflow-hidden">
+            <WorkspaceTabBar />
+            <div className="min-h-0 flex-1 overflow-hidden [&>*]:h-full! [&>*]:min-h-0!">
+              {children}
+            </div>
+          </div>
+        ) : (
+          children
+        )}
         <BackgroundThreadAnnouncer />
         <SidebarControl showSidebar={effectiveShowSidebar} />
         {isElectron ? <HistorySwipeNavigation /> : null}
