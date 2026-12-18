@@ -1,11 +1,18 @@
 import type { InstalledExtension } from "@t3tools/contracts";
-import { ExternalLinkIcon, HomeIcon, SendIcon, SlidersHorizontalIcon } from "lucide-react";
+import {
+  ExternalLinkIcon,
+  HomeIcon,
+  RotateCcwIcon,
+  SendIcon,
+  SlidersHorizontalIcon,
+} from "lucide-react";
 import { T, useGT } from "gt-react";
 import { type FormEvent, type KeyboardEvent, useState } from "react";
 
 import {
   openExtensionAgentFromHost,
   openStandaloneAppWindow,
+  rollbackExtensionFromHost,
   setWorkspaceMode,
 } from "../extensions/extensionRuntime";
 import { Button } from "./ui/button";
@@ -23,15 +30,32 @@ export function AppCanvasControls({
   const [popoverOpen, setPopoverOpen] = useState(false);
   const [requestText, setRequestText] = useState("");
   const [submitting, setSubmitting] = useState(false);
+  const [reverting, setReverting] = useState(false);
+  const [feedback, setFeedback] = useState<string | null>(null);
+
+  const handleRevert = async () => {
+    if (!extension || reverting) return;
+    setReverting(true);
+    setFeedback(null);
+    try {
+      await rollbackExtensionFromHost(extension.manifest.id);
+      setFeedback(gt`Restored previous version.`);
+    } catch (cause) {
+      setFeedback(cause instanceof Error ? cause.message : gt`No restore point available yet.`);
+    } finally {
+      setReverting(false);
+    }
+  };
 
   const submitCustomization = async () => {
     const trimmed = requestText.trim();
     if (!extension || !trimmed || submitting) return;
     setSubmitting(true);
+    setFeedback(null);
     try {
       await openExtensionAgentFromHost({
         extensionId: extension.manifest.id,
-        prompt: `Customize the installed "${extension.manifest.name}" (${extension.manifest.id}) Sandbox app: ${trimmed}`,
+        prompt: `Customize the installed "${extension.manifest.name}" (${extension.manifest.id}) Sandbox app safely so it can be reverted if needed. Rebuild and verify it compiles cleanly before finishing. Request: ${trimmed}`,
       });
       setRequestText("");
       setPopoverOpen(false);
@@ -86,7 +110,18 @@ export function AppCanvasControls({
                   placeholder={gt`Describe what to add or change…`}
                   className="w-full resize-none rounded-lg border border-border/80 bg-background px-2.5 py-2 text-xs text-foreground outline-hidden placeholder:text-muted-foreground focus:border-border focus:ring-1 focus:ring-inset focus:ring-ring/40"
                 />
-                <div className="flex items-center justify-end gap-1.5">
+                {feedback ? <p className="text-2xs text-muted-foreground">{feedback}</p> : null}
+                <div className="flex items-center justify-between gap-1.5">
+                  <Button
+                    type="button"
+                    size="xs"
+                    variant="ghost"
+                    disabled={reverting}
+                    onClick={() => void handleRevert()}
+                  >
+                    <RotateCcwIcon className="size-3" />
+                    {reverting ? <T>Restoring...</T> : <T>Revert last change</T>}
+                  </Button>
                   <Button type="submit" size="xs" disabled={!requestText.trim() || submitting}>
                     <SendIcon className="size-3" />
                     <T>Send</T>
