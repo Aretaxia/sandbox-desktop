@@ -227,9 +227,9 @@ export const loadExtensionCatalog = Effect.fnUntraced(function* (input: {
   }
 
   const targetUrl = override || DEFAULT_SANDBOX_CATALOG_URL;
+  const nowMs = yield* Clock.currentTimeMillis;
   const cached = yield* readCache();
   if (cached && cached.url === targetUrl && !input.forceRefresh) {
-    const nowMs = yield* Clock.currentTimeMillis;
     const ageMs = nowMs - Date.parse(cached.fetchedAt);
     if (Number.isFinite(ageMs) && ageMs >= 0 && ageMs < CATALOG_CACHE_TTL_MS) {
       const entries = yield* resolveCatalogEntriesFromDocument({
@@ -247,7 +247,9 @@ export const loadExtensionCatalog = Effect.fnUntraced(function* (input: {
     }
   }
 
-  const baseReq = HttpClientRequest.get(targetUrl);
+  const baseReq = input.forceRefresh
+    ? HttpClientRequest.setHeader(HttpClientRequest.get(targetUrl), "Cache-Control", "no-cache")
+    : HttpClientRequest.get(targetUrl);
   const req =
     cached && cached.url === targetUrl && cached.etag
       ? HttpClientRequest.setHeader(baseReq, "If-None-Match", cached.etag)

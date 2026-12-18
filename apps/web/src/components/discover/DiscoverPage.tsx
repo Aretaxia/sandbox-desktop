@@ -422,24 +422,6 @@ export function DiscoverPage() {
                           ))}
                         </ul>
                       ) : null}
-
-                      <div className="flex flex-wrap gap-1.5 pt-1">
-                        {entry.manifest.permissions.map((perm) => (
-                          <span
-                            key={perm}
-                            className="rounded-md bg-muted px-2 py-0.5 text-2xs text-muted-foreground"
-                          >
-                            {formatMessage(PERMISSION_META[perm].label)}
-                          </span>
-                        ))}
-                        {entry.manifest.mcpTools && entry.manifest.mcpTools.length > 0 ? (
-                          <span className="rounded-md bg-muted px-2 py-0.5 text-2xs text-muted-foreground">
-                            <T>
-                              <Var>{entry.manifest.mcpTools.length}</Var> agent tools
-                            </T>
-                          </span>
-                        ) : null}
-                      </div>
                     </div>
 
                     <div className="flex flex-wrap items-center gap-2 border-t border-border/60 pt-3">
@@ -478,7 +460,12 @@ export function DiscoverPage() {
                               <Button
                                 size="sm"
                                 variant="outline"
-                                onClick={() => openStandaloneAppWindow(installed.manifest.id)}
+                                onClick={() =>
+                                  openStandaloneAppWindow(
+                                    installed.manifest.id,
+                                    entry.manifest.name,
+                                  )
+                                }
                                 title={gt`Open in standalone app window`}
                               >
                                 <ExternalLinkIcon className="size-3.5" />
@@ -510,9 +497,13 @@ export function DiscoverPage() {
                                 }
                               }}
                             >
-                              <T>
-                                Update to v<Var>{entry.manifest.version}</Var>
-                              </T>
+                              {isBusy ? (
+                                <T>Updating…</T>
+                              ) : (
+                                <T>
+                                  Update to v<Var>{entry.manifest.version}</Var>
+                                </T>
+                              )}
                             </Button>
                           ) : null}
                           <Button
@@ -534,30 +525,21 @@ export function DiscoverPage() {
                               <T>Revert</T>
                             </Button>
                           ) : null}
-                          <Button
-                            size="sm"
-                            variant="ghost"
-                            disabled={!canManageExtensions || isBusy}
-                            onClick={() =>
-                              void runInstall(
-                                entry.source,
-                                entry.manifest.id,
-                                entry.manifest.permissions,
-                              )
-                            }
-                            title={gt`Reinstall latest local or remote bundle`}
-                          >
-                            <RefreshCwIcon className="size-3.5" />
-                          </Button>
-                          {installed.malleable ? (
+                          {!updateState.hasUpdate ? (
                             <Button
                               size="sm"
-                              variant="outline"
+                              variant="ghost"
                               disabled={!canManageExtensions || isBusy}
-                              onClick={() => void runRollback(installed)}
-                              title={gt`Revert last AI customization`}
+                              onClick={() =>
+                                void runInstall(
+                                  entry.source,
+                                  entry.manifest.id,
+                                  entry.manifest.permissions,
+                                )
+                              }
+                              title={gt`Reinstall app`}
                             >
-                              <T>Revert</T>
+                              <RefreshCwIcon className="size-3.5" />
                             </Button>
                           ) : null}
                           <Button

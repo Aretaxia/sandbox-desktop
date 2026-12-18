@@ -162,11 +162,6 @@ export class DesktopWindow extends Context.Service<
     readonly revealThreadPopout: (name: string) => Effect.Effect<void>;
     /** The open thread pop-out window that was admitted under `name`. */
     readonly threadPopout: (name: string) => Effect.Effect<Option.Option<Electron.BrowserWindow>>;
-    readonly openStandaloneAppWindow: (
-      extensionId: string,
-      title?: string,
-    ) => Effect.Effect<void, DesktopWindowError>;
-    readonly isStandaloneAppWebContents: (webContentsId: number) => Effect.Effect<boolean>;
     readonly runMainContentsCommand: (command: MainWindowContentsCommand) => Effect.Effect<void>;
     readonly syncAppearance: Effect.Effect<void>;
   }
@@ -443,8 +438,6 @@ export const make = Effect.gen(function* () {
   // process and state. One IPC call from the app's top frame buys one window with that name.
   const allowedThreadPopoutNames = new Set<string>();
   const threadPopouts = new Map<string, Electron.BrowserWindow>();
-  const standaloneAppWindows = new Map<string, Electron.BrowserWindow>();
-  const standaloneAppWebContentsIds = new Set<number>();
   // The theme as of the last sync, for the title bar of a pop-out opened after it.
   let shouldUseDarkColors = false;
 
@@ -1458,113 +1451,6 @@ export const make = Effect.gen(function* () {
       const popout = yield* Effect.sync(() => threadPopouts.get(name));
       return Option.filter(Option.fromNullishOr(popout), (open) => !open.isDestroyed());
     }),
-    openStandaloneAppWindow: Effect.fn("desktop.window.openStandaloneAppWindow")(
-      function* (extensionId, title) {
-        yield* Effect.annotateCurrentSpan({ extensionId });
-        const existing = standaloneAppWindows.get(extensionId);
-        if (existing && !existing.isDestroyed()) {
-          yield* electronWindow.reveal(existing);
-          return;
-        }
-        if (yield* Ref.get(desktopState.quitting)) return;
-
-        const applicationUrl = getDesktopUrl(environment.isDevelopment);
-        const appUrl = new URL(applicationUrl);
-        appUrl.searchParams.set("app", extensionId);
-        appUrl.searchParams.set("standalone", "1");
-
-        const iconPaths = yield* assets.iconPaths;
-        const iconOption = getIconOption(iconPaths, environment.platform);
-        shouldUseDarkColors = yield* electronTheme.shouldUseDarkColors;
-        const mainWindow = yield* currentMainWindow;
-        const { workAreaSize } =
-          Option.isSome(mainWindow) && !mainWindow.value.isDestroyed()
-            ? Electron.screen.getDisplayMatching(mainWindow.value.getBounds())
-            : Electron.screen.getPrimaryDisplay();
-        const width = Math.min(1100, workAreaSize.width);
-        const height = Math.min(760, workAreaSize.height);
-
-        const appWindow = yield* electronWindow.create(
-          {
-            width,
-            height,
-            minWidth: 480,
-            minHeight: 360,
-            show: false,
-            autoHideMenuBar: true,
-            ...(environment.platform === "darwin" ? { disableAutoHideCursor: true } : {}),
-            backgroundColor: getInitialWindowBackgroundColor(shouldUseDarkColors),
-            ...iconOption,
-            title: title?.trim() || extensionId,
-            ...getWindowTitleBarOptions(shouldUseDarkColors, environment.platform),
-            webPreferences: {
-              preload: environment.preloadPath,
-              backgroundThrottling: false,
-              contextIsolation: true,
-              nodeIntegration: false,
-              sandbox: true,
-              webviewTag: true,
-              disableHtmlFullscreenWindowResize: true,
-            },
-          },
-          { auxiliary: true },
-        );
-
-        const webContentsId = appWindow.webContents.id;
-        standaloneAppWindows.set(extensionId, appWindow);
-        standaloneAppWebContentsIds.add(webContentsId);
-
-        if (environment.platform === "darwin") {
-          appWindow.setAutoHideCursor(false);
-          syncMacosWindowButtons(appWindow);
-          appWindow.on("leave-full-screen", () => {
-            syncMacosWindowButtons(appWindow);
-          });
-        }
-
-        appWindow.webContents.setWindowOpenHandler(({ url }) => {
-          if (Option.isSome(ElectronShell.parseWebExternalUrl(url))) {
-            void runPromise(electronShell.openExternal(url));
-          }
-          return { action: "deny" } as const;
-        });
-        appWindow.webContents.on("will-navigate", (event, url) => {
-          if (
-            isSameOriginRendererNavigation({
-              applicationUrl,
-              navigationUrl: url,
-            })
-          ) {
-            return;
-          }
-          event.preventDefault();
-          if (Option.isSome(ElectronShell.parseSafeExternalUrl(url))) {
-            void runPromise(electronShell.openExternal(url));
-          }
-        });
-        appWindow.webContents.on("did-finish-load", () => {
-          if (environment.platform === "darwin" && !appWindow.isDestroyed()) {
-            syncMacosWindowButtons(appWindow);
-          }
-        });
-        appWindow.once("ready-to-show", () => {
-          if (!appWindow.isDestroyed()) {
-            void runPromise(electronWindow.reveal(appWindow));
-          }
-        });
-        appWindow.once("closed", () => {
-          standaloneAppWindows.delete(extensionId);
-          standaloneAppWebContentsIds.delete(webContentsId);
-        });
-
-        void appWindow.loadURL(appUrl.href).catch(() => undefined);
-      },
-    ),
-    isStandaloneAppWebContents: Effect.fn("desktop.window.isStandaloneAppWebContents")(
-      function* (webContentsId) {
-        return yield* Effect.sync(() => standaloneAppWebContentsIds.has(webContentsId));
-      },
-    ),
     runMainContentsCommand: Effect.fn("desktop.window.runMainContentsCommand")(function* (command) {
       yield* Effect.annotateCurrentSpan({ command });
       // A focused OAuth popup must not receive the app's Reload command.

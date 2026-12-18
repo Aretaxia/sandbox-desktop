@@ -114,8 +114,6 @@ const layerDesktopWindow = (selectedAction: Deferred.Deferred<string>) =>
     allowThreadPopout: () => Effect.void,
     revealThreadPopout: () => Effect.void,
     threadPopout: () => Effect.succeedNone,
-    openStandaloneAppWindow: () => Effect.void,
-    isStandaloneAppWebContents: () => Effect.succeed(false),
     zoomMain: (direction) =>
       Deferred.succeed(selectedAction, `zoom-${direction}`).pipe(Effect.asVoid),
     runMainContentsCommand: (command) =>

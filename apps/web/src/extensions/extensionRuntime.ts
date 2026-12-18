@@ -331,8 +331,15 @@ export async function openExtensionAgentFromHost(input: {
 }
 
 export function openStandaloneAppWindow(extensionId: string, title?: string): void {
-  if (window.desktopBridge?.openStandaloneAppWindow) {
-    void window.desktopBridge.openStandaloneAppWindow(extensionId, title).catch(() => undefined);
+  if (typeof window !== "undefined" && window.desktopBridge) {
+    void import("./appPopoutStore")
+      .then(({ appPopoutsSupported, openAppPopout }) => {
+        if (appPopoutsSupported) {
+          return openAppPopout(extensionId, title);
+        }
+        return false;
+      })
+      .catch(() => undefined);
     return;
   }
   window.open(

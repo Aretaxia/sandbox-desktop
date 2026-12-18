@@ -619,32 +619,15 @@ export const revealWindow = DesktopIpc.makeIpcMethod({
   result: Schema.Void,
   handler: Effect.fn("desktop.ipc.window.revealWindow")(function* (_input, event) {
     const electronWindow = yield* ElectronWindow.ElectronWindow;
-    const desktopWindow = yield* DesktopWindow.DesktopWindow;
     const window = yield* electronWindow.main;
-    if (event === undefined || Option.isNone(window)) {
-      return;
-    }
-    const isMainSender = window.value.webContents.id === event.sender.id;
-    const isStandaloneSender = yield* desktopWindow.isStandaloneAppWebContents(event.sender.id);
-    if (!isMainSender && !isStandaloneSender) {
+    if (
+      event === undefined ||
+      Option.isNone(window) ||
+      window.value.webContents.id !== event.sender.id
+    ) {
       return;
     }
     yield* electronWindow.reveal(window.value);
-  }),
-});
-
-export const openStandaloneAppWindow = DesktopIpc.makeIpcMethod({
-  channel: IpcChannels.OPEN_STANDALONE_APP_WINDOW_CHANNEL,
-  payload: Schema.Struct({
-    extensionId: Schema.String,
-    title: Schema.optional(Schema.String),
-  }),
-  result: Schema.Void,
-  handler: Effect.fn("desktop.ipc.window.openStandaloneAppWindow")(function* (input) {
-    yield* (yield* DesktopWindow.DesktopWindow).openStandaloneAppWindow(
-      input.extensionId,
-      input.title,
-    );
   }),
 });
 
