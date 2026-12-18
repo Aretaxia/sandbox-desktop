@@ -1,3 +1,4 @@
+import { useRouter } from "@tanstack/react-router";
 import { T } from "gt-react";
 import { useEffect } from "react";
 import { createPortal } from "react-dom";
@@ -19,6 +20,7 @@ import { ExtensionSlot } from "./ExtensionSlot";
 
 function AppPopoutWindow(props: { readonly popout: AppPopout }) {
   const { popout } = props;
+  const router = useRouter();
   const { installed } = useExtensionsRegistryState();
   const targetExt = installed.find((ext) => ext.manifest.id === popout.extensionId && ext.enabled);
   const canvasSlot =
@@ -49,6 +51,8 @@ function AppPopoutWindow(props: { readonly popout: AppPopout }) {
                     if (canvasSlot) {
                       setWorkspaceMode(canvasSlot.id);
                     }
+                    void router.navigate({ to: "/" });
+                    closeAppPopout(popout.extensionId);
                     void window.desktopBridge?.revealWindow().catch(() => undefined);
                   }}
                 >
