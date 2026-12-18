@@ -86,12 +86,16 @@ export function WorkspaceTabBar() {
       return;
     }
 
-    if (pathname === "/" && workspaceMode !== "code") {
+    if (workspaceMode !== "code") {
+      const appLabel = matchingSlot?.slot.label ?? matchingSlot?.ext.manifest.name ?? workspaceMode;
+      const title = activeThreadTitle?.trim()
+        ? `${appLabel} · ${activeThreadTitle.trim()}`
+        : appLabel;
       upsertAndActivateWorkspaceTab({
-        id: `app:${workspaceMode}`,
+        id: pathname === "/" ? `app:${workspaceMode}` : `app:${workspaceMode}:${pathname}`,
         kind: "app",
-        title: matchingSlot?.slot.label ?? matchingSlot?.ext.manifest.name ?? workspaceMode,
-        route: "/",
+        title,
+        route: pathname,
         workspaceMode,
         ...(matchingSlot ? { extensionId: matchingSlot.ext.manifest.id } : {}),
       });
