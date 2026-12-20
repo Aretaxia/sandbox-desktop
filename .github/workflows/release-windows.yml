@@ -20,6 +20,8 @@ jobs:
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.tag || github.ref }}
 
       - name: Setup pnpm
         uses: pnpm/action-setup@v4
@@ -78,11 +80,21 @@ jobs:
           path: build.log
           if-no-files-found: ignore
 
+      - name: Upload installer artifact (x64)
+        uses: actions/upload-artifact@v4
+        with:
+          name: sandbox-windows-x64
+          path: |
+            release/Sandbox-*-x64.exe
+            release/Sandbox-*-x64.exe.blockmap
+
       - name: Publish GitHub Release
+        if: ${{ startsWith(inputs.tag || github.ref_name, 'v') }}
         uses: softprops/action-gh-release@v2
         with:
           tag_name: ${{ inputs.tag || github.ref_name }}
           generate_release_notes: true
+          fail_on_unmatched_files: false
           files: |
             release/Sandbox-*-x64.exe
             release/Sandbox-*-x64.exe.blockmap
