@@ -11,12 +11,16 @@ import {
   NotebookPenIcon,
   PaletteIcon,
   PlusIcon,
+  SearchIcon,
   SettingsIcon,
 } from "lucide-react";
-import type { ReactNode } from "react";
+import { type FormEvent, type ReactNode, useState } from "react";
 import { T, useGT, Var } from "gt-react";
 import { memo, startTransition } from "react";
 import { useLocation, useNavigate } from "@tanstack/react-router";
+
+import { openCommandPalette } from "../../commandPaletteBus";
+import { openBrowserTab } from "../../workspaceTabsStore";
 
 import { useExtensionSlotEntries } from "../../extensions/ExtensionSlot";
 import {
@@ -276,12 +280,99 @@ function SidebarSandboxNav() {
   };
 
   const isHomeActive = pathname === "/" && workspaceMode === "code" && standaloneTarget === null;
+  const [omniValue, setOmniValue] = useState("");
+
+  const handleOmniSubmit = (event: FormEvent) => {
+    event.preventDefault();
+    const trimmed = omniValue.trim();
+    if (!trimmed) {
+      openCommandPalette();
+      return;
+    }
+    const looksLikeUrl =
+      /^https?:\/\//i.test(trimmed) ||
+      /^localhost(:\d+)?(\/|$)/i.test(trimmed) ||
+      (/^[a-z0-9-]+(\.[a-z0-9-]+)+(\/.*)?$/i.test(trimmed) && !trimmed.includes(" "));
+    if (looksLikeUrl) {
+      const url = /^https?:\/\//i.test(trimmed) ? trimmed : `http://${trimmed}`;
+      openBrowserTab({ url });
+      setOmniValue("");
+      closeMobileSidebar();
+      return;
+    }
+    openCommandPalette();
+    setOmniValue("");
+  };
 
   return (
     <div
       data-sandbox-primary-nav=""
       className="flex flex-col gap-2.5 px-2 pb-1 [-webkit-app-region:no-drag]"
     >
+      <form
+        onSubmit={handleOmniSubmit}
+        className="flex h-8 items-center gap-1.5 rounded-lg border border-sidebar-border/70 bg-accent/40 px-2 text-xs text-sidebar-foreground transition-colors focus-within:border-ring/60"
+      >
+        <SearchIcon className="size-3.5 shrink-0 text-sidebar-muted-foreground" />
+        <input
+          type="text"
+          value={omniValue}
+          onChange={(event) => setOmniValue(event.target.value)}
+          placeholder={gt`Search, URL, or ask…`}
+          aria-label={gt`Search, enter URL, or open command palette`}
+          className="min-w-0 flex-1 bg-transparent text-xs text-sidebar-foreground outline-none placeholder:text-sidebar-muted-foreground/80"
+        />
+        <kbd className="hidden shrink-0 rounded bg-accent px-1 py-0.5 text-2xs font-medium text-sidebar-muted-foreground sm:inline">
+          ⌘K
+        </kbd>
+      </form>
+
+      {workspaceModeSlots.length > 0 ? (
+        <div className="grid grid-cols-4 gap-1" aria-label={gt`Favorites`}>
+          {workspaceModeSlots.slice(0, 3).map((slot) => {
+            const ext = installed.find((entry) => entry.manifest.id === slot.extensionId);
+            const Icon = resolveSidebarAppIcon(ext?.manifest.category, slot.id);
+            const label = slot.label ?? ext?.manifest.name ?? slot.id;
+            const isAppActive =
+              pathname === "/" && workspaceMode === slot.id && standaloneTarget === null;
+            return (
+              <SharedTooltipTrigger
+                key={`fav:${slot.extensionId}:${slot.id}`}
+                render={
+                  <Button
+                    type="button"
+                    size="icon-sm"
+                    variant={isAppActive ? "secondary" : "outline"}
+                    aria-label={label}
+                    onClick={() => openAppWorkspace(slot.id)}
+                    className="w-full"
+                  />
+                }
+                label={label}
+                side="bottom"
+              >
+                <Icon className="size-3.5" />
+              </SharedTooltipTrigger>
+            );
+          })}
+          <SharedTooltipTrigger
+            render={
+              <Button
+                type="button"
+                size="icon-sm"
+                variant="outline"
+                aria-label={gt`Discover apps`}
+                onClick={openDiscover}
+                className="w-full"
+              />
+            }
+            label={gt`Discover apps`}
+            side="bottom"
+          >
+            <CompassIcon className="size-3.5" />
+          </SharedTooltipTrigger>
+        </div>
+      ) : null}
       <SidebarMenu>
         <SidebarMenuItem>
           <SidebarMenuButton isActive={isHomeActive} onClick={openHome}>

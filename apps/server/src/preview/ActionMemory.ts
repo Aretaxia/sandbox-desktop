@@ -24,10 +24,21 @@ interface ScopeBucket {
   readonly entries: Map<string, ActionMemoryEntry>;
 }
 
+export interface ActionMemorySnapshot {
+  readonly version: 1;
+  readonly tick: number;
+  readonly scopes: ReadonlyArray<{
+    readonly scope: string;
+    readonly lastUsedAt: number;
+    readonly entries: ReadonlyArray<ActionMemoryEntry>;
+  }>;
+}
+
 export interface ActionMemoryOptions {
   readonly maxScopes?: number;
   readonly maxEntriesPerScope?: number;
   readonly maxConsecutiveMisses?: number;
+  readonly onChange?: (() => void) | undefined;
 }
 
 export function normalizeScopeUrl(rawUrl: string): string | null {
@@ -61,6 +72,7 @@ export class ActionMemory {
   private readonly maxScopes: number;
   private readonly maxEntriesPerScope: number;
   private readonly maxConsecutiveMisses: number;
+  private readonly onChange: (() => void) | undefined;
   private tick = 0;
 
   constructor(options?: ActionMemoryOptions) {
@@ -68,6 +80,11 @@ export class ActionMemory {
     this.maxEntriesPerScope = options?.maxEntriesPerScope ?? ACTION_MEMORY_MAX_ENTRIES_PER_SCOPE;
     this.maxConsecutiveMisses =
       options?.maxConsecutiveMisses ?? ACTION_MEMORY_MAX_CONSECUTIVE_MISSES;
+    this.onChange = options?.onChange;
+  }
+
+  private emitChange(): void {
+    this.onChange?.();
   }
 
   private nextTick(): number {
@@ -128,6 +145,7 @@ export class ActionMemory {
       bucket.lastUsedAt = now;
       this.evictExcessEntries(bucket);
       this.evictExcessScopes();
+      this.emitChange();
       return entry;
     }
 
@@ -141,6 +159,7 @@ export class ActionMemory {
       if (bucket.entries.size === 0) {
         this.scopes.delete(scope);
       }
+      this.emitChange();
       return null;
     }
 
@@ -152,6 +171,7 @@ export class ActionMemory {
     };
     bucket.entries.set(labelKey, updated);
     bucket.lastUsedAt = now;
+    this.emitChange();
     return updated;
   }
 
@@ -174,7 +194,75 @@ export class ActionMemory {
       }));
   }
 
+  toSnapshot(): ActionMemorySnapshot {
+    return {
+      version: 1,
+      tick: this.tick,
+      scopes: [...this.scopes.entries()].map(([scope, bucket]) => ({
+        scope,
+        lastUsedAt: bucket.lastUsedAt,
+        entries: [...bucket.entries.values()],
+      })),
+    };
+  }
+
+  loadSnapshot(raw: unknown): void {
+    if (!raw || typeof raw !== "object") return;
+    const candidate = raw as Partial<ActionMemorySnapshot>;
+    if (candidate.version !== 1 || !Array.isArray(candidate.scopes)) return;
+    this.scopes.clear();
+    let maxTick =
+      typeof candidate.tick === "number" && Number.isFinite(candidate.tick) ? candidate.tick : 0;
+    for (const item of candidate.scopes) {
+      if (!item || typeof item.scope !== "string" || !Array.isArray(item.entries)) continue;
+      const normalizedScope = normalizeScopeUrl(item.scope);
+      if (!normalizedScope) continue;
+      const entries = new Map<string, ActionMemoryEntry>();
+      let bucketLastUsed =
+        typeof item.lastUsedAt === "number" && Number.isFinite(item.lastUsedAt)
+          ? item.lastUsedAt
+          : 0;
+      for (const entry of item.entries) {
+        if (!entry || typeof entry.label !== "string" || !entry.target) continue;
+        const labelKey = normalizeLabelKey(entry.label);
+        const target = compactTarget(entry.target);
+        if (!labelKey || !target) continue;
+        const hits = typeof entry.hits === "number" && Number.isFinite(entry.hits) ? entry.hits : 1;
+        const consecutiveMisses =
+          typeof entry.consecutiveMisses === "number" && Number.isFinite(entry.consecutiveMisses)
+            ? entry.consecutiveMisses
+            : 0;
+        const updatedAt =
+          typeof entry.updatedAt === "number" && Number.isFinite(entry.updatedAt)
+            ? entry.updatedAt
+            : 0;
+        const lastUsedAt =
+          typeof entry.lastUsedAt === "number" && Number.isFinite(entry.lastUsedAt)
+            ? entry.lastUsedAt
+            : updatedAt;
+        entries.set(labelKey, {
+          label: entry.label.trim(),
+          target,
+          hits,
+          consecutiveMisses,
+          updatedAt,
+          lastUsedAt,
+        });
+        if (lastUsedAt > bucketLastUsed) bucketLastUsed = lastUsedAt;
+        if (lastUsedAt > maxTick) maxTick = lastUsedAt;
+      }
+      if (entries.size > 0) {
+        const bucket: ScopeBucket = { lastUsedAt: bucketLastUsed, entries };
+        this.evictExcessEntries(bucket);
+        this.scopes.set(normalizedScope, bucket);
+      }
+    }
+    this.evictExcessScopes();
+    this.tick = maxTick;
+  }
+
   clear(): void {
     this.scopes.clear();
+    this.emitChange();
   }
 }

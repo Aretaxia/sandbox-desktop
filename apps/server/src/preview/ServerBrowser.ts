@@ -99,6 +99,8 @@ import * as PreviewBrowser from "./PreviewBrowser.ts";
 import * as PreviewBrowserHost from "./PreviewBrowserHost.ts";
 import { presentAsChrome, ServerBrowserContexts } from "./ServerBrowserContexts.ts";
 import { ActionMemory } from "./ActionMemory.ts";
+
+const decodeActionMemoryJson = Schema.decodeOption(Schema.fromJsonString(Schema.Unknown));
 import { BrowserControlInterrupted, SessionControl } from "./SessionControl.ts";
 import { installPdfDocumentNavigation, isPdfAssetUrl } from "./PdfDocumentNavigation.ts";
 
@@ -783,7 +785,32 @@ const make = Effect.gen(function* () {
   const launchersDir = NodePath.join(config.stateDir, "server-browser", "launchers");
 
   const tabs = new Map<string, ServerTab>();
-  const actionMemory = new ActionMemory();
+  const actionMemoryPath = NodePath.join(config.stateDir, "server-browser", "action-memory.json");
+  let actionMemorySaveTimer: ReturnType<typeof setTimeout> | null = null;
+  const scheduleActionMemorySave = () => {
+    if (actionMemorySaveTimer !== null) return;
+    actionMemorySaveTimer = setTimeout(() => {
+      actionMemorySaveTimer = null;
+      const tmpPath = `${actionMemoryPath}.tmp`;
+      const payload = JSON.stringify(actionMemory.toSnapshot());
+      void NodeFSP.mkdir(NodePath.dirname(actionMemoryPath), { recursive: true })
+        .then(() => NodeFSP.writeFile(tmpPath, payload, { mode: 0o600 }))
+        .then(() => NodeFSP.rename(tmpPath, actionMemoryPath))
+        .catch(constVoid);
+    }, 800);
+  };
+  const actionMemory = new ActionMemory({ onChange: scheduleActionMemorySave });
+  yield* Effect.promise(async () => {
+    try {
+      const raw = await NodeFSP.readFile(actionMemoryPath, "utf8");
+      const parsed = decodeActionMemoryJson(raw);
+      if (Option.isSome(parsed)) {
+        actionMemory.loadSnapshot(parsed.value);
+      }
+    } catch {
+      // First run or unreadable file starts with empty memory.
+    }
+  });
   const pendingTabs = new Map<
     string,
     { readonly agentId: string | null; promise?: Promise<ServerTab> }

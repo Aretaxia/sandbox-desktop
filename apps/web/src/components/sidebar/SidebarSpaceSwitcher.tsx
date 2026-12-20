@@ -203,6 +203,7 @@ export function SpaceIconGlyph({
 
 interface WorkspaceAppOption {
   readonly extensionId: string;
+  readonly workspaceMode: string;
   readonly label: string;
   readonly category?: string;
 }
@@ -251,6 +252,7 @@ interface SpaceFormState {
   readonly createSeparateBrowserProfile: boolean;
   readonly appScopeKind: "all" | "selected";
   readonly selectedExtensionIds: readonly string[];
+  readonly homeWorkspaceMode: string;
 }
 
 function buildInitialFormState(
@@ -278,6 +280,7 @@ function buildInitialFormState(
         appScopeKind: target.appScope.kind,
         selectedExtensionIds:
           target.appScope.kind === "selected" ? [...target.appScope.extensionIds] : [],
+        homeWorkspaceMode: target.homeView.kind === "app" ? target.homeView.workspaceMode : "code",
       };
     }
   }
@@ -295,6 +298,7 @@ function buildInitialFormState(
     createSeparateBrowserProfile: false,
     appScopeKind: "all",
     selectedExtensionIds: [],
+    homeWorkspaceMode: "code",
   };
 }
 
@@ -359,12 +363,18 @@ function SpaceEditorDialogBody({
         ? { kind: "selected", extensionIds: form.selectedExtensionIds }
         : { kind: "all" };
 
+    const resolvedHomeView =
+      form.homeWorkspaceMode && form.homeWorkspaceMode !== "code"
+        ? ({ kind: "app", workspaceMode: form.homeWorkspaceMode } as const)
+        : ({ kind: "default" } as const);
+
     if (isEdit) {
       updateSpace(request.spaceId, {
         name: trimmedName,
         icon: form.icon,
         ...(form.accentColor ? { accentColor: form.accentColor } : { accentColor: undefined }),
         appScope: customAppScope,
+        homeView: resolvedHomeView,
       });
       onClose();
       return;
@@ -407,7 +417,7 @@ function SpaceEditorDialogBody({
       appScope,
       threadScope,
       browserProfileId,
-      homeView: { kind: "default" },
+      homeView: resolvedHomeView,
     });
     onClose();
     onSwitchSpace(created.id);
@@ -682,6 +692,40 @@ function SpaceEditorDialogBody({
             ) : null}
           </div>
         ) : null}
+        {appOptions.length > 0 ? (
+          <div className="flex flex-col gap-1.5">
+            <span className="text-xs font-medium text-muted-foreground">
+              <T>Default start view</T>
+            </span>
+            <Select
+              value={form.homeWorkspaceMode}
+              onValueChange={(value) => {
+                if (typeof value === "string") {
+                  setForm((current) => ({ ...current, homeWorkspaceMode: value }));
+                }
+              }}
+            >
+              <SelectTrigger size="sm">
+                <SelectValue>
+                  {form.homeWorkspaceMode === "code"
+                    ? gt`Home`
+                    : (appOptions.find((option) => option.workspaceMode === form.homeWorkspaceMode)
+                        ?.label ?? form.homeWorkspaceMode)}
+                </SelectValue>
+              </SelectTrigger>
+              <SelectPopup>
+                <SelectItem value="code">
+                  <T>Home</T>
+                </SelectItem>
+                {appOptions.map((option) => (
+                  <SelectItem key={option.workspaceMode} value={option.workspaceMode}>
+                    {option.label}
+                  </SelectItem>
+                ))}
+              </SelectPopup>
+            </Select>
+          </div>
+        ) : null}
       </DialogPanel>
       <DialogFooter>
         <Button type="button" size="sm" variant="ghost" onClick={onClose}>
@@ -725,6 +769,7 @@ export function SidebarSpaceSwitcher() {
     const ext = installed.find((entry) => entry.manifest.id === slot.extensionId);
     appOptions.push({
       extensionId: slot.extensionId,
+      workspaceMode: slot.id,
       label: slot.label ?? ext?.manifest.name ?? slot.id,
       ...(ext?.manifest.category ? { category: ext.manifest.category } : {}),
     });
