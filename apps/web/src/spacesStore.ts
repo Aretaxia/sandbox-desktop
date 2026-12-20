@@ -1,0 +1,411 @@
+import { create } from "zustand";
+
+export type SpaceId = string;
+
+export const DEFAULT_SPACE_ID: SpaceId = "default";
+export const SPACES_STORAGE_KEY = "sandbox:spaces:v1";
+
+export type SpaceProjectScope =
+  | { readonly kind: "all" }
+  | { readonly kind: "selected"; readonly projectKeys: readonly string[] };
+
+export type SpaceAppScope =
+  | { readonly kind: "all" }
+  | { readonly kind: "selected"; readonly extensionIds: readonly string[] };
+
+export type SpaceThreadScope =
+  | { readonly kind: "all" }
+  | { readonly kind: "by-space" }
+  | { readonly kind: "shared"; readonly spaceIds: readonly SpaceId[] };
+
+export type SpaceHomeView =
+  | { readonly kind: "default" }
+  | { readonly kind: "app"; readonly workspaceMode: string }
+  | { readonly kind: "project"; readonly projectKey: string };
+
+export interface Space {
+  readonly id: SpaceId;
+  readonly name: string;
+  readonly icon: string;
+  readonly accentColor?: string;
+  readonly projectScope: SpaceProjectScope;
+  readonly appScope: SpaceAppScope;
+  readonly threadScope: SpaceThreadScope;
+  readonly browserProfileId: string | null;
+  readonly homeView: SpaceHomeView;
+  readonly pinnedItems: readonly string[];
+}
+
+export interface SpacesState {
+  readonly spaces: readonly Space[];
+  readonly activeSpaceId: SpaceId;
+  readonly threadSpaceByKey: Readonly<Record<string, SpaceId>>;
+}
+
+export interface CreateSpaceInput {
+  readonly name: string;
+  readonly icon?: string;
+  readonly accentColor?: string | undefined;
+  readonly projectScope?: SpaceProjectScope;
+  readonly appScope?: SpaceAppScope;
+  readonly threadScope?: SpaceThreadScope;
+  readonly browserProfileId?: string | null;
+  readonly homeView?: SpaceHomeView;
+  readonly pinnedItems?: readonly string[];
+}
+
+export type UpdateSpacePatch = Omit<Partial<Omit<Space, "id">>, "accentColor"> & {
+  readonly accentColor?: string | undefined;
+};
+
+export const DEFAULT_SPACE: Space = {
+  id: DEFAULT_SPACE_ID,
+  name: "Default",
+  icon: "home",
+  projectScope: { kind: "all" },
+  appScope: { kind: "all" },
+  threadScope: { kind: "all" },
+  browserProfileId: null,
+  homeView: { kind: "default" },
+  pinnedItems: [],
+};
+
+function createInitialState(): SpacesState {
+  return {
+    spaces: [DEFAULT_SPACE],
+    activeSpaceId: DEFAULT_SPACE_ID,
+    threadSpaceByKey: {},
+  };
+}
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+function isStringArray(value: unknown): value is readonly string[] {
+  return Array.isArray(value) && value.every((entry) => typeof entry === "string");
+}
+
+function parseProjectScope(value: unknown): SpaceProjectScope {
+  if (isRecord(value) && value.kind === "selected" && isStringArray(value.projectKeys)) {
+    return { kind: "selected", projectKeys: value.projectKeys };
+  }
+  return { kind: "all" };
+}
+
+function parseAppScope(value: unknown): SpaceAppScope {
+  if (isRecord(value) && value.kind === "selected" && isStringArray(value.extensionIds)) {
+    return { kind: "selected", extensionIds: value.extensionIds };
+  }
+  return { kind: "all" };
+}
+
+function parseThreadScope(value: unknown): SpaceThreadScope {
+  if (isRecord(value) && value.kind === "by-space") {
+    return { kind: "by-space" };
+  }
+  if (isRecord(value) && value.kind === "shared" && isStringArray(value.spaceIds)) {
+    return { kind: "shared", spaceIds: value.spaceIds };
+  }
+  return { kind: "all" };
+}
+
+function parseHomeView(value: unknown): SpaceHomeView {
+  if (isRecord(value) && value.kind === "app" && typeof value.workspaceMode === "string") {
+    return { kind: "app", workspaceMode: value.workspaceMode };
+  }
+  if (isRecord(value) && value.kind === "project" && typeof value.projectKey === "string") {
+    return { kind: "project", projectKey: value.projectKey };
+  }
+  return { kind: "default" };
+}
+
+function parseSpace(value: unknown): Space | null {
+  if (!isRecord(value)) return null;
+  if (typeof value.id !== "string" || value.id.trim().length === 0) return null;
+  if (typeof value.name !== "string" || value.name.trim().length === 0) return null;
+  const icon = typeof value.icon === "string" && value.icon.length > 0 ? value.icon : "layers";
+  const accentColor =
+    typeof value.accentColor === "string" && value.accentColor.length > 0
+      ? value.accentColor
+      : undefined;
+  const browserProfileId =
+    typeof value.browserProfileId === "string" && value.browserProfileId.length > 0
+      ? value.browserProfileId
+      : null;
+  const pinnedItems = isStringArray(value.pinnedItems) ? value.pinnedItems : [];
+  return {
+    id: value.id,
+    name: value.name,
+    icon,
+    ...(accentColor !== undefined ? { accentColor } : {}),
+    projectScope: parseProjectScope(value.projectScope),
+    appScope: parseAppScope(value.appScope),
+    threadScope: parseThreadScope(value.threadScope),
+    browserProfileId,
+    homeView: parseHomeView(value.homeView),
+    pinnedItems,
+  };
+}
+
+function loadPersistedSpacesState(): SpacesState {
+  if (typeof window === "undefined") {
+    return createInitialState();
+  }
+  try {
+    const raw = window.localStorage.getItem(SPACES_STORAGE_KEY);
+    if (!raw) return createInitialState();
+    const parsed: unknown = JSON.parse(raw);
+    if (!isRecord(parsed)) return createInitialState();
+
+    const parsedSpaces = Array.isArray(parsed.spaces)
+      ? parsed.spaces.map(parseSpace).filter((space): space is Space => space !== null)
+      : [];
+    const hasDefault = parsedSpaces.some((space) => space.id === DEFAULT_SPACE_ID);
+    const spaces = hasDefault ? parsedSpaces : [DEFAULT_SPACE, ...parsedSpaces];
+
+    const rawActiveSpaceId =
+      typeof parsed.activeSpaceId === "string" ? parsed.activeSpaceId : DEFAULT_SPACE_ID;
+    const activeSpaceId = spaces.some((space) => space.id === rawActiveSpaceId)
+      ? rawActiveSpaceId
+      : DEFAULT_SPACE_ID;
+
+    const threadSpaceByKey: Record<string, SpaceId> = {};
+    if (isRecord(parsed.threadSpaceByKey)) {
+      const validSpaceIds = new Set(spaces.map((space) => space.id));
+      for (const [key, spaceId] of Object.entries(parsed.threadSpaceByKey)) {
+        if (typeof spaceId === "string" && validSpaceIds.has(spaceId)) {
+          threadSpaceByKey[key] = spaceId;
+        }
+      }
+    }
+
+    return { spaces, activeSpaceId, threadSpaceByKey };
+  } catch {
+    return createInitialState();
+  }
+}
+
+function persistSpacesState(state: SpacesState): void {
+  if (typeof window === "undefined") return;
+  try {
+    window.localStorage.setItem(SPACES_STORAGE_KEY, JSON.stringify(state));
+  } catch {
+    // Ignore storage quota or privacy-mode errors.
+  }
+}
+
+function generateSpaceId(name: string, existingIds: ReadonlySet<string>): SpaceId {
+  const slug =
+    name
+      .toLowerCase()
+      .replace(/[^a-z0-9]+/gu, "-")
+      .replace(/^-+|-+$/gu, "")
+      .slice(0, 24) || "space";
+  if (!existingIds.has(slug)) return slug;
+  for (let suffix = 2; suffix < 10_000; suffix += 1) {
+    const candidate = `${slug}-${suffix}`;
+    if (!existingIds.has(candidate)) return candidate;
+  }
+  return `${slug}-${Date.now()}`;
+}
+
+export const useSpacesStore = create<SpacesState>(() => loadPersistedSpacesState());
+
+useSpacesStore.subscribe((state) => {
+  persistSpacesState(state);
+});
+
+export function getActiveSpace(state: SpacesState = useSpacesStore.getState()): Space {
+  return (
+    state.spaces.find((space) => space.id === state.activeSpaceId) ??
+    state.spaces[0] ??
+    DEFAULT_SPACE
+  );
+}
+
+export function setActiveSpaceId(spaceId: SpaceId): void {
+  useSpacesStore.setState((state) => {
+    if (state.activeSpaceId === spaceId) return state;
+    if (!state.spaces.some((space) => space.id === spaceId)) return state;
+    return { ...state, activeSpaceId: spaceId };
+  });
+}
+
+export function createSpace(input: CreateSpaceInput): Space {
+  const trimmedName = input.name.trim() || "Untitled Space";
+  let created: Space | null = null;
+  useSpacesStore.setState((state) => {
+    const existingIds = new Set(state.spaces.map((space) => space.id));
+    const id = generateSpaceId(trimmedName, existingIds);
+    const space: Space = {
+      id,
+      name: trimmedName,
+      icon: input.icon && input.icon.length > 0 ? input.icon : "layers",
+      ...(input.accentColor ? { accentColor: input.accentColor } : {}),
+      projectScope: input.projectScope ?? { kind: "selected", projectKeys: [] },
+      appScope: input.appScope ?? { kind: "all" },
+      threadScope: input.threadScope ?? { kind: "by-space" },
+      browserProfileId: input.browserProfileId ?? null,
+      homeView: input.homeView ?? { kind: "default" },
+      pinnedItems: input.pinnedItems ?? [],
+    };
+    created = space;
+    return {
+      ...state,
+      spaces: [...state.spaces, space],
+    };
+  });
+  return created!;
+}
+
+export function updateSpace(spaceId: SpaceId, patch: UpdateSpacePatch): void {
+  useSpacesStore.setState((state) => {
+    const index = state.spaces.findIndex((space) => space.id === spaceId);
+    if (index === -1) return state;
+    const current = state.spaces[index]!;
+    const nextName = patch.name !== undefined ? patch.name.trim() || current.name : current.name;
+    const { accentColor: patchAccentColor, ...restPatch } = patch;
+    const nextAccentColor =
+      "accentColor" in patch
+        ? patchAccentColor && patchAccentColor.length > 0
+          ? patchAccentColor
+          : undefined
+        : current.accentColor;
+    const { accentColor: _removedAccent, ...currentWithoutAccent } = current;
+    const updated: Space = {
+      ...currentWithoutAccent,
+      ...restPatch,
+      id: current.id,
+      name: nextName,
+      ...(nextAccentColor !== undefined ? { accentColor: nextAccentColor } : {}),
+    };
+    const nextSpaces = [...state.spaces];
+    nextSpaces[index] = updated;
+    return { ...state, spaces: nextSpaces };
+  });
+}
+
+export function deleteSpace(spaceId: SpaceId): void {
+  if (spaceId === DEFAULT_SPACE_ID) return;
+  useSpacesStore.setState((state) => {
+    if (!state.spaces.some((space) => space.id === spaceId)) return state;
+    const nextSpaces = state.spaces.filter((space) => space.id !== spaceId);
+    const nextThreadSpaceByKey: Record<string, SpaceId> = {};
+    for (const [key, ownerId] of Object.entries(state.threadSpaceByKey)) {
+      if (ownerId !== spaceId) {
+        nextThreadSpaceByKey[key] = ownerId;
+      }
+    }
+    return {
+      spaces: nextSpaces,
+      activeSpaceId: state.activeSpaceId === spaceId ? DEFAULT_SPACE_ID : state.activeSpaceId,
+      threadSpaceByKey: nextThreadSpaceByKey,
+    };
+  });
+}
+
+export function duplicateSpace(spaceId: SpaceId): Space | null {
+  const source = useSpacesStore.getState().spaces.find((space) => space.id === spaceId);
+  if (!source) return null;
+  return createSpace({
+    name: `${source.name} Copy`,
+    icon: source.icon,
+    ...(source.accentColor !== undefined ? { accentColor: source.accentColor } : {}),
+    projectScope:
+      source.projectScope.kind === "selected"
+        ? { kind: "selected", projectKeys: [...source.projectScope.projectKeys] }
+        : { kind: "all" },
+    appScope:
+      source.appScope.kind === "selected"
+        ? { kind: "selected", extensionIds: [...source.appScope.extensionIds] }
+        : { kind: "all" },
+    threadScope:
+      source.threadScope.kind === "shared"
+        ? { kind: "shared", spaceIds: [...source.threadScope.spaceIds] }
+        : source.threadScope,
+    browserProfileId: source.browserProfileId,
+    homeView: source.homeView,
+    pinnedItems: [...source.pinnedItems],
+  });
+}
+
+export function tagThreadToSpace(threadKey: string, spaceId?: SpaceId): void {
+  useSpacesStore.setState((state) => {
+    const resolvedSpaceId = spaceId ?? state.activeSpaceId;
+    if (!state.spaces.some((space) => space.id === resolvedSpaceId)) return state;
+    if (state.threadSpaceByKey[threadKey] === resolvedSpaceId) return state;
+    return {
+      ...state,
+      threadSpaceByKey: {
+        ...state.threadSpaceByKey,
+        [threadKey]: resolvedSpaceId,
+      },
+    };
+  });
+}
+
+export function filterWorkspaceModeSlotsForSpace<T extends { readonly extensionId: string }>(
+  slots: readonly T[],
+  space: Space,
+): readonly T[] {
+  if (space.appScope.kind === "all") return slots;
+  const allowed = new Set(space.appScope.extensionIds);
+  return slots.filter((slot) => allowed.has(slot.extensionId));
+}
+
+export function isThreadVisibleInSpace(
+  thread: {
+    readonly environmentId: string;
+    readonly id: string;
+    readonly projectId: string;
+  },
+  space: Space,
+  threadSpaceByKey: Readonly<Record<string, SpaceId>>,
+): boolean {
+  const threadKey = `${thread.environmentId}:${thread.id}`;
+  const projectKey = `${thread.environmentId}:${thread.projectId}`;
+  const ownerSpaceId = threadSpaceByKey[threadKey];
+  const inSelectedProject =
+    space.projectScope.kind === "selected" && space.projectScope.projectKeys.includes(projectKey);
+
+  if (space.threadScope.kind === "all") {
+    return space.projectScope.kind === "all" || inSelectedProject;
+  }
+
+  if (ownerSpaceId === space.id) return true;
+  if (ownerSpaceId === undefined && space.id === DEFAULT_SPACE_ID) return true;
+  if (inSelectedProject) return true;
+
+  if (space.threadScope.kind === "shared") {
+    const effectiveOwner = ownerSpaceId ?? DEFAULT_SPACE_ID;
+    return space.threadScope.spaceIds.includes(effectiveOwner);
+  }
+
+  return false;
+}
+
+export type SpaceDialogRequest =
+  | { readonly mode: "create" }
+  | { readonly mode: "edit"; readonly spaceId: SpaceId }
+  | null;
+
+interface SpaceDialogState {
+  readonly request: SpaceDialogRequest;
+}
+
+export const useSpaceDialogStore = create<SpaceDialogState>(() => ({
+  request: null,
+}));
+
+export function openNewSpaceDialog(): void {
+  useSpaceDialogStore.setState({ request: { mode: "create" } });
+}
+
+export function openEditSpaceDialog(spaceId: SpaceId): void {
+  useSpaceDialogStore.setState({ request: { mode: "edit", spaceId } });
+}
+
+export function closeSpaceDialog(): void {
+  useSpaceDialogStore.setState({ request: null });
+}

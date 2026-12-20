@@ -1,13 +1,16 @@
 import { scopeProjectRef } from "@t3tools/client-runtime/environment";
-import type { ExtensionId, InstalledExtension } from "@t3tools/contracts";
+import type { AppActionSummary, ExtensionId, InstalledExtension } from "@t3tools/contracts";
 import { useNavigate } from "@tanstack/react-router";
+import { AsyncResult } from "effect/reactivity";
 import { useGT, useMessages } from "gt-react";
-import { useEffect } from "react";
+import { useEffect, useState } from "react";
 
 import { extensionCredentials, extensionEndpointUrl } from "./extensionFetch";
 import { toastManager } from "../components/ui/toast";
 import { useNewThreadHandler } from "../hooks/useHandleNewThread";
 import { useScratchProject } from "../hooks/useScratchProject";
+import { randomUUID } from "../lib/utils";
+import { appAtomRegistry } from "../rpc/atomRegistry";
 import { useProjects } from "../state/entities";
 import { useConnectedEnvironmentIds, usePrimaryEnvironmentId } from "../state/environments";
 import { useEnvironmentQuery } from "../state/query";
@@ -17,9 +20,12 @@ import { useAtomCommand } from "../state/use-atom-command";
 import { activateInstalledExtension } from "./extensionLoader";
 import {
   configureExtensionHostCallbacks,
+  invokeAppAction,
+  listRegisteredAppActions,
   setExtensionActivationError,
   setInstalledExtensionsSnapshot,
   setWorkspaceMode,
+  subscribeExtensionsRegistry,
 } from "./extensionRuntime";
 
 interface ActiveExtensionHandle {
@@ -28,6 +34,17 @@ interface ActiveExtensionHandle {
 }
 
 const activeHandles = new Map<string, ActiveExtensionHandle>();
+
+function serializeRegisteredAppActions(): ReadonlyArray<AppActionSummary> {
+  return listRegisteredAppActions().map((action) => ({
+    qualifiedId: action.qualifiedId,
+    id: action.id,
+    extensionId: action.extensionId as ExtensionId,
+    title: action.title,
+    description: action.description,
+    ...(action.inputSchema ? { inputSchema: action.inputSchema } : {}),
+  }));
+}
 
 function authHeadersForConnection(
   connection: ReturnType<typeof readPreparedConnection>,
@@ -56,6 +73,13 @@ export function ExtensionHostCoordinator() {
     reportFailure: false,
   });
   const rollbackCmd = useAtomCommand(serverEnvironment.rollbackExtension);
+  const appActionsSyncCmd = useAtomCommand(serverEnvironment.appActionsSync, {
+    reportFailure: false,
+  });
+  const appActionsRespondCmd = useAtomCommand(serverEnvironment.appActionsRespond, {
+    reportFailure: false,
+  });
+  const [appActionsClientId] = useState(() => `web-${randomUUID()}`);
 
   const installedResult = useEnvironmentQuery(
     primaryEnvironmentId
@@ -235,6 +259,76 @@ export function ExtensionHostCoordinator() {
         });
     }
   }, [extensions, gt, primaryEnvironmentId]);
+
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- bridges registered sdk.actions to the server MCP AppActionBridge over the authenticated WS RPC stream
+  useEffect(() => {
+    if (!primaryEnvironmentId) return;
+    const initialActions = serializeRegisteredAppActions();
+    let lastSyncedJson = JSON.stringify(initialActions);
+    let activeConnectionId: string | null = null;
+    const seenRequestIds = new Set<string>();
+
+    const syncIfChanged = (force = false) => {
+      if (!activeConnectionId) return;
+      const nextActions = serializeRegisteredAppActions();
+      const nextJson = JSON.stringify(nextActions);
+      if (!force && nextJson === lastSyncedJson) return;
+      lastSyncedJson = nextJson;
+      void appActionsSyncCmd({
+        environmentId: primaryEnvironmentId,
+        input: {
+          clientId: appActionsClientId,
+          connectionId: activeConnectionId,
+          actions: [...nextActions],
+        },
+      });
+    };
+
+    const streamAtom = serverEnvironment.appActionsStream({
+      environmentId: primaryEnvironmentId,
+      input: {
+        clientId: appActionsClientId,
+        actions: [...initialActions],
+      },
+    });
+    const unmountStream = appAtomRegistry.mount(streamAtom);
+    const unsubscribeStream = appAtomRegistry.subscribe(streamAtom, (result) => {
+      if (!AsyncResult.isSuccess(result)) return;
+      const event = result.value;
+      if (event.type === "connected") {
+        activeConnectionId = event.connectionId;
+        syncIfChanged(false);
+        return;
+      }
+      if (event.type === "invoke") {
+        if (seenRequestIds.has(event.requestId)) return;
+        seenRequestIds.add(event.requestId);
+        void invokeAppAction(event.qualifiedId, event.input).then((outcome) => {
+          seenRequestIds.delete(event.requestId);
+          void appActionsRespondCmd({
+            environmentId: primaryEnvironmentId,
+            input: {
+              clientId: appActionsClientId,
+              connectionId: event.connectionId,
+              requestId: event.requestId,
+              ok: outcome.ok,
+              ...(outcome.ok ? { result: outcome.result } : { error: outcome.error }),
+              durationMs: outcome.durationMs,
+            },
+          });
+        });
+      }
+    });
+    const unsubscribeRegistry = subscribeExtensionsRegistry(() => {
+      syncIfChanged(false);
+    });
+
+    return () => {
+      unsubscribeRegistry();
+      unsubscribeStream();
+      unmountStream();
+    };
+  }, [appActionsClientId, appActionsRespondCmd, appActionsSyncCmd, primaryEnvironmentId]);
 
   return null;
 }

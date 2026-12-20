@@ -253,7 +253,9 @@ export function PreviewView({
   const [serverAspectRatio, setServerAspectRatio] = useState<number | null>(null);
   const [serverToolbarWidth, setServerToolbarWidth] = useState(0);
   const serverToolbarShown =
-    snapshot?.runtime === "server" && (snapshot.viewport ?? FILL_PREVIEW_VIEWPORT)._tag !== "fill";
+    isServerTab &&
+    snapshot !== null &&
+    (snapshot.viewport ?? FILL_PREVIEW_VIEWPORT)._tag !== "fill";
   const serverBodyRef = useRef<HTMLDivElement | null>(null);
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- ResizeObserver on the server preview body sizes the viewport toolbar
   useEffect(() => {
@@ -264,6 +266,7 @@ export function PreviewView({
     );
   }, [serverToolbarShown]);
   const [serverControlledTabId, setServerControlledTabId] = useState<string | null>(null);
+  const [serverAgentActiveTabId, setServerAgentActiveTabId] = useState<string | null>(null);
   const serverInputDisabled = isServerTab && serverControlledTabId !== runtimeTabId;
   const [serverStreamSettledTabId, setServerStreamSettledTabId] = useState<string | null>(null);
   // A desktop page that mounted before its tab went headless leaves its stale state here.
@@ -281,6 +284,19 @@ export function PreviewView({
   const serverStreamPending =
     isServerTab && !showEmptyState && !isUnreachable && serverStreamSettledTabId !== runtimeTabId;
   const controller = desktopOverlay?.controller ?? "none";
+  const agentDriving =
+    !showEmptyState &&
+    ((!isServerTab && controller === "agent") ||
+      (isServerTab && serverAgentActiveTabId === runtimeTabId));
+  const handleTakeControl = () => {
+    if (isServerTab) {
+      serverSurfaceRef.current?.takeControl();
+      return;
+    }
+    if (runtimeTabId) {
+      focusPreviewWebview(runtimeTabId);
+    }
+  };
   const viewport = snapshot?.viewport ?? FILL_PREVIEW_VIEWPORT;
   const serverLockedAspectRatio = lockedViewportAspectRatio(serverAspectRatio, viewport);
   if (viewport._tag !== "fill" && serverLockedAspectRatio !== serverAspectRatio) {
@@ -1044,13 +1060,35 @@ export function PreviewView({
             : undefined
         }
         leadingActions={
-          activeProfileId !== browserDefaults.profileId ? (
-            <SharedTooltipTrigger
-              render={<Badge variant="outline" className="max-w-28 shrink-0" />}
-              label={activeProfileName}
-            >
-              <span className="truncate">{activeProfileName}</span>
-            </SharedTooltipTrigger>
+          activeProfileId !== browserDefaults.profileId || agentDriving ? (
+            <div className="flex shrink-0 items-center gap-1.5">
+              {activeProfileId !== browserDefaults.profileId ? (
+                <SharedTooltipTrigger
+                  render={<Badge variant="outline" className="max-w-28 shrink-0" />}
+                  label={activeProfileName}
+                >
+                  <span className="truncate">{activeProfileName}</span>
+                </SharedTooltipTrigger>
+              ) : null}
+              {agentDriving ? (
+                <div
+                  data-slot="agent-driving-indicator"
+                  className="inline-flex shrink-0 items-center gap-1 rounded-md border border-border/70 bg-muted/60 px-2 py-0.5 text-2xs text-foreground"
+                >
+                  <span className="size-1.5 shrink-0 rounded-full bg-primary" aria-hidden="true" />
+                  <span>
+                    <T>Agent active</T>
+                  </span>
+                  <button
+                    type="button"
+                    onClick={handleTakeControl}
+                    className="ml-0.5 cursor-pointer rounded px-1 py-0.5 text-2xs font-medium text-muted-foreground transition-colors hover:bg-background hover:text-foreground"
+                  >
+                    <T>Take control</T>
+                  </button>
+                </div>
+              ) : null}
+            </div>
           ) : null
         }
         trailingActions={
@@ -1110,8 +1148,8 @@ export function PreviewView({
           ) : null
         }
       />
-      <div className="relative min-h-0 flex-1 overflow-hidden">
-        {serverOwnsRendering && snapshot ? (
+      <div ref={serverBodyRef} className="relative min-h-0 flex-1 overflow-hidden">
+        {isServerTab && snapshot ? (
           <>
             {viewport._tag !== "fill" && !showEmptyState && !isUnreachable ? (
               <div className="absolute inset-x-0 top-0 z-10">
@@ -1156,9 +1194,10 @@ export function PreviewView({
                 hideControlBar={showEmptyState}
                 onFirstFrame={() => setServerStreamSettledTabId(runtimeTabId)}
                 onNoFrames={() => setServerStreamSettledTabId(runtimeTabId)}
-                onControl={(control) =>
-                  setServerControlledTabId(control?.controller === "you" ? runtimeTabId : null)
-                }
+                onControl={(control) => {
+                  setServerControlledTabId(control?.controller === "you" ? runtimeTabId : null);
+                  setServerAgentActiveTabId(control?.controller === "agent" ? runtimeTabId : null);
+                }}
                 onPopup={(popupTabId) => showPreviewPopup(threadRef, popupTabId, "panel")}
                 // Stays connected under the empty state so a URL picked there reaches the page.
                 className="absolute inset-0 h-full w-full"

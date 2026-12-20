@@ -141,6 +141,7 @@ import * as PreviewBrowser from "./preview/PreviewBrowser.ts";
 import * as ProcessRunner from "./processRunner.ts";
 import * as GitManager from "./git/GitManager.ts";
 import * as EnvironmentTheme from "./environmentTheme.ts";
+import * as AppActionBridge from "./extensions/AppActionBridge.ts";
 import * as ExtensionManagerService from "./extensions/ExtensionManagerService.ts";
 import * as ExtensionServerHost from "./extensions/ExtensionServerHost.ts";
 import * as ShellCustomization from "./shellCustomization.ts";
@@ -960,6 +961,7 @@ const layerRuntimeDependencies = layerRuntimeCoreDependencies.pipe(
   // Layers memoize by reference, so this is the same policy the settings layer reads.
   Layer.provideMerge(AnalyticsService.layer.pipe(Layer.provide(ManagedPolicy.layer))),
   Layer.provideMerge(ExtensionManagerService.layer),
+  Layer.provideMerge(AppActionBridge.layer),
   Layer.provideMerge(
     ExtensionServerHost.layer.pipe(Layer.provideMerge(ExtensionManagerService.layer)),
   ),

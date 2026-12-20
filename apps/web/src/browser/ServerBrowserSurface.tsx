@@ -56,6 +56,7 @@ export interface ServerBrowserHandle {
   readonly reload: (options?: { readonly ignoreCache?: boolean }) => void;
   readonly stopLoading: () => void;
   readonly viewport: (setting: PreviewViewportSetting) => void;
+  readonly takeControl: () => void;
   readonly canvas: () => HTMLCanvasElement | null;
 }
 
@@ -499,6 +500,7 @@ export function ServerBrowserSurface(props: {
         send({ type: "reload", ...(options?.ignoreCache ? { ignoreCache: true } : {}) }),
       stopLoading: () => send({ type: "stopLoading" }),
       viewport: (setting) => send({ type: "viewport", setting }),
+      takeControl: () => send({ type: "takeControl" }),
       canvas: () => (!pdfUrl && hasFrameRef.current ? canvasRef.current : null),
     }),
     [pdfUrl, send],

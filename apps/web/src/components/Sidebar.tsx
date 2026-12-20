@@ -129,6 +129,7 @@ import {
   type SidebarProjectSnapshot,
 } from "../sidebarProjectGrouping";
 import { resolveProjectExpanded, useUiStateStore } from "../uiStateStore";
+import { getActiveSpace, isThreadVisibleInSpace, useSpacesStore } from "../spacesStore";
 import {
   getThreadKeysToDeselectAfterDelete,
   useThreadSelectionStore,
@@ -1190,8 +1191,11 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
   });
   const isSearchingThreads = threadSearchQuery.trim().length > 0;
   const threads = useQuietThreadShells(isSearchingThreads);
+  const spacesCount = useSpacesStore((state) => state.spaces.length);
+  const activeSpace = useSpacesStore(getActiveSpace);
+  const threadSpaceByKey = useSpacesStore((state) => state.threadSpaceByKey);
   const promotingDraftThreadKeys = usePromotingDraftThreadKeys();
-  const listedThreads =
+  const baseListedThreads =
     promotingDraftThreadKeys.length === 0
       ? threads
       : threads.map((thread) =>
@@ -1199,6 +1203,12 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
             ? asLaunchingThread(thread)
             : thread,
         );
+  const listedThreads =
+    spacesCount > 1
+      ? baseListedThreads.filter((thread) =>
+          isThreadVisibleInSpace(thread, activeSpace, threadSpaceByKey),
+        )
+      : baseListedThreads;
   const routeRowThreadKey =
     routeThreadRef === null
       ? null

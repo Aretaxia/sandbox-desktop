@@ -9,9 +9,11 @@ import {
   PreviewAutomationRecordingDesktopUpdateRequiredError,
   PreviewAutomationRecordingArtifact,
   PreviewAutomationActInputs,
+  PreviewAutomationBatchStepInputs,
   OrchestratorMcpFailure,
   type ToolActivityIcon,
   type ThreadId,
+  type PreviewAutomationBatchResult,
   type PreviewAutomationOperation,
   type PreviewAutomationOpenInput,
   type PreviewAutomationRecordingStatus,
@@ -114,6 +116,10 @@ const invokeTargeted = <A extends object>(
 };
 
 const decodeActInput = Record.map(PreviewAutomationActInputs, (schema) =>
+  Schema.decodeUnknownEffect(schema),
+);
+
+const decodeBatchStepInput = Record.map(PreviewAutomationBatchStepInputs, (schema) =>
   Schema.decodeUnknownEffect(schema),
 );
 
@@ -254,6 +260,44 @@ const handlers = {
           action,
           decoded,
           "timeoutMs" in decoded ? decoded.timeoutMs : undefined,
+        ),
+      ),
+    ),
+  ),
+  preview_batch: McpToolAccess.actsAsCaller((input) =>
+    Effect.forEach(input.steps, (step, index) => {
+      const { action, ...stepFields } = step;
+      if (
+        stepFields.modifiers !== undefined &&
+        !("modifiers" in PreviewAutomationBatchStepInputs[action].fields)
+      ) {
+        return Effect.fail(
+          new OrchestratorMcpFailure({
+            code: "invalid_request",
+            message: `Step ${index} (${action}) does not take modifiers; only press does.`,
+          }),
+        );
+      }
+      return decodeBatchStepInput[action](stepFields).pipe(
+        Effect.map((decoded) => ({ action, ...decoded })),
+        Effect.mapError(
+          (cause) =>
+            new OrchestratorMcpFailure({
+              code: "invalid_request",
+              message: `Step ${index} (${action}): ${cause.message}`,
+            }),
+        ),
+      );
+    }).pipe(
+      Effect.flatMap((decodedSteps) =>
+        invokeTargeted<PreviewAutomationBatchResult>(
+          "batch",
+          {
+            ...(input.tabId === undefined ? {} : { tabId: input.tabId }),
+            steps: decodedSteps,
+            ...(input.stopOnError === undefined ? {} : { stopOnError: input.stopOnError }),
+          },
+          input.timeoutMs ?? Math.min(60_000, Math.max(15_000, decodedSteps.length * 5_000)),
         ),
       ),
     ),

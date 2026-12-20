@@ -54,6 +54,7 @@ import {
 } from "../extensions/extensionRuntime";
 import ThreadSidebar from "./Sidebar";
 import { SidebarBrandWidthProbe } from "./sidebar/SidebarChrome";
+import { SidebarSpaceSwitcher } from "./sidebar/SidebarSpaceSwitcher";
 import {
   isAppModalPage,
   isSidebarUtilityPage,
@@ -61,7 +62,10 @@ import {
 } from "./sidebar/mainAppLocation";
 import type { SidebarRouteReveal } from "./sidebar/routeReveal";
 import { useSidebarStageBackdropVariant } from "./SidebarStageBackdrop";
+import { WorkspaceBrowserTabView } from "./WorkspaceBrowserTabView";
 import { WorkspaceTabBar } from "./WorkspaceTabBar";
+import { useSpacesStore } from "../spacesStore";
+import { switchSpace, useWorkspaceTabsStore } from "../workspaceTabsStore";
 import {
   clampThreadSidebarWidth,
   resolveInitialThreadSidebarWidth,
@@ -446,6 +450,10 @@ export function AppSidebarLayout({
   const router = useRouter();
   const navigateToMainApp = useNavigateToMainApp();
   const workspaceMode = useWorkspaceMode();
+  const activeBrowserTab = useWorkspaceTabsStore((state) => {
+    const active = state.tabs.find((tab) => tab.id === state.activeTabId);
+    return active?.kind === "browser" ? active : null;
+  });
   const [peekSidebarMode, setPeekSidebarMode] = useState<string | null>(null);
   const sidebarPeekNav = peekSidebarMode === workspaceMode;
   const standaloneTarget = useStandaloneAppTarget();
@@ -476,6 +484,28 @@ export function AppSidebarLayout({
         return;
       }
       const isMac = isMacPlatform(navigator.platform);
+      const hasSpaceSwitchMod = isMac
+        ? event.ctrlKey && !event.metaKey && !event.altKey && !event.shiftKey
+        : event.altKey && !event.ctrlKey && !event.metaKey && !event.shiftKey;
+      if (hasSpaceSwitchMod && !isEditableFocused()) {
+        const digitMatch = /^Digit([1-9])$/.exec(event.code);
+        if (digitMatch) {
+          const spaces = useSpacesStore.getState().spaces;
+          if (spaces.length > 1) {
+            const targetSpace = spaces[Number(digitMatch[1]) - 1];
+            if (targetSpace) {
+              event.preventDefault();
+              event.stopPropagation();
+              switchSpace(targetSpace.id, {
+                navigate: (options) => router.navigate(options),
+                setWorkspaceMode,
+              });
+              return;
+            }
+          }
+        }
+      }
+
       const hasPrimaryMod = isMac
         ? event.metaKey && !event.ctrlKey
         : event.ctrlKey && !event.metaKey;
@@ -599,7 +629,7 @@ export function AppSidebarLayout({
               style={windowControlsInsetStyle}
             >
               {hasExtensionSidebar ? (
-                <div className="flex h-full min-h-0 flex-col">
+                <div className="flex min-h-0 flex-1 flex-col">
                   <div className="flex h-8 shrink-0 items-center gap-1 border-b border-border/50 px-2 text-2xs">
                     <button
                       type="button"
@@ -663,8 +693,11 @@ export function AppSidebarLayout({
                   </div>
                 </div>
               ) : (
-                <ThreadSidebar routeReveal={sidebarRouteReveal} />
+                <div className="flex min-h-0 flex-1 flex-col overflow-hidden">
+                  <ThreadSidebar routeReveal={sidebarRouteReveal} />
+                </div>
               )}
+              <SidebarSpaceSwitcher />
               <SidebarRail onDoubleClick={resetSidebarWidth} />
             </Sidebar>
           </>
@@ -673,7 +706,7 @@ export function AppSidebarLayout({
           <div className="flex h-dvh min-h-0 min-w-0 flex-1 flex-col overflow-hidden">
             <WorkspaceTabBar />
             <div className="min-h-0 flex-1 overflow-hidden [&>*]:h-full! [&>*]:min-h-0!">
-              {children}
+              {activeBrowserTab ? <WorkspaceBrowserTabView tab={activeBrowserTab} /> : children}
             </div>
           </div>
         ) : (

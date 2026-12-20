@@ -1,6 +1,13 @@
-import { ExtensionId, OrchestratorMcpFailure } from "@t3tools/contracts";
+import {
+  AppActionInvokeInput,
+  AppActionInvokeResult,
+  AppActionSummary,
+  ExtensionId,
+  OrchestratorMcpFailure,
+} from "@t3tools/contracts";
 import * as Schema from "effect/Schema";
 import { Tool, Toolkit } from "effect/ai";
+import * as AppActionBridge from "../../../extensions/AppActionBridge.ts";
 import * as ExtensionManagerService from "../../../extensions/ExtensionManagerService.ts";
 import * as ThreadCommandExecutor from "../../../orchestration-v2/ThreadCommandExecutor.ts";
 import * as ThreadManagementService from "../../../orchestration-v2/ThreadManagementService.ts";
@@ -13,6 +20,7 @@ const shared = {
     McpInvocationContext.McpInvocationContext,
     ThreadManagementService.ThreadManagementService,
     ExtensionManagerService.ExtensionManagerService,
+    AppActionBridge.AppActionBridge,
     ThreadCommandExecutor.ThreadCommandExecutor,
   ],
 };
@@ -93,4 +101,30 @@ const AppRollbackTool = Tool.make("sandbox_app_rollback", {
   }),
 }).annotate(Tool.Destructive, true);
 
-export const AppsToolkit = Toolkit.make(AppListTool, AppReadTool, AppEditTool, AppRollbackTool);
+const AppActionsListTool = Tool.make("app_actions_list", {
+  ...shared,
+  description:
+    "List direct app actions currently registered by live Sandbox extensions, including their qualified IDs, descriptions, and optional JSON input schemas.",
+  success: Schema.Struct({
+    actions: Schema.Array(AppActionSummary),
+  }),
+})
+  .annotate(Tool.Readonly, true)
+  .annotate(Tool.Destructive, false);
+
+const AppActionInvokeTool = Tool.make("app_action_invoke", {
+  ...shared,
+  description:
+    "Invoke a registered Sandbox app action by `qualifiedId` with optional `input`, returning `{ ok, result?, error?, durationMs }`.",
+  parameters: AppActionInvokeInput,
+  success: AppActionInvokeResult,
+});
+
+export const AppsToolkit = Toolkit.make(
+  AppListTool,
+  AppReadTool,
+  AppEditTool,
+  AppRollbackTool,
+  AppActionsListTool,
+  AppActionInvokeTool,
+);

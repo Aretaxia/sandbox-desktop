@@ -23,6 +23,7 @@ import * as PeerLinkRequests from "./peer/PeerLinkRequests.ts";
 import * as PeerLinks from "./peer/PeerLinks.ts";
 import * as PeerThreadRelay from "./peer/PeerThreadRelay.ts";
 import * as ThreadHandoff from "./peer/handoff/ThreadHandoff.ts";
+import * as AppActionBridge from "./extensions/AppActionBridge.ts";
 import * as ExtensionManagerService from "./extensions/ExtensionManagerService.ts";
 
 import * as DateTime from "effect/DateTime";
@@ -2195,6 +2196,7 @@ export const layerWsRpc = (
       const lifecycleEvents = yield* ServerLifecycleEvents.ServerLifecycleEvents;
       const storageCleanup = yield* StorageCleanup.StorageCleanup;
       const extensionManager = yield* ExtensionManagerService.ExtensionManagerService;
+      const appActionBridge = yield* AppActionBridge.AppActionBridge;
       const databaseStorage = yield* DatabaseStorage.DatabaseStorage;
       const serverSettings = yield* ServerSettings.ServerSettingsService;
       const hostEnvironment = yield* HostProcess.Environment;
@@ -3676,6 +3678,8 @@ export const layerWsRpc = (
         [WS_METHODS.extensionsRollback]: (input) => extensionManager.rollback(input),
         [WS_METHODS.extensionsStorageGet]: (input) => extensionManager.getStorage(input),
         [WS_METHODS.extensionsStorageSet]: (input) => extensionManager.setStorage(input),
+        [WS_METHODS.appActionsSync]: (input) => appActionBridge.sync(input),
+        [WS_METHODS.appActionsRespond]: (input) => appActionBridge.respond(input),
         [WS_METHODS.serverGetStorageCleanupReport]: () => storageCleanup.reports,
         [WS_METHODS.serverGetDatabaseStorage]: () => databaseStorage.status,
         [WS_METHODS.serverReclaimDatabaseSpace]: () => databaseStorage.requestReclaim,
@@ -4477,6 +4481,7 @@ export const layerWsRpc = (
             ),
             extensionManager.changes,
           ),
+        [WS_METHODS.appActionsConnect]: (input) => Stream.unwrap(appActionBridge.connect(input)),
         [WS_METHODS.previewStopLocalServer]: (input) => portDiscovery.stopServer(input),
         [WS_METHODS.subscribeDiscoveredLocalServers]: (input) =>
           Stream.callback<DiscoveredLocalServerList>((queue) =>

@@ -1,5 +1,6 @@
 import { OrchestratorMcpFailure } from "@t3tools/contracts";
 import * as Effect from "effect/Effect";
+import * as AppActionBridge from "../../../extensions/AppActionBridge.ts";
 import * as ExtensionManagerService from "../../../extensions/ExtensionManagerService.ts";
 import * as ThreadCommandExecutor from "../../../orchestration-v2/ThreadCommandExecutor.ts";
 import * as McpInvocationContext from "../../McpInvocationContext.ts";
@@ -79,6 +80,20 @@ export const layer = McpToolAccess.toLayer(AppsToolkit, {
       return yield* scope.thread === undefined
         ? run
         : executor.withLock(scope.thread.threadId, run);
+    }),
+  ),
+  app_actions_list: McpToolAccess.reads(() =>
+    Effect.gen(function* () {
+      const bridge = yield* AppActionBridge.AppActionBridge;
+      const actions = yield* bridge.listActions();
+      return { actions };
+    }),
+  ),
+  app_action_invoke: McpToolAccess.writesEnvironment((input, check) =>
+    Effect.gen(function* () {
+      yield* check;
+      const bridge = yield* AppActionBridge.AppActionBridge;
+      return yield* bridge.invoke(input);
     }),
   ),
 });

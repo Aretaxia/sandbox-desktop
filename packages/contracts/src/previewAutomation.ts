@@ -51,6 +51,8 @@ export const PREVIEW_AUTOMATION_SERVER_OPERATIONS = [
   "hover",
   "select",
   "drag",
+  "paste",
+  "batch",
 ] as const;
 export const PreviewAutomationOperation = Schema.Literals(PREVIEW_AUTOMATION_SERVER_OPERATIONS);
 export type PreviewAutomationOperation = typeof PreviewAutomationOperation.Type;
@@ -81,6 +83,14 @@ export const PreviewAutomationLoadError = Schema.Struct({
   description: Schema.String,
 });
 export type PreviewAutomationLoadError = typeof PreviewAutomationLoadError.Type;
+
+export const PreviewAutomationLearnedTarget = Schema.Struct({
+  label: Schema.String,
+  locator: Schema.optional(Schema.String),
+  selector: Schema.optional(Schema.String),
+  hits: Schema.Int,
+});
+export type PreviewAutomationLearnedTarget = typeof PreviewAutomationLearnedTarget.Type;
 
 export const PreviewAutomationStatus = Schema.Struct({
   available: Schema.Boolean,
@@ -143,6 +153,7 @@ export const PreviewAutomationStatus = Schema.Struct({
   ),
   profiles: Schema.optional(Schema.Array(PreviewAutomationProfile)),
   defaultProfileId: Schema.optional(BrowserProfileId),
+  learnedTargets: Schema.optional(Schema.Array(PreviewAutomationLearnedTarget)),
 });
 export type PreviewAutomationStatus = typeof PreviewAutomationStatus.Type;
 
@@ -408,6 +419,26 @@ export const PreviewAutomationTypeInput = Schema.Struct({
 );
 export type PreviewAutomationTypeInput = typeof PreviewAutomationTypeInput.Type;
 
+export const PreviewAutomationPasteInput = Schema.Struct({
+  ...PreviewAutomationTabTargetFields,
+  text: Schema.String,
+  selector: Schema.optional(LegacySelector),
+  locator: Schema.optional(Locator),
+  clear: Schema.optional(
+    Schema.Boolean.annotate({
+      description: "Clear the target before pasting. Default false.",
+    }),
+  ),
+  timeoutMs: OptionalTimeoutMs,
+}).check(
+  Schema.makeFilter(
+    (input) =>
+      !(input.selector !== undefined && input.locator !== undefined) ||
+      "Provide at most one of selector or locator.",
+  ),
+);
+export type PreviewAutomationPasteInput = typeof PreviewAutomationPasteInput.Type;
+
 export const PreviewAutomationPressInput = Schema.Struct({
   ...PreviewAutomationTabTargetFields,
   key: Schema.Union([
@@ -438,6 +469,7 @@ export type PreviewAutomationScrollInput = typeof PreviewAutomationScrollInput.T
 export const PreviewAutomationActInputs = {
   click: PreviewAutomationClickInput,
   type: PreviewAutomationTypeInput,
+  paste: PreviewAutomationPasteInput,
   hover: PreviewAutomationHoverInput,
   select: PreviewAutomationSelectInput,
   drag: PreviewAutomationDragInput,
@@ -452,6 +484,7 @@ export const PreviewAutomationActInput = Schema.Struct({
   action: Schema.Literals([
     "click",
     "type",
+    "paste",
     "hover",
     "select",
     "drag",
@@ -511,6 +544,91 @@ export const PreviewAutomationWaitForInput = Schema.Struct({
   }),
 );
 export type PreviewAutomationWaitForInput = typeof PreviewAutomationWaitForInput.Type;
+
+export const PREVIEW_AUTOMATION_BATCH_MAX_STEPS = 25;
+
+/** Strict input for each `preview_batch` step action. */
+export const PreviewAutomationBatchStepInputs = {
+  click: PreviewAutomationClickInput,
+  type: PreviewAutomationTypeInput,
+  press: PreviewAutomationPressInput,
+  hover: PreviewAutomationHoverInput,
+  select: PreviewAutomationSelectInput,
+  scroll: PreviewAutomationScrollInput,
+  paste: PreviewAutomationPasteInput,
+  waitFor: PreviewAutomationWaitForInput,
+  navigate: PreviewAutomationNavigateInput,
+} as const;
+export type PreviewAutomationBatchAction = keyof typeof PreviewAutomationBatchStepInputs;
+
+export const PreviewAutomationBatchStep = Schema.Struct({
+  action: Schema.Literals([
+    "click",
+    "type",
+    "press",
+    "hover",
+    "select",
+    "scroll",
+    "paste",
+    "waitFor",
+    "navigate",
+  ]),
+  locator: Schema.optional(Locator),
+  selector: Schema.optional(LegacySelector),
+  x: Schema.optional(Schema.Finite),
+  y: Schema.optional(Schema.Finite),
+  button: Schema.optional(Schema.Literals(["left", "right", "middle"])),
+  clickCount: Schema.optional(Schema.Int),
+  text: Schema.optional(Schema.String),
+  clear: Schema.optional(Schema.Boolean),
+  values: Schema.optional(Schema.Array(Schema.String)),
+  key: Schema.optional(Schema.String),
+  modifiers: PreviewAutomationPressInput.fields.modifiers,
+  deltaX: Schema.optional(Schema.Finite),
+  deltaY: Schema.optional(Schema.Finite),
+  url: Schema.optional(BoundedUrl),
+  target: Schema.optional(BrowserNavigationTarget),
+  readiness: Schema.optional(Schema.Literals(["load", "domContentLoaded", "none"])),
+  urlIncludes: Schema.optional(TrimmedNonEmptyString),
+  timeoutMs: Schema.optional(Schema.Int),
+});
+export type PreviewAutomationBatchStep = typeof PreviewAutomationBatchStep.Type;
+
+export const PreviewAutomationBatchInput = Schema.Struct({
+  ...PreviewAutomationTabTargetFields,
+  steps: Schema.Array(PreviewAutomationBatchStep)
+    .check(Schema.isMinLength(1))
+    .check(Schema.isMaxLength(PREVIEW_AUTOMATION_BATCH_MAX_STEPS))
+    .annotate({
+      description: `1 to ${PREVIEW_AUTOMATION_BATCH_MAX_STEPS} sequential steps to execute on the tab in one round-trip.`,
+    }),
+  stopOnError: Schema.optional(
+    Schema.Boolean.annotate({
+      description: "Stop executing remaining steps when a step fails. Default true.",
+    }),
+  ),
+  timeoutMs: OptionalTimeoutMs,
+});
+export type PreviewAutomationBatchInput = typeof PreviewAutomationBatchInput.Type;
+
+export const PreviewAutomationBatchStepResult = Schema.Struct({
+  index: Schema.Int,
+  action: Schema.String,
+  ok: Schema.Boolean,
+  error: Schema.optional(Schema.String),
+  durationMs: Schema.Number,
+});
+export type PreviewAutomationBatchStepResult = typeof PreviewAutomationBatchStepResult.Type;
+
+export const PreviewAutomationBatchResult = Schema.Struct({
+  completed: Schema.Int,
+  total: Schema.Int,
+  failedIndex: Schema.NullOr(Schema.Int),
+  error: Schema.NullOr(Schema.String),
+  results: Schema.Array(PreviewAutomationBatchStepResult),
+  totalDurationMs: Schema.Number,
+});
+export type PreviewAutomationBatchResult = typeof PreviewAutomationBatchResult.Type;
 
 export const PreviewAutomationConsoleEntry = Schema.Struct({
   level: Schema.String,

@@ -2748,5 +2748,22 @@ export function createServerEnvironmentAtoms<R, E>(
         key: ({ environmentId, input }) => JSON.stringify([environmentId, input.id, input.key]),
       },
     }),
+    appActionsStream: createEnvironmentRpcSubscriptionAtomFamily(runtime, {
+      label: "environment-data:server:app-actions-stream",
+      tag: WS_METHODS.appActionsConnect,
+      idleTtlMs: 0,
+    }),
+    appActionsSync: createEnvironmentRpcCommand(runtime, {
+      label: "environment-data:server:app-actions-sync",
+      tag: WS_METHODS.appActionsSync,
+      concurrency: {
+        mode: "latest",
+        key: ({ environmentId, input }) => JSON.stringify([environmentId, input.clientId]),
+      },
+    }),
+    appActionsRespond: createEnvironmentRpcCommand(runtime, {
+      label: "environment-data:server:app-actions-respond",
+      tag: WS_METHODS.appActionsRespond,
+    }),
   };
 }

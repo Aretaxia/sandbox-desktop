@@ -6,6 +6,7 @@ import {
   CompassIcon,
   ExternalLinkIcon,
   HomeIcon,
+  LayersIcon,
   MessageSquarePlusIcon,
   NotebookPenIcon,
   PaletteIcon,
@@ -26,6 +27,12 @@ import {
 } from "../../extensions/extensionRuntime";
 import { useStandaloneAppTarget } from "../../extensions/standaloneApp";
 import { useStartGeneralChat } from "../../hooks/useStartGeneralChat";
+import {
+  filterWorkspaceModeSlotsForSpace,
+  getActiveSpace,
+  openNewSpaceDialog,
+  useSpacesStore,
+} from "../../spacesStore";
 
 import { useAtomValue } from "@effect/atom-react";
 import { useEnvironmentIdentificationMode } from "../../hooks/useSettings";
@@ -225,7 +232,9 @@ function SidebarSandboxNav() {
   const gt = useGT();
   const navigate = useNavigate();
   const workspaceMode = useWorkspaceMode();
-  const workspaceModeSlots = useExtensionSlotEntries("workspace-mode");
+  const activeSpace = useSpacesStore(getActiveSpace);
+  const allWorkspaceModeSlots = useExtensionSlotEntries("workspace-mode");
+  const workspaceModeSlots = filterWorkspaceModeSlotsForSpace(allWorkspaceModeSlots, activeSpace);
   const { installed } = useExtensionsRegistryState();
   const standaloneTarget = useStandaloneAppTarget();
   const pathname = useLocation({ select: (location) => location.pathname });
@@ -564,6 +573,14 @@ const SidebarUtilityMenu = memo(function SidebarUtilityMenu() {
             icon={<CompassIcon />}
             label={gt`Discover`}
             onClick={handleDiscoverClick}
+          />
+          <SidebarUtilityItem
+            icon={<LayersIcon />}
+            label={gt`New Space…`}
+            onClick={() => {
+              closeMobileSidebar();
+              openNewSpaceDialog();
+            }}
           />
         </>
       )}
