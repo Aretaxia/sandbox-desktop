@@ -186,6 +186,10 @@ function loadPersistedSpacesState(): SpacesState {
   }
 }
 
+const SPACES_PERSIST_DEBOUNCE_MS = 250;
+let pendingSpacesPersist: SpacesState | null = null;
+let spacesPersistTimer: ReturnType<typeof setTimeout> | null = null;
+
 function persistSpacesState(state: SpacesState): void {
   if (typeof window === "undefined") return;
   try {
@@ -193,6 +197,30 @@ function persistSpacesState(state: SpacesState): void {
   } catch {
     // Ignore storage quota or privacy-mode errors.
   }
+}
+
+export function flushPersistedSpacesState(): void {
+  if (spacesPersistTimer !== null) {
+    clearTimeout(spacesPersistTimer);
+    spacesPersistTimer = null;
+  }
+  if (pendingSpacesPersist === null) return;
+  const snapshot = pendingSpacesPersist;
+  pendingSpacesPersist = null;
+  persistSpacesState(snapshot);
+}
+
+function schedulePersistSpacesState(state: SpacesState): void {
+  if (typeof window === "undefined") return;
+  pendingSpacesPersist = state;
+  if (spacesPersistTimer !== null) {
+    clearTimeout(spacesPersistTimer);
+  }
+  spacesPersistTimer = setTimeout(flushPersistedSpacesState, SPACES_PERSIST_DEBOUNCE_MS);
+}
+
+if (typeof window !== "undefined") {
+  window.addEventListener("pagehide", flushPersistedSpacesState);
 }
 
 function generateSpaceId(name: string, existingIds: ReadonlySet<string>): SpaceId {
@@ -213,7 +241,7 @@ function generateSpaceId(name: string, existingIds: ReadonlySet<string>): SpaceI
 export const useSpacesStore = create<SpacesState>(() => loadPersistedSpacesState());
 
 useSpacesStore.subscribe((state) => {
-  persistSpacesState(state);
+  schedulePersistSpacesState(state);
 });
 
 export function getActiveSpace(state: SpacesState = useSpacesStore.getState()): Space {

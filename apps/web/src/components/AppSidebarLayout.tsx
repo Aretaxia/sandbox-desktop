@@ -454,6 +454,18 @@ export function AppSidebarLayout({
     const active = state.tabs.find((tab) => tab.id === state.activeTabId);
     return active?.kind === "browser" ? active : null;
   });
+  const activeBrowserTabId = activeBrowserTab?.id ?? null;
+
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- navigates back to the root workspace route when a browser tab becomes active
+  useEffect(() => {
+    if (!activeBrowserTabId) return;
+    if (getWorkspaceMode() !== "code") {
+      setWorkspaceMode("code");
+    }
+    if (router.state.location.pathname !== "/") {
+      void router.navigate({ to: "/" });
+    }
+  }, [activeBrowserTabId, router]);
   const [peekSidebarMode, setPeekSidebarMode] = useState<string | null>(null);
   const sidebarPeekNav = peekSidebarMode === workspaceMode;
   const standaloneTarget = useStandaloneAppTarget();

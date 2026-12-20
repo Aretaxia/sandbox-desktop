@@ -1,6 +1,7 @@
 import { startTransition } from "react";
 import { create } from "zustand";
 
+import { isWorkspaceModeEnabled } from "./extensions/extensionRuntime";
 import {
   DEFAULT_SPACE_ID,
   setActiveSpaceId,
@@ -136,6 +137,10 @@ function loadPersistedBuckets(): Record<SpaceId, SpaceTabsBucket> {
   }
 }
 
+const PERSIST_DEBOUNCE_MS = 250;
+let pendingPersistBuckets: Readonly<Record<SpaceId, SpaceTabsBucket>> | null = null;
+let persistTimer: ReturnType<typeof setTimeout> | null = null;
+
 function persistBuckets(bySpaceId: Readonly<Record<SpaceId, SpaceTabsBucket>>): void {
   if (typeof window === "undefined") return;
   try {
@@ -143,6 +148,30 @@ function persistBuckets(bySpaceId: Readonly<Record<SpaceId, SpaceTabsBucket>>): 
   } catch {
     // Ignore storage quota or privacy-mode errors.
   }
+}
+
+export function flushPersistedWorkspaceTabs(): void {
+  if (persistTimer !== null) {
+    clearTimeout(persistTimer);
+    persistTimer = null;
+  }
+  if (pendingPersistBuckets === null) return;
+  const snapshot = pendingPersistBuckets;
+  pendingPersistBuckets = null;
+  persistBuckets(snapshot);
+}
+
+function schedulePersistBuckets(bySpaceId: Readonly<Record<SpaceId, SpaceTabsBucket>>): void {
+  if (typeof window === "undefined") return;
+  pendingPersistBuckets = bySpaceId;
+  if (persistTimer !== null) {
+    clearTimeout(persistTimer);
+  }
+  persistTimer = setTimeout(flushPersistedWorkspaceTabs, PERSIST_DEBOUNCE_MS);
+}
+
+if (typeof window !== "undefined") {
+  window.addEventListener("pagehide", flushPersistedWorkspaceTabs);
 }
 
 interface WorkspaceTabsState {
@@ -170,18 +199,24 @@ export const useWorkspaceTabsStore = create<WorkspaceTabsState>(() =>
 );
 
 useWorkspaceTabsStore.subscribe((state) => {
-  persistBuckets(state.bySpaceId);
+  schedulePersistBuckets(state.bySpaceId);
 });
+
+const PENDING_SPACE_SWITCH_TTL_MS = 2_000;
 
 interface PendingSpaceSwitch {
   readonly spaceId: SpaceId;
   readonly route: string;
   readonly workspaceMode: string;
+  readonly expiresAt: number;
 }
 
 let pendingSpaceSwitch: PendingSpaceSwitch | null = null;
 
 export function getPendingSpaceSwitch(): PendingSpaceSwitch | null {
+  if (pendingSpaceSwitch !== null && Date.now() > pendingSpaceSwitch.expiresAt) {
+    pendingSpaceSwitch = null;
+  }
   return pendingSpaceSwitch;
 }
 
@@ -239,6 +274,7 @@ export function upsertAndActivateWorkspaceTab(tab: WorkspaceTab): void {
 }
 
 export function activateWorkspaceTab(tabId: string): void {
+  clearPendingSpaceSwitch();
   const spaceId = useSpacesStore.getState().activeSpaceId;
   useWorkspaceTabsStore.setState((state) => {
     const bucket = readBucketForSpace(state, spaceId);
@@ -268,6 +304,7 @@ export function openBrowserTab(input: {
   readonly title?: string | undefined;
   readonly tabId?: string | undefined;
 }): WorkspaceTab {
+  clearPendingSpaceSwitch();
   const trimmedUrl = input.url.trim();
   const normalizedUrl = /^https?:\/\//i.test(trimmedUrl) ? trimmedUrl : `https://${trimmedUrl}`;
   const id = input.tabId ? `browser:${input.tabId}` : `browser:${normalizedUrl}`;
@@ -300,6 +337,50 @@ export function setBrowserTabPreviewId(workspaceTabId: string, previewTabId: str
       tabs: nextBucket.tabs,
       activeTabId: nextBucket.activeTabId,
     };
+  });
+}
+
+export function updateBrowserTabMetadata(
+  workspaceTabId: string,
+  patch: {
+    readonly title?: string | undefined;
+    readonly url?: string | undefined;
+  },
+): void {
+  const nextTitle = patch.title?.trim() || undefined;
+  const nextUrl = patch.url?.trim() || undefined;
+  if (!nextTitle && !nextUrl) return;
+  const activeSpaceId = useSpacesStore.getState().activeSpaceId;
+  useWorkspaceTabsStore.setState((state) => {
+    const spaceIds = [
+      activeSpaceId,
+      ...Object.keys(state.bySpaceId).filter((id) => id !== activeSpaceId),
+    ];
+    for (const spaceId of spaceIds) {
+      const bucket = state.bySpaceId[spaceId];
+      if (!bucket) continue;
+      const index = bucket.tabs.findIndex((entry) => entry.id === workspaceTabId);
+      if (index === -1) continue;
+      const existing = bucket.tabs[index]!;
+      const resolvedTitle = nextTitle ?? existing.title;
+      const resolvedUrl = nextUrl ?? existing.url;
+      if (resolvedTitle === existing.title && resolvedUrl === existing.url) {
+        return state;
+      }
+      const nextTabs = [...bucket.tabs];
+      nextTabs[index] = {
+        ...existing,
+        title: resolvedTitle,
+        ...(resolvedUrl !== undefined ? { url: resolvedUrl } : {}),
+      };
+      const nextBucket: SpaceTabsBucket = { ...bucket, tabs: nextTabs };
+      const isCurrentSpace = spaceId === activeSpaceId;
+      return {
+        bySpaceId: { ...state.bySpaceId, [spaceId]: nextBucket },
+        ...(isCurrentSpace ? { tabs: nextBucket.tabs, activeTabId: nextBucket.activeTabId } : {}),
+      };
+    }
+    return state;
   });
 }
 
@@ -375,15 +456,22 @@ export function switchSpace(
   let targetTab: WorkspaceTab = HOME_TAB;
   useWorkspaceTabsStore.setState((state) => {
     const bucket = state.bySpaceId[nextSpaceId] ?? createDefaultBucket(targetSpace);
-    targetTab = bucket.tabs.find((tab) => tab.id === bucket.activeTabId) ?? HOME_TAB;
+    const savedTab = bucket.tabs.find((tab) => tab.id === bucket.activeTabId) ?? HOME_TAB;
+    const isTargetEnabled =
+      savedTab.workspaceMode === "code" || isWorkspaceModeEnabled(savedTab.workspaceMode);
+    targetTab = isTargetEnabled ? savedTab : HOME_TAB;
+    const resolvedBucket =
+      isTargetEnabled || bucket.activeTabId === HOME_TAB.id
+        ? bucket
+        : { ...bucket, activeTabId: HOME_TAB.id };
     const nextBySpaceId =
-      nextSpaceId in state.bySpaceId
+      nextSpaceId in state.bySpaceId && resolvedBucket === bucket
         ? state.bySpaceId
-        : { ...state.bySpaceId, [nextSpaceId]: bucket };
+        : { ...state.bySpaceId, [nextSpaceId]: resolvedBucket };
     return {
       bySpaceId: nextBySpaceId,
-      tabs: bucket.tabs,
-      activeTabId: bucket.activeTabId,
+      tabs: resolvedBucket.tabs,
+      activeTabId: resolvedBucket.activeTabId,
     };
   });
 
@@ -391,6 +479,7 @@ export function switchSpace(
     spaceId: nextSpaceId,
     route: targetTab.route,
     workspaceMode: targetTab.workspaceMode,
+    expiresAt: Date.now() + PENDING_SPACE_SWITCH_TTL_MS,
   };
 
   startTransition(() => {

@@ -1,3 +1,4 @@
+import { EnvironmentId, ThreadId } from "@t3tools/contracts";
 import { useLocation, useRouter } from "@tanstack/react-router";
 import { T, useGT } from "gt-react";
 import {
@@ -14,6 +15,7 @@ import { useEffect } from "react";
 
 import { isElectron } from "../env";
 import {
+  isWorkspaceModeEnabled,
   openStandaloneAppWindow,
   setWorkspaceMode,
   useExtensionsRegistryState,
@@ -22,7 +24,7 @@ import {
 import { useStartGeneralChat } from "../hooks/useStartGeneralChat";
 import { cn } from "../lib/utils";
 import { useSpacesStore } from "../spacesStore";
-import { useVisibleThreadShells } from "../state/entities";
+import { useThreadShell } from "../state/entities";
 import { COLLAPSED_SIDEBAR_TITLEBAR_INSET_CLASS } from "../workspaceTitlebar";
 import { closeWorkspaceBrowserPreviewTabs } from "./WorkspaceBrowserTabView";
 import {
@@ -59,7 +61,6 @@ export function WorkspaceTabBar() {
   const pathname = useLocation({ select: (location) => location.pathname });
   const workspaceMode = useWorkspaceMode();
   const { installed } = useExtensionsRegistryState();
-  const threads = useVisibleThreadShells();
   const startGeneralChat = useStartGeneralChat();
   const tabs = useWorkspaceTabsStore((state) => state.tabs);
   const activeTabId = useWorkspaceTabsStore((state) => state.activeTabId);
@@ -74,20 +75,22 @@ export function WorkspaceTabBar() {
     )[0];
 
   const threadMatch = pathname.match(/^\/([^/]+)\/([^/]+)$/);
-  const activeThreadTitle = threadMatch
-    ? threads.find(
-        (thread) => thread.environmentId === threadMatch[1] && thread.id === threadMatch[2],
-      )?.title
-    : undefined;
+  const activeThreadRef = threadMatch
+    ? {
+        environmentId: EnvironmentId.make(threadMatch[1]!),
+        threadId: ThreadId.make(threadMatch[2]!),
+      }
+    : null;
+  const activeThreadTitle = useThreadShell(activeThreadRef)?.title;
 
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- Syncs the active route and workspace mode into the top WorkspaceTabBar store.
   useEffect(() => {
     const pending = getPendingSpaceSwitch();
     if (pending !== null) {
       if (
-        pending.spaceId === activeSpaceId &&
-        pathname === pending.route &&
-        workspaceMode === pending.workspaceMode
+        pending.spaceId !== activeSpaceId ||
+        (pending.workspaceMode !== "code" && !isWorkspaceModeEnabled(pending.workspaceMode)) ||
+        (pathname === pending.route && workspaceMode === pending.workspaceMode)
       ) {
         clearPendingSpaceSwitch();
       } else {
@@ -147,6 +150,7 @@ export function WorkspaceTabBar() {
   }, [activeSpaceId, activeThreadTitle, gt, matchingSlot, pathname, workspaceMode]);
 
   const handleSelectTab = (tab: WorkspaceTab) => {
+    clearPendingSpaceSwitch();
     activateWorkspaceTab(tab.id);
     setWorkspaceMode(tab.workspaceMode);
     if (pathname !== tab.route) {

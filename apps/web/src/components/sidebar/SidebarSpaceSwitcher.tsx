@@ -43,7 +43,8 @@ import {
   type SpaceProjectScope,
   type SpaceThreadScope,
 } from "../../spacesStore";
-import { useVisibleThreadShells } from "../../state/entities";
+import { useProjects, useVisibleThreadShells } from "../../state/entities";
+import { useUiStateStore } from "../../uiStateStore";
 import { deleteSpaceTabs, switchSpace } from "../../workspaceTabsStore";
 import { closeWorkspaceBrowserPreviewTabs } from "../WorkspaceBrowserTabView";
 import { Button } from "../ui/button";
@@ -240,6 +241,9 @@ function createDedicatedBrowserProfile(spaceName: string): string {
   return profileId;
 }
 
+const CREATE_BROWSER_PROFILE_VALUE = "__create__";
+const DEFAULT_BROWSER_PROFILE_VALUE = "__default__";
+
 interface SpaceFormState {
   readonly name: string;
   readonly icon: string;
@@ -251,6 +255,11 @@ interface SpaceFormState {
   readonly carryChats: boolean;
   readonly carryBrowserProfile: boolean;
   readonly createSeparateBrowserProfile: boolean;
+  readonly projectScopeKind: "all" | "selected";
+  readonly selectedProjectKeys: readonly string[];
+  readonly threadScopeKind: "all" | "by-space" | "shared";
+  readonly sharedSpaceIds: readonly SpaceId[];
+  readonly browserProfileValue: string;
   readonly appScopeKind: "all" | "selected";
   readonly selectedExtensionIds: readonly string[];
   readonly homeWorkspaceMode: string;
@@ -278,6 +287,13 @@ function buildInitialFormState(
         carryChats: target.threadScope.kind === "shared",
         carryBrowserProfile: target.browserProfileId !== null,
         createSeparateBrowserProfile: false,
+        projectScopeKind: target.projectScope.kind,
+        selectedProjectKeys:
+          target.projectScope.kind === "selected" ? [...target.projectScope.projectKeys] : [],
+        threadScopeKind: target.threadScope.kind,
+        sharedSpaceIds:
+          target.threadScope.kind === "shared" ? [...target.threadScope.spaceIds] : [],
+        browserProfileValue: target.browserProfileId ?? DEFAULT_BROWSER_PROFILE_VALUE,
         appScopeKind: target.appScope.kind,
         selectedExtensionIds:
           target.appScope.kind === "selected" ? [...target.appScope.extensionIds] : [],
@@ -297,6 +313,11 @@ function buildInitialFormState(
     carryChats: false,
     carryBrowserProfile: true,
     createSeparateBrowserProfile: false,
+    projectScopeKind: "selected",
+    selectedProjectKeys: [],
+    threadScopeKind: "by-space",
+    sharedSpaceIds: [],
+    browserProfileValue: DEFAULT_BROWSER_PROFILE_VALUE,
     appScopeKind: "all",
     selectedExtensionIds: [],
     homeWorkspaceMode: "code",
@@ -321,6 +342,10 @@ function SpaceEditorDialogBody({
   const gt = useGT();
   const m = useMessages();
   const isEdit = request.mode === "edit";
+  const projects = useProjects();
+  const activeProjects = projects.filter((project) => project.archivedAt == null);
+  const browserProfiles = resolveBrowserProfiles(getClientSettings().browserProfiles);
+  const otherSpaces = isEdit ? spaces.filter((space) => space.id !== request.spaceId) : [];
   const [form, setForm] = useState<SpaceFormState>(() =>
     buildInitialFormState(request, spaces, activeSpaceId),
   );
@@ -354,6 +379,24 @@ function SpaceEditorDialogBody({
     });
   };
 
+  const toggleProjectKey = (projectKey: string, checked: boolean) => {
+    setForm((current) => {
+      const next = checked
+        ? [...new Set([...current.selectedProjectKeys, projectKey])]
+        : current.selectedProjectKeys.filter((key) => key !== projectKey);
+      return { ...current, selectedProjectKeys: next };
+    });
+  };
+
+  const toggleSharedSpaceId = (spaceId: SpaceId, checked: boolean) => {
+    setForm((current) => {
+      const next = checked
+        ? [...new Set([...current.sharedSpaceIds, spaceId])]
+        : current.sharedSpaceIds.filter((id) => id !== spaceId);
+      return { ...current, sharedSpaceIds: next };
+    });
+  };
+
   const handleSubmit = (event: FormEvent) => {
     event.preventDefault();
     const trimmedName = form.name.trim();
@@ -370,13 +413,38 @@ function SpaceEditorDialogBody({
         : ({ kind: "default" } as const);
 
     if (isEdit) {
+      const editedProjectScope: SpaceProjectScope =
+        form.projectScopeKind === "selected"
+          ? { kind: "selected", projectKeys: [...form.selectedProjectKeys] }
+          : { kind: "all" };
+      const editedThreadScope: SpaceThreadScope =
+        form.threadScopeKind === "shared"
+          ? { kind: "shared", spaceIds: [...form.sharedSpaceIds] }
+          : { kind: form.threadScopeKind };
+      const editedBrowserProfileId =
+        form.browserProfileValue === CREATE_BROWSER_PROFILE_VALUE
+          ? createDedicatedBrowserProfile(trimmedName)
+          : form.browserProfileValue === DEFAULT_BROWSER_PROFILE_VALUE
+            ? null
+            : form.browserProfileValue;
+
       updateSpace(request.spaceId, {
         name: trimmedName,
         icon: form.icon,
         ...(form.accentColor ? { accentColor: form.accentColor } : { accentColor: undefined }),
+        projectScope: editedProjectScope,
         appScope: customAppScope,
+        threadScope: editedThreadScope,
+        browserProfileId: editedBrowserProfileId,
         homeView: resolvedHomeView,
       });
+      if (request.spaceId === activeSpaceId) {
+        useUiStateStore
+          .getState()
+          .setSidebarProjectScopeKeys(
+            editedProjectScope.kind === "selected" ? [...editedProjectScope.projectKeys] : [],
+          );
+      }
       onClose();
       return;
     }
@@ -648,6 +716,155 @@ function SpaceEditorDialogBody({
           </div>
         ) : null}
 
+        {isEdit ? (
+          <div className="flex flex-col gap-3 rounded-lg border border-border/70 bg-muted/20 p-3">
+            <div className="flex flex-col gap-2">
+              <div className="flex items-center justify-between gap-2">
+                <span className="text-xs font-medium text-muted-foreground">
+                  <T>Projects</T>
+                </span>
+                <div className="flex items-center gap-1">
+                  <Button
+                    type="button"
+                    size="xs"
+                    variant={form.projectScopeKind === "all" ? "secondary" : "ghost"}
+                    onClick={() => setForm((current) => ({ ...current, projectScopeKind: "all" }))}
+                  >
+                    <T>All</T>
+                  </Button>
+                  <Button
+                    type="button"
+                    size="xs"
+                    variant={form.projectScopeKind === "selected" ? "secondary" : "ghost"}
+                    onClick={() =>
+                      setForm((current) => ({ ...current, projectScopeKind: "selected" }))
+                    }
+                  >
+                    <T>Selected</T>
+                  </Button>
+                </div>
+              </div>
+              {form.projectScopeKind === "selected" && activeProjects.length > 0 ? (
+                <div className="flex max-h-32 flex-col gap-1.5 overflow-y-auto rounded-lg border border-border/70 p-2">
+                  {activeProjects.map((project) => {
+                    const projectKey = `${project.environmentId}:${project.id}`;
+                    return (
+                      <label
+                        key={projectKey}
+                        className="flex cursor-pointer items-center gap-2 text-xs text-foreground"
+                      >
+                        <Checkbox
+                          checked={form.selectedProjectKeys.includes(projectKey)}
+                          onCheckedChange={(checked) =>
+                            toggleProjectKey(projectKey, Boolean(checked))
+                          }
+                        />
+                        <span className="truncate">{project.title}</span>
+                      </label>
+                    );
+                  })}
+                </div>
+              ) : null}
+            </div>
+
+            <div className="flex flex-col gap-2">
+              <div className="flex items-center justify-between gap-2">
+                <span className="text-xs font-medium text-muted-foreground">
+                  <T>Chats</T>
+                </span>
+                <div className="flex items-center gap-1">
+                  <Button
+                    type="button"
+                    size="xs"
+                    variant={form.threadScopeKind === "all" ? "secondary" : "ghost"}
+                    onClick={() => setForm((current) => ({ ...current, threadScopeKind: "all" }))}
+                  >
+                    <T>All</T>
+                  </Button>
+                  <Button
+                    type="button"
+                    size="xs"
+                    variant={form.threadScopeKind === "by-space" ? "secondary" : "ghost"}
+                    onClick={() =>
+                      setForm((current) => ({ ...current, threadScopeKind: "by-space" }))
+                    }
+                  >
+                    <T>This Space</T>
+                  </Button>
+                  {otherSpaces.length > 0 ? (
+                    <Button
+                      type="button"
+                      size="xs"
+                      variant={form.threadScopeKind === "shared" ? "secondary" : "ghost"}
+                      onClick={() =>
+                        setForm((current) => ({ ...current, threadScopeKind: "shared" }))
+                      }
+                    >
+                      <T>Shared</T>
+                    </Button>
+                  ) : null}
+                </div>
+              </div>
+              {form.threadScopeKind === "shared" && otherSpaces.length > 0 ? (
+                <div className="flex flex-col gap-1.5 rounded-lg border border-border/70 p-2">
+                  {otherSpaces.map((space) => (
+                    <label
+                      key={space.id}
+                      className="flex cursor-pointer items-center gap-2 text-xs text-foreground"
+                    >
+                      <Checkbox
+                        checked={form.sharedSpaceIds.includes(space.id)}
+                        onCheckedChange={(checked) =>
+                          toggleSharedSpaceId(space.id, Boolean(checked))
+                        }
+                      />
+                      <span className="truncate">{space.name}</span>
+                    </label>
+                  ))}
+                </div>
+              ) : null}
+            </div>
+
+            <div className="flex flex-col gap-1.5">
+              <span className="text-xs font-medium text-muted-foreground">
+                <T>Browser profile</T>
+              </span>
+              <Select
+                value={form.browserProfileValue}
+                onValueChange={(value) => {
+                  if (typeof value === "string") {
+                    setForm((current) => ({ ...current, browserProfileValue: value }));
+                  }
+                }}
+              >
+                <SelectTrigger size="sm">
+                  <SelectValue>
+                    {form.browserProfileValue === DEFAULT_BROWSER_PROFILE_VALUE
+                      ? gt`Default (inherit)`
+                      : form.browserProfileValue === CREATE_BROWSER_PROFILE_VALUE
+                        ? gt`Create separate profile`
+                        : (browserProfiles.find((p) => p.id === form.browserProfileValue)?.name ??
+                          form.browserProfileValue)}
+                  </SelectValue>
+                </SelectTrigger>
+                <SelectPopup>
+                  <SelectItem value={DEFAULT_BROWSER_PROFILE_VALUE}>
+                    <T>Default (inherit)</T>
+                  </SelectItem>
+                  {browserProfiles.map((profile) => (
+                    <SelectItem key={profile.id} value={profile.id}>
+                      {profile.name}
+                    </SelectItem>
+                  ))}
+                  <SelectItem value={CREATE_BROWSER_PROFILE_VALUE}>
+                    <T>Create separate profile</T>
+                  </SelectItem>
+                </SelectPopup>
+              </Select>
+            </div>
+          </div>
+        ) : null}
+
         {appOptions.length > 0 && (isEdit || form.dataMode === "standalone" || !form.carryApps) ? (
           <div className="flex flex-col gap-2">
             <div className="flex items-center justify-between gap-2">
@@ -783,9 +1000,11 @@ export function SidebarSpaceSwitcher() {
     });
   };
 
+  const hasMultipleSpaces = spaces.length >= 2;
+
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- Subscribes to horizontal trackpad wheel events on the sidebar container to cycle Spaces.
   useEffect(() => {
-    if (spaces.length < 2) return;
+    if (!hasMultipleSpaces) return;
     const sidebarEl = switcherRef.current?.closest("[data-app-sidebar]");
     if (!(sidebarEl instanceof HTMLElement)) return;
     const handleWheel = (event: WheelEvent) => {
@@ -802,11 +1021,14 @@ export function SidebarSpaceSwitcher() {
       const direction = swipeAccumRef.current > 0 ? 1 : -1;
       swipeAccumRef.current = 0;
       lastSwipeAtRef.current = now;
-      const currentIndex = spaces.findIndex((space) => space.id === activeSpaceId);
+      const { spaces: currentSpaces, activeSpaceId: currentActiveSpaceId } =
+        useSpacesStore.getState();
+      if (currentSpaces.length < 2) return;
+      const currentIndex = currentSpaces.findIndex((space) => space.id === currentActiveSpaceId);
       const baseIndex = currentIndex === -1 ? 0 : currentIndex;
-      const nextIndex = (baseIndex + direction + spaces.length) % spaces.length;
-      const nextSpace = spaces[nextIndex];
-      if (!nextSpace || nextSpace.id === activeSpaceId) return;
+      const nextIndex = (baseIndex + direction + currentSpaces.length) % currentSpaces.length;
+      const nextSpace = currentSpaces[nextIndex];
+      if (!nextSpace || nextSpace.id === currentActiveSpaceId) return;
       switchSpace(nextSpace.id, {
         navigate: (options) => router.navigate(options),
         setWorkspaceMode,
@@ -826,7 +1048,7 @@ export function SidebarSpaceSwitcher() {
         swipeTimerRef.current = null;
       }
     };
-  }, [activeSpaceId, router, spaces]);
+  }, [hasMultipleSpaces, router]);
 
   const handleBubbleContextMenu = (spaceId: SpaceId, event: MouseEvent<HTMLButtonElement>) => {
     event.preventDefault();
@@ -835,8 +1057,26 @@ export function SidebarSpaceSwitcher() {
 
   const handleDeleteSpace = (spaceId: SpaceId) => {
     if (spaceId === DEFAULT_SPACE_ID) return;
+    const targetSpace = spaces.find((space) => space.id === spaceId);
+    const dedicatedProfileId = targetSpace?.browserProfileId?.startsWith("space-")
+      ? targetSpace.browserProfileId
+      : null;
     const wasActive = activeSpaceId === spaceId;
     deleteSpace(spaceId);
+    if (dedicatedProfileId) {
+      const stillReferenced = useSpacesStore
+        .getState()
+        .spaces.some((space) => space.browserProfileId === dedicatedProfileId);
+      if (!stillReferenced) {
+        const existingProfiles = resolveBrowserProfiles(getClientSettings().browserProfiles);
+        const nextProfiles = existingProfiles.filter(
+          (profile) => profile.id !== dedicatedProfileId,
+        );
+        if (nextProfiles.length !== existingProfiles.length) {
+          void persistClientSettingsPatch({ browserProfiles: nextProfiles });
+        }
+      }
+    }
     const orphanedPreviewTabIds = deleteSpaceTabs(spaceId);
     closeWorkspaceBrowserPreviewTabs(orphanedPreviewTabIds);
     if (wasActive) {

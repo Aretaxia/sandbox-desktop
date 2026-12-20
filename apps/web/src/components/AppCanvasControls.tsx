@@ -20,6 +20,7 @@ import {
 import { Button } from "./ui/button";
 import { Popover, PopoverPopup, PopoverTrigger } from "./ui/popover";
 import { SharedTooltipTrigger } from "./ui/shared-tooltip";
+import { toastManager } from "./ui/toast";
 
 export function AppCanvasControls({
   extension,
@@ -50,8 +51,17 @@ export function AppCanvasControls({
         appName: appLabel,
         appUrl: url.toString(),
       });
-    } catch {
-      // Errors are surfaced by desktop IPC logs
+      toastManager.add({
+        type: "success",
+        title: gt`Added to Applications`,
+        description: gt`Created ${{ app: appLabel }}.app in ~/Applications. Drag it onto your Dock.`,
+      });
+    } catch (cause) {
+      toastManager.add({
+        type: "error",
+        title: gt`Could not add to Dock`,
+        description: cause instanceof Error ? cause.message : gt`Failed to create Dock launcher.`,
+      });
     }
   };
 
@@ -101,7 +111,7 @@ export function AppCanvasControls({
   return (
     <div
       data-sandbox-app-controls=""
-      className="pointer-events-none fixed right-3 top-2.5 z-30 flex items-center [-webkit-app-region:no-drag]"
+      className="pointer-events-none absolute right-3 top-3 z-20 flex items-center [-webkit-app-region:no-drag]"
     >
       <div className="pointer-events-auto flex items-center gap-0.5 rounded-full border border-border/75 bg-background/85 px-1.5 py-0.5 shadow-xs backdrop-blur-md">
         {extension ? (

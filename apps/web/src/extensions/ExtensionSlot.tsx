@@ -1,12 +1,13 @@
 import type { ExtensionSlotKind } from "@t3tools/contracts";
 import { T, Var } from "gt-react";
-import { Component, type ErrorInfo, type ReactNode } from "react";
+import { Component, type ErrorInfo, type ReactNode, useSyncExternalStore } from "react";
 
 import {
+  getExtensionSlotEntries,
   type LoadedSlotEntry,
   rollbackExtensionFromHost,
   setWorkspaceMode,
-  useExtensionsRegistryState,
+  subscribeExtensionSlots,
 } from "./extensionRuntime";
 
 interface ExtensionBoundaryProps {
@@ -84,10 +85,11 @@ export function useExtensionSlotEntries(
   kind: ExtensionSlotKind,
   slotId?: string,
 ): ReadonlyArray<LoadedSlotEntry> {
-  const { slots } = useExtensionsRegistryState();
-  return slots
-    .filter((entry) => entry.kind === kind && (slotId === undefined || entry.id === slotId))
-    .toSorted((a, b) => (a.order ?? 100) - (b.order ?? 100));
+  return useSyncExternalStore(
+    subscribeExtensionSlots,
+    () => getExtensionSlotEntries(kind, slotId),
+    () => getExtensionSlotEntries(kind, slotId),
+  );
 }
 
 export function ExtensionSlot({

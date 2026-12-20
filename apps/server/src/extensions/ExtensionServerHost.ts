@@ -388,20 +388,37 @@ const make = Effect.gen(function* () {
     const packageDir = path.join(extensionsRootDir, extId, ext.manifest.version);
     let runtimeEntry = serverEntry;
     if (isSourceExtensionEntry(serverEntry)) {
-      const bundleExit = yield* bundleExtensionServer({
-        path,
-        packageDir,
-        sourceRelativePath: serverEntry,
-        outRelativePath: "dist/server.mjs",
-      }).pipe(Effect.exit);
-      if (Exit.isFailure(bundleExit)) {
-        const message = Cause.pretty(bundleExit.cause);
-        loadErrorsById.set(extId, message);
-        yield* Effect.logWarning(`Failed to bundle server entry for extension "${extId}"`, {
-          extensionId: extId,
-          error: message,
-        });
-        return;
+      const sourcePath = path.resolve(packageDir, serverEntry);
+      const outPath = path.resolve(packageDir, "dist/server.mjs");
+      const [sourceStat, outStat] = yield* Effect.all([
+        fs.stat(sourcePath).pipe(Effect.orElseSucceed(() => null)),
+        fs.stat(outPath).pipe(Effect.orElseSucceed(() => null)),
+      ]);
+      const sourceMtimeMs =
+        sourceStat && Option.isSome(sourceStat.mtime) ? sourceStat.mtime.value.getTime() : null;
+      const outMtimeMs =
+        outStat && Option.isSome(outStat.mtime) ? outStat.mtime.value.getTime() : null;
+      const needsBundle =
+        outStat === null ||
+        sourceMtimeMs === null ||
+        outMtimeMs === null ||
+        outMtimeMs < sourceMtimeMs;
+      if (needsBundle) {
+        const bundleExit = yield* bundleExtensionServer({
+          path,
+          packageDir,
+          sourceRelativePath: serverEntry,
+          outRelativePath: "dist/server.mjs",
+        }).pipe(Effect.exit);
+        if (Exit.isFailure(bundleExit)) {
+          const message = Cause.pretty(bundleExit.cause);
+          loadErrorsById.set(extId, message);
+          yield* Effect.logWarning(`Failed to bundle server entry for extension "${extId}"`, {
+            extensionId: extId,
+            error: message,
+          });
+          return;
+        }
       }
       runtimeEntry = "dist/server.mjs";
     }

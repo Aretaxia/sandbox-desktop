@@ -8,7 +8,11 @@ import { usePrimaryEnvironmentId } from "../state/environments";
 import { previewEnvironment } from "../state/preview";
 import { primaryEnvironmentIdAtom } from "../state/primaryEnvironment";
 import { useAtomCommand } from "../state/use-atom-command";
-import { setBrowserTabPreviewId, type WorkspaceTab } from "../workspaceTabsStore";
+import {
+  setBrowserTabPreviewId,
+  updateBrowserTabMetadata,
+  type WorkspaceTab,
+} from "../workspaceTabsStore";
 import { openPreviewSession } from "./preview/openPreviewSession";
 import { PreviewView } from "./preview/PreviewView";
 
@@ -57,7 +61,29 @@ function WorkspaceBrowserTabSurface({
   const previewState = useThreadPreviewState(threadRef);
   const openPreview = useAtomCommand(previewEnvironment.open, { reportFailure: false });
   const openedKeyRef = useRef<string | null>(null);
-  const hasSession = tab.previewTabId ? Boolean(previewState.sessions[tab.previewTabId]) : false;
+  const session = tab.previewTabId ? previewState.sessions[tab.previewTabId] : undefined;
+  const hasSession = Boolean(session);
+  const navStatus = session?.navStatus;
+  const liveTitle =
+    navStatus && "title" in navStatus && typeof navStatus.title === "string"
+      ? navStatus.title.trim() || undefined
+      : undefined;
+  const liveUrl =
+    navStatus && "url" in navStatus && typeof navStatus.url === "string"
+      ? navStatus.url.trim() || undefined
+      : undefined;
+
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- syncs live preview session title and URL back into the workspace tab bar
+  useEffect(() => {
+    if (!liveTitle && !liveUrl) return;
+    const nextTitle = liveTitle && liveTitle !== tab.title ? liveTitle : undefined;
+    const nextUrl = liveUrl && liveUrl !== tab.url ? liveUrl : undefined;
+    if (!nextTitle && !nextUrl) return;
+    updateBrowserTabMetadata(tab.id, {
+      ...(nextTitle ? { title: nextTitle } : {}),
+      ...(nextUrl ? { url: nextUrl } : {}),
+    });
+  }, [liveTitle, liveUrl, tab.id, tab.title, tab.url]);
 
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- opens a preview browser session once for a workspace browser tab URL
   useEffect(() => {

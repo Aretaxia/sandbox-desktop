@@ -13,8 +13,8 @@ import { useNewThreadHandler } from "../hooks/useHandleNewThread";
 import { useScratchProject } from "../hooks/useScratchProject";
 import { randomUUID } from "../lib/utils";
 import { appAtomRegistry } from "../rpc/atomRegistry";
-import { useProjects } from "../state/entities";
-import { useConnectedEnvironmentIds, usePrimaryEnvironmentId } from "../state/environments";
+import { readProjects } from "../state/entities";
+import { readConnectedEnvironmentIds, usePrimaryEnvironmentId } from "../state/environments";
 import { useEnvironmentQuery } from "../state/query";
 import { serverEnvironment } from "../state/server";
 import { readPreparedConnection } from "../state/session";
@@ -64,8 +64,6 @@ export function ExtensionHostCoordinator() {
   const formatMessage = useMessages();
   const primaryEnvironmentId = usePrimaryEnvironmentId();
   const navigate = useNavigate();
-  const projects = useProjects();
-  const connected = useConnectedEnvironmentIds();
   const handleNewThread = useNewThreadHandler();
   const { scratchEnvironmentId, openScratchProject } = useScratchProject();
   const storageGetCmd = useAtomCommand(serverEnvironment.extensionStorageGet, {
@@ -174,9 +172,10 @@ export function ExtensionHostCoordinator() {
             if (opened !== null) return;
           }
         }
-        const activeProjects = projects.filter((p) => p.archivedAt == null);
+        const activeProjects = readProjects().filter((p) => p.archivedAt == null);
+        const connectedIds = readConnectedEnvironmentIds();
         const preferred =
-          activeProjects.find((p) => connected.includes(p.environmentId)) ?? activeProjects[0];
+          activeProjects.find((p) => connectedIds.includes(p.environmentId)) ?? activeProjects[0];
         if (preferred) {
           await handleNewThread(scopeProjectRef(preferred.environmentId, preferred.id), {
             prompt: fullPrompt,
@@ -185,14 +184,12 @@ export function ExtensionHostCoordinator() {
       },
     });
   }, [
-    connected,
     formatMessage,
     gt,
     handleNewThread,
     navigate,
     openScratchProject,
     primaryEnvironmentId,
-    projects,
     rollbackCmd,
     scratchEnvironmentId,
     storageGetCmd,

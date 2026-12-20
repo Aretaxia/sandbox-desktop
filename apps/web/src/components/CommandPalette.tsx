@@ -139,6 +139,7 @@ import { useAtomCommand } from "../state/use-atom-command";
 import { useOrchestrationCommand } from "../state/use-orchestration-command";
 import { useAtomQueryRunner } from "../state/use-atom-query-runner";
 import { useScratchProject } from "../hooks/useScratchProject";
+import { useStartGeneralChat } from "../hooks/useStartGeneralChat";
 import { useWorkflowEnvironmentIds } from "./workflows/useWorkflowEnvironmentIds";
 import { useStartTriage } from "../hooks/useStartTriage";
 import { pickTriageEnvironment } from "../lib/triageTarget";
@@ -522,6 +523,7 @@ function OpenCommandPaletteDialog(props: {
   const setQuery = (query: string) => dispatchSearch({ type: "query", query });
   const deferredQuery = useDeferredValue(query);
   const isActionsOnly = deferredQuery.startsWith(">");
+  const startGeneralChat = useStartGeneralChat();
   const [highlightedItemValue, setHighlightedItemValue] = useState<string | null>(null);
   const [interactedSearchQuery, setInteractedSearchQuery] = useState<string | null>(null);
   const resultListRef = useRef<LegendListRef | null>(null);
@@ -3088,7 +3090,38 @@ function OpenCommandPaletteDialog(props: {
           },
         ];
 
-  let displayedGroups: CommandPaletteView["groups"] = filteredGroups;
+  const askQuery =
+    currentView === null &&
+    !isActionsOnly &&
+    !isLinkedThreadSearch &&
+    newProjectFlow === null &&
+    addProjectCloneFlow === null &&
+    !isBrowsing &&
+    workspaceFolder === null
+      ? deferredQuery.trim()
+      : "";
+  const askSandboxGroup: CommandPaletteGroup | null = askQuery
+    ? {
+        value: "ask-sandbox",
+        label: gt`Ask Sandbox`,
+        items: [
+          {
+            kind: "action",
+            value: "action:ask-sandbox",
+            searchTerms: ["ask", "sandbox", askQuery],
+            title: gt`Ask Sandbox: ${{ query: askQuery }}`,
+            icon: <BotIcon className={ITEM_ICON_CLASS} />,
+            run: async () => {
+              await startGeneralChat({ prompt: askQuery });
+            },
+          },
+        ],
+      }
+    : null;
+
+  let displayedGroups: CommandPaletteView["groups"] = askSandboxGroup
+    ? [askSandboxGroup, ...filteredGroups]
+    : filteredGroups;
   if (newProjectFlow !== null) {
     displayedGroups = [
       ...(newProjectMachineGroup ? [newProjectMachineGroup] : []),

@@ -249,8 +249,11 @@ let activeScope: ExtensionWorkspaceScope = {
 
 const listeners = new Set<() => void>();
 const modeListeners = new Set<() => void>();
+const slotListeners = new Set<() => void>();
 const scopeListeners = new Set<(scope: ExtensionWorkspaceScope) => void>();
 const modeHandoffs = new Map<WorkspaceModeId, unknown>();
+let cachedSlotsRef: ReadonlyArray<LoadedSlotEntry> = state.slots;
+const slotQueryCache = new Map<string, ReadonlyArray<LoadedSlotEntry>>();
 const inlineModuleResolvers = new Map<string, (mod: SandboxExtensionModule) => void>();
 const contextProviders = new Map<
   string,
@@ -289,6 +292,12 @@ function notifyAll() {
 
 function notifyModeListeners() {
   for (const listener of modeListeners) {
+    listener();
+  }
+}
+
+function notifySlotListeners() {
+  for (const listener of slotListeners) {
     listener();
   }
 }
@@ -463,11 +472,13 @@ export function registerExtensionSlot(
       nextEntry,
     ],
   };
+  notifySlotListeners();
   notifyAll();
   return () => {
     const filtered = state.slots.filter((s) => s !== nextEntry);
     if (filtered.length !== state.slots.length) {
       state = { ...state, slots: filtered };
+      notifySlotListeners();
       notifyAll();
     }
   };
@@ -497,6 +508,7 @@ export function unregisterExtensionContributions(extensionId: string) {
   ) {
     return;
   }
+  const slotsChanged = nextSlots.length !== state.slots.length;
   state = {
     ...state,
     slots: nextSlots,
@@ -507,6 +519,9 @@ export function unregisterExtensionContributions(extensionId: string) {
     appActions: nextAppActions,
     workspaceMode: activeModeBelongsToRemoved ? "code" : state.workspaceMode,
   };
+  if (slotsChanged) {
+    notifySlotListeners();
+  }
   if (activeModeBelongsToRemoved) {
     persistWorkspaceMode("code");
     notifyModeListeners();
@@ -549,18 +564,21 @@ export function getWorkspaceMode(): WorkspaceModeId {
   return state.workspaceMode;
 }
 
+export function isWorkspaceModeEnabled(mode: WorkspaceModeId): boolean {
+  if (mode === "code") return true;
+  return (
+    state.slots.some((s) => s.kind === "workspace-mode" && s.id === mode) ||
+    state.installed.some(
+      (ext) =>
+        ext.enabled &&
+        ext.manifest.slots.some((slot) => slot.kind === "workspace-mode" && slot.id === mode),
+    )
+  );
+}
+
 export function setWorkspaceMode(mode: WorkspaceModeId): void {
-  if (mode !== "code") {
-    const hasEnabledMode =
-      state.slots.some((s) => s.kind === "workspace-mode" && s.id === mode) ||
-      state.installed.some(
-        (ext) =>
-          ext.enabled &&
-          ext.manifest.slots.some((slot) => slot.kind === "workspace-mode" && slot.id === mode),
-      );
-    if (!hasEnabledMode) {
-      return;
-    }
+  if (!isWorkspaceModeEnabled(mode)) {
+    return;
   }
   if (state.workspaceMode === mode) return;
   state = { ...state, workspaceMode: mode };
@@ -581,6 +599,31 @@ export function subscribeWorkspaceMode(listener: () => void): () => void {
   return () => {
     modeListeners.delete(listener);
   };
+}
+
+export function subscribeExtensionSlots(listener: () => void): () => void {
+  slotListeners.add(listener);
+  return () => {
+    slotListeners.delete(listener);
+  };
+}
+
+export function getExtensionSlotEntries(
+  kind: ExtensionSlotKind,
+  slotId?: string,
+): ReadonlyArray<LoadedSlotEntry> {
+  if (cachedSlotsRef !== state.slots) {
+    cachedSlotsRef = state.slots;
+    slotQueryCache.clear();
+  }
+  const cacheKey = slotId === undefined ? kind : `${kind}\0${slotId}`;
+  const cached = slotQueryCache.get(cacheKey);
+  if (cached !== undefined) return cached;
+  const entries = state.slots
+    .filter((entry) => entry.kind === kind && (slotId === undefined || entry.id === slotId))
+    .toSorted((a, b) => (a.order ?? 100) - (b.order ?? 100));
+  slotQueryCache.set(cacheKey, entries);
+  return entries;
 }
 
 export function getExtensionsRegistrySnapshot(): RegistryState {

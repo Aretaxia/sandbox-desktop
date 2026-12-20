@@ -96,8 +96,7 @@ async function importExtensionModuleFromUrl(
   // Same-origin HTTP without bearer headers can load directly as an ES module.
   if (!hasCustomAuthHeader(connection.authHeaders)) {
     try {
-      const cacheBusted = `${assetUrl}${assetUrl.includes("?") ? "&" : "?"}v=${Date.now()}`;
-      const mod = normalizeLoadedModule(await import(/* @vite-ignore */ cacheBusted));
+      const mod = normalizeLoadedModule(await import(/* @vite-ignore */ assetUrl));
       if (mod) return mod;
     } catch {
       // Fall through to authenticated fetch + Blob/inline module loading.

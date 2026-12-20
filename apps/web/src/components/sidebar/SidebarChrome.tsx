@@ -49,7 +49,7 @@ import {
 } from "../../navigationHistory";
 import { hasMcpFailuresAtom } from "../../state/presentation";
 import { primaryServerKeybindingsAtom } from "../../state/server";
-import { cn } from "../../lib/utils";
+import { cn, isMacPlatform } from "../../lib/utils";
 import { useIssuesSupported, usePullRequestsSupported } from "../../state/environments";
 import { T3Wordmark } from "../T3Wordmark";
 import {
@@ -281,6 +281,7 @@ function SidebarSandboxNav() {
 
   const isHomeActive = pathname === "/" && workspaceMode === "code" && standaloneTarget === null;
   const [omniValue, setOmniValue] = useState("");
+  const omniShortcutLabel = isMacPlatform(navigator.platform) ? "⌘K" : "Ctrl+K";
 
   const handleOmniSubmit = (event: FormEvent) => {
     event.preventDefault();
@@ -289,18 +290,29 @@ function SidebarSandboxNav() {
       openCommandPalette();
       return;
     }
+    const isLocalHostTarget =
+      /^(localhost|127\.0\.0\.1|\[::1\])(:\d+)?(\/|$)/i.test(trimmed) ||
+      /^[a-z0-9-]+\.local(:\d+)?(\/|$)/i.test(trimmed);
     const looksLikeUrl =
       /^https?:\/\//i.test(trimmed) ||
-      /^localhost(:\d+)?(\/|$)/i.test(trimmed) ||
-      (/^[a-z0-9-]+(\.[a-z0-9-]+)+(\/.*)?$/i.test(trimmed) && !trimmed.includes(" "));
+      isLocalHostTarget ||
+      (/^[a-z0-9-]+(\.[a-z0-9-]+)+(:\d+)?(\/.*)?$/i.test(trimmed) && !trimmed.includes(" "));
     if (looksLikeUrl) {
-      const url = /^https?:\/\//i.test(trimmed) ? trimmed : `http://${trimmed}`;
+      const url = /^https?:\/\//i.test(trimmed)
+        ? trimmed
+        : `${isLocalHostTarget ? "http" : "https"}://${trimmed}`;
       openBrowserTab({ url });
+      startTransition(() => {
+        setWorkspaceMode("code");
+        if (pathname !== "/" || standaloneTarget !== null) {
+          void navigate({ to: "/" });
+        }
+      });
       setOmniValue("");
       closeMobileSidebar();
       return;
     }
-    openCommandPalette();
+    openCommandPalette({ query: trimmed });
     setOmniValue("");
   };
 
@@ -323,7 +335,7 @@ function SidebarSandboxNav() {
           className="min-w-0 flex-1 bg-transparent text-xs text-sidebar-foreground outline-none placeholder:text-sidebar-muted-foreground/80"
         />
         <kbd className="hidden shrink-0 rounded bg-accent px-1 py-0.5 text-2xs font-medium text-sidebar-muted-foreground sm:inline">
-          ⌘K
+          {omniShortcutLabel}
         </kbd>
       </form>
 
