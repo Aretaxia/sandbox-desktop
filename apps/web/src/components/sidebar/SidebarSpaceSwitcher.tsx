@@ -493,11 +493,14 @@ function SpaceEditorDialogBody({
   };
 
   return (
-    <form onSubmit={handleSubmit}>
-      <DialogHeader>
+    <form
+      onSubmit={handleSubmit}
+      className="flex max-h-[min(85dvh,42rem)] flex-col overflow-hidden"
+    >
+      <DialogHeader className="shrink-0">
         <DialogTitle>{isEdit ? <T>Edit Space</T> : <T>New Space</T>}</DialogTitle>
       </DialogHeader>
-      <DialogPanel>
+      <DialogPanel className="min-h-0 flex-1 overflow-y-auto">
         {!isEdit ? (
           <div className="flex flex-col gap-1.5">
             <span className="text-xs font-medium text-muted-foreground">
@@ -945,7 +948,7 @@ function SpaceEditorDialogBody({
           </div>
         ) : null}
       </DialogPanel>
-      <DialogFooter>
+      <DialogFooter className="shrink-0">
         <Button type="button" size="sm" variant="ghost" onClick={onClose}>
           <T>Cancel</T>
         </Button>
@@ -1097,17 +1100,17 @@ export function SidebarSpaceSwitcher() {
 
   return (
     <>
-      {spaces.length >= 2 ? (
-        <div
-          ref={switcherRef}
-          data-slot="sidebar-space-switcher"
-          className="relative flex shrink-0 items-center gap-1 overflow-x-auto border-t border-sidebar-border/60 px-2 py-1.5 [-webkit-app-region:no-drag] [scrollbar-width:none] [&::-webkit-scrollbar]:hidden"
-        >
-          {swipedSpaceBanner ? (
-            <div className="pointer-events-none absolute bottom-full left-2 z-20 mb-1.5 rounded-md border border-border/70 bg-popover px-2 py-0.5 text-2xs font-medium text-popover-foreground shadow-sm">
-              {swipedSpaceBanner}
-            </div>
-          ) : null}
+      <div
+        ref={switcherRef}
+        data-slot="sidebar-space-switcher"
+        className="relative flex shrink-0 items-center gap-1 border-t border-sidebar-border/60 px-2 py-1.5 [-webkit-app-region:no-drag]"
+      >
+        {swipedSpaceBanner ? (
+          <div className="pointer-events-none absolute bottom-full left-2 z-20 mb-1.5 rounded-md border border-border/70 bg-popover px-2 py-0.5 text-2xs font-medium text-popover-foreground shadow-sm">
+            {swipedSpaceBanner}
+          </div>
+        ) : null}
+        <div className="flex min-w-0 flex-1 items-center gap-0.5 overflow-x-auto [scrollbar-width:none] [&::-webkit-scrollbar]:hidden">
           {spaces.map((space, index) => {
             const isActive = space.id === activeSpaceId;
             const status = !isActive
@@ -1134,14 +1137,14 @@ export function SidebarSpaceSwitcher() {
                     onDoubleClick={() => openEditSpaceDialog(space.id)}
                     onContextMenu={(event) => handleBubbleContextMenu(space.id, event)}
                     className={cn(
-                      "relative inline-flex size-7 shrink-0 cursor-pointer items-center justify-center rounded-lg transition-colors",
+                      "relative inline-flex size-6 shrink-0 cursor-pointer items-center justify-center rounded-md transition-colors",
                       isActive
-                        ? "bg-accent text-accent-foreground ring-2 ring-primary/70"
-                        : "text-sidebar-muted-foreground hover:bg-accent/60 hover:text-sidebar-foreground",
+                        ? "bg-accent text-accent-foreground"
+                        : "text-sidebar-muted-foreground/65 hover:bg-accent/50 hover:text-sidebar-foreground",
                     )}
                     style={
                       isActive && space.accentColor
-                        ? { boxShadow: `0 0 0 2px ${space.accentColor}` }
+                        ? { boxShadow: `inset 0 0 0 1.5px ${space.accentColor}` }
                         : undefined
                     }
                   >
@@ -1160,22 +1163,22 @@ export function SidebarSpaceSwitcher() {
               />
             );
           })}
-          <SharedTooltipTrigger
-            label={gt`New Space`}
-            side="top"
-            render={
-              <button
-                type="button"
-                aria-label={gt`New Space`}
-                onClick={openNewSpaceDialog}
-                className="inline-flex size-7 shrink-0 cursor-pointer items-center justify-center rounded-lg text-sidebar-muted-foreground transition-colors hover:bg-accent/60 hover:text-sidebar-foreground"
-              >
-                <PlusIcon className="size-3.5" />
-              </button>
-            }
-          />
         </div>
-      ) : null}
+        <SharedTooltipTrigger
+          label={gt`New Space`}
+          side="top"
+          render={
+            <button
+              type="button"
+              aria-label={gt`New Space`}
+              onClick={openNewSpaceDialog}
+              className="inline-flex size-6 shrink-0 cursor-pointer items-center justify-center rounded-md text-sidebar-muted-foreground transition-colors hover:bg-accent/60 hover:text-sidebar-foreground"
+            >
+              <PlusIcon className="size-3.5" />
+            </button>
+          }
+        />
+      </div>
 
       <Menu
         open={contextMenu !== null && contextSpace !== null}

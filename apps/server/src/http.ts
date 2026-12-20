@@ -86,6 +86,7 @@ import { allowLongUpload } from "./httpResponseErrorGuard.ts";
 import { requestUrl } from "./requestUrl.ts";
 import * as ExtensionManagerService from "./extensions/ExtensionManagerService.ts";
 import * as ExtensionServerHost from "./extensions/ExtensionServerHost.ts";
+import { handleDevServerHttpRoute } from "./preview/devServerRoutes.ts";
 
 export const EXTENSION_ASSET_ROUTE_PREFIX = "/api/extensions";
 
@@ -1006,9 +1007,31 @@ const handleExtensionAssetRequest = Effect.gen(function* () {
   Effect.orElseSucceed(() => HttpServerResponse.text("Internal Server Error", { status: 500 })),
 );
 
+const handleDevServerRequest = Effect.gen(function* () {
+  const request = yield* HttpServerRequest.HttpServerRequest;
+  const url = HttpServerRequest.toURL(request);
+  if (Option.isNone(url)) {
+    return HttpServerResponse.text("Bad Request", { status: 400 });
+  }
+  const scope =
+    request.method === "GET" ? AuthOrchestrationReadScope : AuthOrchestrationOperateScope;
+  yield* authenticateRawRouteWithScope(scope);
+  const response = yield* handleDevServerHttpRoute(request, url.value.pathname);
+  return response ?? HttpServerResponse.text("Not Found", { status: 404 });
+}).pipe(
+  Effect.catchTags({
+    EnvironmentAuthInvalidError: HttpServerRespondable.toResponse,
+    EnvironmentInternalError: HttpServerRespondable.toResponse,
+    EnvironmentScopeRequiredError: HttpServerRespondable.toResponse,
+  }),
+  Effect.orElseSucceed(() => HttpServerResponse.text("Internal Server Error", { status: 500 })),
+);
+
 export const layerExtensionAssetRoute = Layer.mergeAll(
   HttpRouter.add("GET", `${EXTENSION_ASSET_ROUTE_PREFIX}/*`, handleExtensionAssetRequest),
   HttpRouter.add("POST", `${EXTENSION_ASSET_ROUTE_PREFIX}/*`, handleExtensionAssetRequest),
+  HttpRouter.add("GET", "/api/preview/dev-servers", handleDevServerRequest),
+  HttpRouter.add("POST", "/api/preview/dev-servers/*", handleDevServerRequest),
 );
 
 const decodeBuildManifest = Schema.decodeUnknownEffect(

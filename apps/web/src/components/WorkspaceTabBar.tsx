@@ -26,6 +26,7 @@ import { cn } from "../lib/utils";
 import { useSpacesStore } from "../spacesStore";
 import { useThreadShell } from "../state/entities";
 import { COLLAPSED_SIDEBAR_TITLEBAR_INSET_CLASS } from "../workspaceTitlebar";
+import { DevServersStatusPill } from "./DevServersStatusPill";
 import { closeWorkspaceBrowserPreviewTabs } from "./WorkspaceBrowserTabView";
 import {
   activateWorkspaceTab,
@@ -242,6 +243,9 @@ export function WorkspaceTabBar() {
             <T>New Chat</T>
           </span>
         </button>
+      </div>
+      <div className="ml-auto flex shrink-0 items-center pl-2 [-webkit-app-region:no-drag]">
+        <DevServersStatusPill />
       </div>
     </div>
   );
