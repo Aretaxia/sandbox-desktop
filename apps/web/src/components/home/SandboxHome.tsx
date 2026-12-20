@@ -34,6 +34,12 @@ import {
 } from "../../hooks/useSettings";
 import { cn } from "../../lib/utils";
 import { workspaceAreaProps } from "../../lib/workspaceFocus";
+import {
+  filterWorkspaceModeSlotsForSpace,
+  getActiveSpace,
+  isThreadVisibleInSpace,
+  useSpacesStore,
+} from "../../spacesStore";
 import { useProjects, useVisibleThreadShells } from "../../state/entities";
 import { usePrimaryEnvironmentId } from "../../state/environments";
 import { sortScopedProjectsForSidebar } from "../Sidebar.logic";
@@ -83,7 +89,10 @@ export function SandboxHome() {
   const threads = useVisibleThreadShells();
   const primaryEnvironmentId = usePrimaryEnvironmentId();
   const startGeneralChat = useStartGeneralChat();
-  const workspaceModeSlots = useExtensionSlotEntries("workspace-mode");
+  const activeSpace = useSpacesStore(getActiveSpace);
+  const threadSpaceByKey = useSpacesStore((state) => state.threadSpaceByKey);
+  const allWorkspaceModeSlots = useExtensionSlotEntries("workspace-mode");
+  const workspaceModeSlots = filterWorkspaceModeSlotsForSpace(allWorkspaceModeSlots, activeSpace);
   const homeCardSlots = useExtensionSlotEntries("home-card");
   const { installed } = useExtensionsRegistryState();
   const workspaceExtensionIds = new Set(workspaceModeSlots.map((slot) => slot.extensionId));
@@ -104,7 +113,10 @@ export function SandboxHome() {
       : null;
 
   const recentThreads = [...threads]
-    .filter((thread) => thread.archivedAt == null)
+    .filter(
+      (thread) =>
+        thread.archivedAt == null && isThreadVisibleInSpace(thread, activeSpace, threadSpaceByKey),
+    )
     .sort((left, right) => right.updatedAt.localeCompare(left.updatedAt))
     .slice(0, 4);
 

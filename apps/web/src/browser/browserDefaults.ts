@@ -13,6 +13,7 @@ import {
   getClientSettings,
   useClientSettings,
 } from "~/hooks/useSettings";
+import { getActiveSpace, useSpacesStore } from "~/spacesStore";
 
 import { resolveResponsiveBrowserViewportSize } from "./browserViewportLayout";
 
@@ -25,15 +26,19 @@ export interface BrowserDefaults {
   readonly profileId: string;
 }
 
-const toBrowserDefaults = (settings: {
-  readonly browserDefaultViewport: PreviewViewportSetting;
-  readonly browserDefaultZoomFactor: PreviewZoomFactor;
-  readonly browserDefaultAppearance: PreviewAppearancePreference;
-  readonly browserAutoShowFloatingPreview: boolean;
-  readonly browserProfiles: ReadonlyArray<BrowserProfile>;
-  readonly browserDefaultProfileId: string;
-}): BrowserDefaults => {
+const toBrowserDefaults = (
+  settings: {
+    readonly browserDefaultViewport: PreviewViewportSetting;
+    readonly browserDefaultZoomFactor: PreviewZoomFactor;
+    readonly browserDefaultAppearance: PreviewAppearancePreference;
+    readonly browserAutoShowFloatingPreview: boolean;
+    readonly browserProfiles: ReadonlyArray<BrowserProfile>;
+    readonly browserDefaultProfileId: string;
+  },
+  spaceBrowserProfileId: string | null = null,
+): BrowserDefaults => {
   const profiles = resolveBrowserProfiles(settings.browserProfiles);
+  const preferredProfileId = spaceBrowserProfileId ?? settings.browserDefaultProfileId;
   return {
     viewport: settings.browserDefaultViewport,
     zoomFactor: settings.browserDefaultZoomFactor,
@@ -41,15 +46,13 @@ const toBrowserDefaults = (settings: {
     autoShowFloatingPreview: settings.browserAutoShowFloatingPreview,
     profiles,
     profileId:
-      profiles.find(
-        (profile) =>
-          profile.id === settings.browserDefaultProfileId && profile.kind !== "incognito",
-      )?.id ?? DEFAULT_BROWSER_PROFILE_ID,
+      profiles.find((profile) => profile.id === preferredProfileId && profile.kind !== "incognito")
+        ?.id ?? DEFAULT_BROWSER_PROFILE_ID,
   };
 };
 
 export function getBrowserDefaults(): BrowserDefaults {
-  return toBrowserDefaults(getClientSettings());
+  return toBrowserDefaults(getClientSettings(), getActiveSpace().browserProfileId);
 }
 
 /** New tabs retain their initial defaults, so wait for settings hydration. Read failures reject. */
@@ -59,7 +62,15 @@ export async function resolveBrowserDefaults(): Promise<BrowserDefaults> {
 }
 
 export function useBrowserDefaults(): BrowserDefaults {
-  return useClientSettings(toBrowserDefaults);
+  const spaceBrowserProfileId = useSpacesStore((state) => getActiveSpace(state).browserProfileId);
+  const baseDefaults = useClientSettings(toBrowserDefaults);
+  if (spaceBrowserProfileId === null) return baseDefaults;
+  const resolvedProfileId =
+    baseDefaults.profiles.find(
+      (profile) => profile.id === spaceBrowserProfileId && profile.kind !== "incognito",
+    )?.id ?? baseDefaults.profileId;
+  if (resolvedProfileId === baseDefaults.profileId) return baseDefaults;
+  return { ...baseDefaults, profileId: resolvedProfileId };
 }
 
 export function browserDefaultTabState(defaults: BrowserDefaults): DesktopPreviewTabDefaults {

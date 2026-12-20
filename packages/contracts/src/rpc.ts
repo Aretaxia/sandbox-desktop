@@ -519,6 +519,10 @@ import {
 import { VcsError } from "./vcs.ts";
 import { Project, ProjectMutation, ProjectMutationError } from "./project.ts";
 import {
+  AppActionInvokeResponseInput,
+  AppActionsConnectInput,
+  AppActionsStreamEvent,
+  AppActionsSyncInput,
   ExtensionInstallInput,
   ExtensionInstallResult,
   ExtensionOperationError,
@@ -822,6 +826,9 @@ export const WS_METHODS = {
   extensionsStorageGet: "extensions.storageGet",
   extensionsStorageSet: "extensions.storageSet",
   subscribeExtensions: "subscribeExtensions",
+  appActionsConnect: "appActions.connect",
+  appActionsSync: "appActions.sync",
+  appActionsRespond: "appActions.respond",
 } as const;
 
 const WsServerUpsertKeybindingRpc = Rpc.make(WS_METHODS.serverUpsertKeybinding, {
@@ -1276,6 +1283,25 @@ const WsSubscribeExtensionsRpc = Rpc.make(WS_METHODS.subscribeExtensions, {
   success: ExtensionsListResult,
   error: EnvironmentAuthorizationError,
   stream: true,
+});
+
+const WsAppActionsConnectRpc = Rpc.make(WS_METHODS.appActionsConnect, {
+  payload: AppActionsConnectInput,
+  success: AppActionsStreamEvent,
+  error: EnvironmentAuthorizationError,
+  stream: true,
+});
+
+const WsAppActionsSyncRpc = Rpc.make(WS_METHODS.appActionsSync, {
+  payload: AppActionsSyncInput,
+  success: Schema.Void,
+  error: EnvironmentAuthorizationError,
+});
+
+const WsAppActionsRespondRpc = Rpc.make(WS_METHODS.appActionsRespond, {
+  payload: AppActionInvokeResponseInput,
+  success: Schema.Void,
+  error: EnvironmentAuthorizationError,
 });
 
 const WsServerSearchAcpRegistryRpc = Rpc.make(WS_METHODS.serverSearchAcpRegistry, {
@@ -3060,6 +3086,9 @@ export const WsRpcGroup = RpcGroup.make(
   WsExtensionsStorageGetRpc,
   WsExtensionsStorageSetRpc,
   WsSubscribeExtensionsRpc,
+  WsAppActionsConnectRpc,
+  WsAppActionsSyncRpc,
+  WsAppActionsRespondRpc,
   WsOrchestrationV2DispatchCommandRpc,
   WsOrchestrationV2GetWorkflowScriptRpc,
   WsOrchestrationV2GetNativeChildWorkRpc,

@@ -62,6 +62,7 @@ import { VcsStatusBroadcaster } from "../vcs/VcsStatusBroadcaster.ts";
 import { buildCodexAdditionalContext } from "./CodexDeveloperInstructions.ts";
 import { DocumentText } from "./DocumentText.ts";
 import { EnvironmentThemeService } from "../environmentTheme.ts";
+import { AppActionBridge } from "../extensions/AppActionBridge.ts";
 import { ExtensionManagerService } from "../extensions/ExtensionManagerService.ts";
 import { ShellCustomizationService } from "../shellCustomization.ts";
 import { ProviderRegistry } from "./ProviderRegistry.ts";
@@ -78,6 +79,7 @@ const toolHandlerServices = Layer.mergeAll(
     isExtensionEnabled: () => false,
     isToolEnabled: () => true,
   }),
+  Layer.mock(AppActionBridge)({}),
   Layer.mock(ShellCustomizationService)({}),
   Layer.mock(GitVcsDriver)({}),
   Layer.mock(GitWorkflowService)({}),

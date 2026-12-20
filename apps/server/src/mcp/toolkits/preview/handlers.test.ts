@@ -25,6 +25,7 @@ import * as McpInvocationContext from "../../McpInvocationContext.ts";
 import * as McpToolAccess from "../../McpToolAccess.ts";
 import { liveThreadsLayer } from "../../McpToolAccess.testkit.ts";
 import * as PreviewAutomationBroker from "../../PreviewAutomationBroker.ts";
+import * as ServerBrowserPage from "../../../preview/ServerBrowserPage.ts";
 import { claimPreviewRecording, layerStandard } from "./handlers.ts";
 import { PreviewStandardToolkit } from "./tools.ts";
 
@@ -104,6 +105,137 @@ it.effect("preview_open navigates the opened tab to a dev server in one tool cal
     expect(requests[1]?.tabIdExplicit).toBe(true);
   }).pipe(withPreviewScope),
 );
+
+describe("preview_batch", () => {
+  it.effect("validates steps and dispatches a single batch request", () =>
+    Effect.gen(function* () {
+      const scope = yield* McpInvocationContext.McpInvocationContext;
+      const broker = yield* PreviewAutomationBroker.PreviewAutomationBroker;
+      const connected = yield* Deferred.make<void>();
+      const requests: PreviewAutomationRequest[] = [];
+      const batchResult = {
+        completed: 2,
+        total: 2,
+        failedIndex: null,
+        error: null,
+        results: [
+          { index: 0, action: "click", ok: true, durationMs: 4 },
+          { index: 1, action: "paste", ok: true, durationMs: 2 },
+        ],
+        totalDurationMs: 6,
+      };
+      const events = yield* broker.connect({
+        clientId: "client-batch",
+        environmentId: scope.environmentId,
+        supportedOperations: ["status", "batch"],
+      });
+      yield* Stream.runForEach(events, (event) => {
+        if (event.type === "connected") return Deferred.succeed(connected, undefined);
+        requests.push(event.request);
+        return broker.respond({
+          clientId: "client-batch",
+          connectionId: event.connectionId,
+          requestId: event.request.requestId,
+          ok: true,
+          result:
+            event.request.operation === "status"
+              ? {
+                  available: true,
+                  visible: true,
+                  tabId: null,
+                  url: null,
+                  title: null,
+                  loading: false,
+                }
+              : batchResult,
+        });
+      }).pipe(Effect.forkScoped);
+      yield* Deferred.await(connected);
+      const toolkit = yield* PreviewStandardToolkit.pipe(
+        Effect.provide(McpToolAccess.HandlersLayer.layer(layerStandard)),
+      );
+
+      const invalid = yield* toolkit
+        .handle("preview_batch", {
+          steps: [{ action: "press" }],
+        })
+        .pipe(Stream.unwrap, Stream.runCollect, Effect.result);
+      expect(invalid._tag).toBe("Failure");
+      expect(requests).toHaveLength(0);
+
+      const results = yield* toolkit
+        .handle("preview_batch", {
+          steps: [
+            { action: "click", locator: "button >> nth=0" },
+            { action: "paste", text: "A\tB\n1\t2" },
+          ],
+        })
+        .pipe(Stream.unwrap, Stream.runCollect);
+      expect(results.at(-1)?.result).toEqual(batchResult);
+      const batchRequest = requests.find((r) => r.operation === "batch");
+      expect(batchRequest?.input).toEqual({
+        steps: [
+          { action: "click", locator: "button >> nth=0" },
+          { action: "paste", text: "A\tB\n1\t2" },
+        ],
+      });
+    }).pipe(withPreviewScope),
+  );
+
+  it("executes steps sequentially and honors stopOnError", async () => {
+    const executed: string[] = [];
+    const stopped = await ServerBrowserPage.runBatchSteps(
+      {
+        steps: [
+          { action: "click", locator: "#a" },
+          { action: "paste", text: "hello" },
+          { action: "press", key: "Enter" },
+        ],
+      },
+      Number.MAX_SAFE_INTEGER,
+      {
+        runStep: async (step) => {
+          executed.push(step.action);
+          if (step.action === "paste") throw new Error("paste failed");
+        },
+      },
+    );
+    expect(executed).toEqual(["click", "paste"]);
+    expect(stopped.completed).toBe(1);
+    expect(stopped.total).toBe(3);
+    expect(stopped.failedIndex).toBe(1);
+    expect(stopped.error).toBe("paste failed");
+    expect(stopped.results).toHaveLength(2);
+    expect(stopped.results[0]?.ok).toBe(true);
+    expect(stopped.results[1]?.ok).toBe(false);
+
+    const continuedSteps: string[] = [];
+    const continued = await ServerBrowserPage.runBatchSteps(
+      {
+        steps: [
+          { action: "click", locator: "#a" },
+          { action: "paste", text: "hello" },
+          { action: "press", key: "Enter" },
+        ],
+        stopOnError: false,
+      },
+      Number.MAX_SAFE_INTEGER,
+      {
+        runStep: async (step) => {
+          continuedSteps.push(step.action);
+          if (step.action === "paste") throw new Error("paste failed");
+        },
+      },
+    );
+    expect(continuedSteps).toEqual(["click", "paste", "press"]);
+    expect(continued.completed).toBe(2);
+    expect(continued.total).toBe(3);
+    expect(continued.failedIndex).toBe(1);
+    expect(continued.error).toBe("paste failed");
+    expect(continued.results).toHaveLength(3);
+    expect(continued.results[2]?.ok).toBe(true);
+  });
+});
 
 describe("claimPreviewRecording", () => {
   it.effect("overlapping and repeated claims return the same retained recording", () =>

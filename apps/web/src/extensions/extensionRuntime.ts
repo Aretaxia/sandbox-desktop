@@ -4,7 +4,7 @@ import * as ReactDOM from "react-dom";
 import * as ReactJSXRuntime from "react/jsx-runtime";
 import { useSyncExternalStore } from "react";
 
-import { ServerBrowserSurface } from "../browser/ServerBrowserSurface";
+import { ExtensionPreviewSurface } from "../browser/ExtensionPreviewSurface";
 import { Button } from "../components/ui/button";
 import { cn } from "../lib/utils";
 
@@ -116,12 +116,33 @@ export interface SandboxExtensionWorkspace {
 }
 
 export interface SandboxExtensionPreview {
-  readonly Surface: typeof ServerBrowserSurface;
+  readonly Surface: typeof ExtensionPreviewSurface;
 }
 
 export interface SandboxExtensionUi {
   readonly Button: typeof Button;
   readonly cn: typeof cn;
+}
+
+export interface ExtensionAppAction {
+  readonly id: string;
+  readonly title: string;
+  readonly description: string;
+  readonly inputSchema?: Record<string, unknown> | undefined;
+  readonly run: (input: unknown) => unknown | Promise<unknown>;
+}
+
+export interface RegisteredAppAction extends ExtensionAppAction {
+  readonly extensionId: string;
+  readonly qualifiedId: string;
+}
+
+export type AppActionInvocationResult =
+  | { readonly ok: true; readonly result: unknown; readonly durationMs: number }
+  | { readonly ok: false; readonly error: string; readonly durationMs: number };
+
+export interface SandboxExtensionActions {
+  readonly register: (action: ExtensionAppAction) => () => void;
 }
 
 export interface SandboxExtensionSdk {
@@ -157,6 +178,7 @@ export interface SandboxExtensionSdk {
   }) => void;
   readonly storage: SandboxExtensionStorage;
   readonly agent: SandboxExtensionAgentBridge;
+  readonly actions?: SandboxExtensionActions | undefined;
 }
 
 export interface SandboxExtensionModule {
@@ -203,6 +225,7 @@ interface RegistryState {
   mentionSources: ReadonlyArray<ExtensionMentionSource>;
   artifactActions: ReadonlyArray<ExtensionArtifactAction>;
   previewToolbarActions: ReadonlyArray<ExtensionPreviewToolbarAction>;
+  appActions: ReadonlyArray<RegisteredAppAction>;
 }
 
 let state: RegistryState = {
@@ -214,6 +237,7 @@ let state: RegistryState = {
   mentionSources: [],
   artifactActions: [],
   previewToolbarActions: [],
+  appActions: [],
 };
 
 let activeScope: ExtensionWorkspaceScope = {
@@ -457,6 +481,7 @@ export function unregisterExtensionContributions(extensionId: string) {
   const nextPreviewActions = state.previewToolbarActions.filter(
     (p) => p.extensionId !== extensionId,
   );
+  const nextAppActions = state.appActions.filter((a) => a.extensionId !== extensionId);
   const activeModeBelongsToRemoved = state.slots.some(
     (s) =>
       s.extensionId === extensionId && s.kind === "workspace-mode" && s.id === state.workspaceMode,
@@ -467,6 +492,7 @@ export function unregisterExtensionContributions(extensionId: string) {
     nextMentions.length === state.mentionSources.length &&
     nextArtifacts.length === state.artifactActions.length &&
     nextPreviewActions.length === state.previewToolbarActions.length &&
+    nextAppActions.length === state.appActions.length &&
     !activeModeBelongsToRemoved
   ) {
     return;
@@ -478,6 +504,7 @@ export function unregisterExtensionContributions(extensionId: string) {
     mentionSources: nextMentions,
     artifactActions: nextArtifacts,
     previewToolbarActions: nextPreviewActions,
+    appActions: nextAppActions,
     workspaceMode: activeModeBelongsToRemoved ? "code" : state.workspaceMode,
   };
   if (activeModeBelongsToRemoved) {
@@ -690,6 +717,63 @@ export function useExtensionPreviewToolbarActions(): ReadonlyArray<ExtensionPrev
   return useExtensionsRegistryState().previewToolbarActions;
 }
 
+export function registerExtensionAppAction(
+  extensionId: string,
+  action: ExtensionAppAction,
+): () => void {
+  const qualifiedId = `${extensionId}:${action.id}`;
+  const entry: RegisteredAppAction = {
+    ...action,
+    extensionId,
+    qualifiedId,
+  };
+  state = {
+    ...state,
+    appActions: [...state.appActions.filter((a) => a.qualifiedId !== qualifiedId), entry],
+  };
+  notifyAll();
+  return () => {
+    const filtered = state.appActions.filter((a) => a !== entry);
+    if (filtered.length !== state.appActions.length) {
+      state = { ...state, appActions: filtered };
+      notifyAll();
+    }
+  };
+}
+
+export function listRegisteredAppActions(): ReadonlyArray<RegisteredAppAction> {
+  return state.appActions;
+}
+
+export async function invokeAppAction(
+  qualifiedId: string,
+  input?: unknown,
+): Promise<AppActionInvocationResult> {
+  const startedAt = performance.now();
+  const entry = state.appActions.find((a) => a.qualifiedId === qualifiedId);
+  if (!entry) {
+    return {
+      ok: false,
+      error: `app_action_not_registered:${qualifiedId}`,
+      durationMs: Math.round(performance.now() - startedAt),
+    };
+  }
+  try {
+    const result = await entry.run(input);
+    return {
+      ok: true,
+      result,
+      durationMs: Math.round(performance.now() - startedAt),
+    };
+  } catch (cause) {
+    return {
+      ok: false,
+      error: cause instanceof Error ? cause.message : String(cause),
+      durationMs: Math.round(performance.now() - startedAt),
+    };
+  }
+}
+
 export function createExtensionSdk(extensionId: string): SandboxExtensionSdk {
   installExtensionRuntimeGlobal();
   const buildServerUrl = (subPath: string, query?: Record<string, string>) => {
@@ -707,7 +791,7 @@ export function createExtensionSdk(extensionId: string): SandboxExtensionSdk {
       cn,
     },
     preview: {
-      Surface: ServerBrowserSurface,
+      Surface: ExtensionPreviewSurface,
     },
     registerSlot: (entry) => registerExtensionSlot(extensionId, entry),
     registerHostHook: (hookId, run) => registerHostHook(extensionId, hookId, run),
@@ -826,6 +910,9 @@ export function createExtensionSdk(extensionId: string): SandboxExtensionSdk {
           }
         };
       },
+    },
+    actions: {
+      register: (action) => registerExtensionAppAction(extensionId, action),
     },
   };
 }

@@ -330,6 +330,72 @@ export const ExtensionStorageSetResult = Schema.Struct({
 });
 export type ExtensionStorageSetResult = typeof ExtensionStorageSetResult.Type;
 
+export const AppActionSummary = Schema.Struct({
+  qualifiedId: TrimmedNonEmptyString.check(Schema.isMaxLength(256)),
+  id: TrimmedNonEmptyString.check(Schema.isMaxLength(128)),
+  extensionId: ExtensionId,
+  title: Schema.String,
+  description: Schema.String,
+  inputSchema: Schema.optionalKey(Schema.Record(Schema.String, Schema.Unknown)),
+});
+export type AppActionSummary = typeof AppActionSummary.Type;
+
+export const AppActionInvokeInput = Schema.Struct({
+  qualifiedId: TrimmedNonEmptyString.check(Schema.isMaxLength(256)),
+  input: Schema.optionalKey(Schema.Unknown),
+  timeoutMs: Schema.optionalKey(
+    Schema.Int.check(Schema.isGreaterThan(0), Schema.isLessThanOrEqualTo(60_000)),
+  ),
+});
+export type AppActionInvokeInput = typeof AppActionInvokeInput.Type;
+
+export const AppActionInvokeResult = Schema.Struct({
+  ok: Schema.Boolean,
+  result: Schema.optionalKey(Schema.Unknown),
+  error: Schema.optionalKey(Schema.String),
+  durationMs: Schema.Number,
+});
+export type AppActionInvokeResult = typeof AppActionInvokeResult.Type;
+
+export const AppActionsConnectInput = Schema.Struct({
+  clientId: TrimmedNonEmptyString.check(Schema.isMaxLength(128)),
+  actions: Schema.Array(AppActionSummary).check(Schema.isMaxLength(256)),
+});
+export type AppActionsConnectInput = typeof AppActionsConnectInput.Type;
+
+export const AppActionsSyncInput = Schema.Struct({
+  clientId: TrimmedNonEmptyString.check(Schema.isMaxLength(128)),
+  connectionId: TrimmedNonEmptyString.check(Schema.isMaxLength(128)),
+  actions: Schema.Array(AppActionSummary).check(Schema.isMaxLength(256)),
+});
+export type AppActionsSyncInput = typeof AppActionsSyncInput.Type;
+
+export const AppActionInvokeResponseInput = Schema.Struct({
+  clientId: TrimmedNonEmptyString.check(Schema.isMaxLength(128)),
+  connectionId: TrimmedNonEmptyString.check(Schema.isMaxLength(128)),
+  requestId: TrimmedNonEmptyString.check(Schema.isMaxLength(128)),
+  ok: Schema.Boolean,
+  result: Schema.optionalKey(Schema.Unknown),
+  error: Schema.optionalKey(Schema.String),
+  durationMs: Schema.Number,
+});
+export type AppActionInvokeResponseInput = typeof AppActionInvokeResponseInput.Type;
+
+export const AppActionsStreamEvent = Schema.Union([
+  Schema.Struct({
+    type: Schema.Literal("connected"),
+    connectionId: TrimmedNonEmptyString,
+  }),
+  Schema.Struct({
+    type: Schema.Literal("invoke"),
+    connectionId: TrimmedNonEmptyString,
+    requestId: TrimmedNonEmptyString,
+    qualifiedId: TrimmedNonEmptyString,
+    input: Schema.optionalKey(Schema.Unknown),
+  }),
+]);
+export type AppActionsStreamEvent = typeof AppActionsStreamEvent.Type;
+
 export const ExtensionOperationErrorReason = Schema.Literals([
   "invalid_source",
   "invalid_manifest",

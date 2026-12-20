@@ -3,12 +3,17 @@
 import {
   type BrowserRecordingFrameRate,
   PROVIDER_SEND_TURN_MAX_FILE_BYTES,
+  type PreviewAutomationBatchInput,
+  type PreviewAutomationBatchResult,
+  type PreviewAutomationBatchStep,
+  type PreviewAutomationBatchStepResult,
   type PreviewAutomationClickInput,
   type PreviewAutomationConsoleEntry,
   type PreviewAutomationDragInput,
   type PreviewAutomationEvaluateInput,
   type PreviewAutomationHoverInput,
   type PreviewAutomationNetworkEntry,
+  type PreviewAutomationPasteInput,
   type PreviewAutomationPressInput,
   type PreviewAutomationScrollInput,
   type PreviewAutomationSelectInput,
@@ -1112,6 +1117,107 @@ export const type = async (page: Page, input: PreviewAutomationTypeInput) => {
     await page.keyboard.press("Delete");
   }
   await typeKeys(page, input.text, timeoutMs, deadline);
+};
+
+const writeClipboardScript = (text: string) =>
+  `(async () => {
+    const cb = globalThis.navigator && globalThis.navigator.clipboard;
+    if (!cb || typeof cb.writeText !== "function") return false;
+    try {
+      await cb.writeText(${JSON.stringify(text)});
+      return true;
+    } catch {
+      return false;
+    }
+  })()`;
+
+export const paste = async (page: Page, cdp: CDPSession, input: PreviewAutomationPasteInput) => {
+  const timeoutMs = input.timeoutMs ?? DEFAULT_TIMEOUT_MS;
+  const deadline = Date.now() + timeoutMs;
+  const remaining = () => Math.max(1, deadline - Date.now());
+  const locator = targetLocator(page, input);
+  if (locator !== null) {
+    const focused = await locator
+      .evaluate(focusTextTarget, undefined, { timeout: remaining() })
+      .catch(() => false);
+    if (focused !== true) {
+      await locator.click({ timeout: remaining() });
+    }
+  }
+  if (input.clear) {
+    await page.keyboard.press("ControlOrMeta+A");
+    await page.keyboard.press("Delete");
+  }
+  if (input.text.length === 0) return;
+  const clipboardWritten = await pageAnswer(
+    page.evaluate(writeClipboardScript(input.text)).catch(() => false),
+    Math.min(500, remaining()),
+  ).catch(() => false);
+  if (clipboardWritten === true) {
+    await page.keyboard.press("ControlOrMeta+V");
+    return;
+  }
+  await cdp.send("Input.insertText", { text: input.text });
+};
+
+export interface BatchStepExecutor {
+  readonly runStep: (step: PreviewAutomationBatchStep, stepTimeoutMs: number) => Promise<void>;
+}
+
+export const runBatchSteps = async (
+  input: PreviewAutomationBatchInput,
+  deadlineMs: number,
+  executor: BatchStepExecutor,
+): Promise<PreviewAutomationBatchResult> => {
+  const stopOnError = input.stopOnError ?? true;
+  const batchStart = performance.now();
+  const results: Array<PreviewAutomationBatchStepResult> = [];
+  let completed = 0;
+  let failedIndex: number | null = null;
+  let firstError: string | null = null;
+
+  for (let index = 0; index < input.steps.length; index += 1) {
+    const step = input.steps[index]!;
+    const stepStart = performance.now();
+    const remainingMs = Math.max(1, Math.floor(deadlineMs - stepStart));
+    const stepTimeoutMs =
+      step.timeoutMs === undefined ? remainingMs : Math.min(step.timeoutMs, remainingMs);
+    try {
+      await executor.runStep(step, stepTimeoutMs);
+      completed += 1;
+      results.push({
+        index,
+        action: step.action,
+        ok: true,
+        durationMs: Math.round(performance.now() - stepStart),
+      });
+    } catch (cause) {
+      const errorMessage = toOperationError(cause, stepTimeoutMs).message;
+      if (failedIndex === null) {
+        failedIndex = index;
+        firstError = errorMessage;
+      }
+      results.push({
+        index,
+        action: step.action,
+        ok: false,
+        error: errorMessage,
+        durationMs: Math.round(performance.now() - stepStart),
+      });
+      if (stopOnError || isBrowserControlInterrupted(cause)) {
+        break;
+      }
+    }
+  }
+
+  return {
+    completed,
+    total: input.steps.length,
+    failedIndex,
+    error: firstError,
+    results,
+    totalDurationMs: Math.round(performance.now() - batchStart),
+  };
 };
 
 export const hover = async (

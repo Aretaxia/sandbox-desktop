@@ -18,6 +18,7 @@ import {
   PreviewViewportSetting as PreviewViewportSettingSchema,
   PROVIDER_SEND_TURN_MAX_FILE_BYTES,
   type PreviewAutomationActionEvent,
+  type PreviewAutomationBatchInput,
   type PreviewAutomationClickInput,
   type PreviewAutomationDialogInput,
   type PreviewAutomationConsoleEntry,
@@ -28,6 +29,7 @@ import {
   type PreviewAutomationNavigateInput,
   type PreviewAutomationNetworkEntry,
   type PreviewAutomationOpenInput,
+  type PreviewAutomationPasteInput,
   type PreviewAutomationPressInput,
   type PreviewAutomationRequest,
   type PreviewAutomationResizeInput,
@@ -96,6 +98,7 @@ import * as ServerBrowserPage from "./ServerBrowserPage.ts";
 import * as PreviewBrowser from "./PreviewBrowser.ts";
 import * as PreviewBrowserHost from "./PreviewBrowserHost.ts";
 import { presentAsChrome, ServerBrowserContexts } from "./ServerBrowserContexts.ts";
+import { ActionMemory } from "./ActionMemory.ts";
 import { BrowserControlInterrupted, SessionControl } from "./SessionControl.ts";
 import { installPdfDocumentNavigation, isPdfAssetUrl } from "./PdfDocumentNavigation.ts";
 
@@ -289,6 +292,9 @@ export class ServerBrowserTabNotFoundError extends Schema.TaggedError<ServerBrow
 }
 
 const isTabNotFound = Schema.is(ServerBrowserTabNotFoundError);
+const isBrowserControlInterrupted = Schema.is(BrowserControlInterrupted);
+const isEphemeralAriaRef = (locator: string | undefined) =>
+  locator !== undefined && /(?:^|>>)\s*\*?aria-ref\s*=/i.test(locator);
 const isHostSetupError = Schema.is(
   Schema.Union([
     PreviewBrowserHost.PreviewBrowserSandboxError,
@@ -777,6 +783,7 @@ const make = Effect.gen(function* () {
   const launchersDir = NodePath.join(config.stateDir, "server-browser", "launchers");
 
   const tabs = new Map<string, ServerTab>();
+  const actionMemory = new ActionMemory();
   const pendingTabs = new Map<
     string,
     { readonly agentId: string | null; promise?: Promise<ServerTab> }
@@ -2467,6 +2474,7 @@ const make = Effect.gen(function* () {
           ).then((title) => title || null),
     ]);
     const visible = isVisible(tab);
+    const learnedTargets = statusUrl ? actionMemory.listForUrl(statusUrl) : [];
     return {
       available: true,
       visible,
@@ -2507,6 +2515,7 @@ const make = Effect.gen(function* () {
         url,
         completedAt,
       })),
+      ...(learnedTargets.length > 0 ? { learnedTargets } : {}),
     };
   };
 
@@ -2891,6 +2900,37 @@ const make = Effect.gen(function* () {
       void show("click");
       await sleepUntil(Date.now() + AGENT_CURSOR_CLICK_LEAD_MS);
     };
+
+  const rememberActionTarget = <A>(
+    tab: ServerTab,
+    action: string,
+    target: { readonly locator?: string | undefined; readonly selector?: string | undefined },
+    run: () => Promise<A>,
+  ): Promise<A> => {
+    const { locator, selector } = target;
+    if ((locator === undefined && selector === undefined) || isEphemeralAriaRef(locator)) {
+      return run();
+    }
+    let url = "";
+    try {
+      url = tab.page.url();
+    } catch {
+      return run();
+    }
+    const label = `${action}:${locator ?? selector}`;
+    return run().then(
+      (result) => {
+        actionMemory.recordOutcome(url, label, { locator, selector }, true);
+        return result;
+      },
+      (cause: unknown) => {
+        if (!isBrowserControlInterrupted(cause)) {
+          actionMemory.recordOutcome(url, label, { locator, selector }, false);
+        }
+        throw cause;
+      },
+    );
+  };
 
   const recordAction = <A>(tab: ServerTab, action: string, run: () => Promise<A>): Promise<A> => {
     const event: {
@@ -3337,18 +3377,28 @@ const make = Effect.gen(function* () {
           timeoutMs: Math.max(1, Math.floor(deadlineMs - performance.now())),
         };
         await recordAction(tab, "click", () =>
-          ServerBrowserPage.click(tab.page, clickInput, pointerFor(tab)),
+          rememberActionTarget(tab, "click", clickInput, () =>
+            ServerBrowserPage.click(tab.page, clickInput, pointerFor(tab)),
+          ),
         );
         return undefined;
       }
-      case "hover":
+      case "hover": {
+        const hoverInput = input as PreviewAutomationHoverInput;
         return recordAction(tab, "hover", () =>
-          ServerBrowserPage.hover(tab.page, input as PreviewAutomationHoverInput, pointerFor(tab)),
+          rememberActionTarget(tab, "hover", hoverInput, () =>
+            ServerBrowserPage.hover(tab.page, hoverInput, pointerFor(tab)),
+          ),
         );
-      case "select":
+      }
+      case "select": {
+        const selectInput = input as PreviewAutomationSelectInput;
         return recordAction(tab, "select", () =>
-          ServerBrowserPage.select(tab.page, input as PreviewAutomationSelectInput),
+          rememberActionTarget(tab, "select", selectInput, () =>
+            ServerBrowserPage.select(tab.page, selectInput),
+          ),
         );
+      }
       case "drag":
         return recordAction(tab, "drag", () =>
           ServerBrowserPage.drag(tab.page, input as PreviewAutomationDragInput, pointerFor(tab)),
@@ -3363,24 +3413,125 @@ const make = Effect.gen(function* () {
           ...(input as PreviewAutomationTypeInput),
           timeoutMs: Math.max(1, Math.floor(deadlineMs - performance.now())),
         };
-        return recordAction(tab, "type", () => ServerBrowserPage.type(tab.page, typeInput));
+        return recordAction(tab, "type", () =>
+          rememberActionTarget(tab, "type", typeInput, () =>
+            ServerBrowserPage.type(tab.page, typeInput),
+          ),
+        );
+      }
+      case "paste": {
+        const pasteInput = {
+          ...(input as PreviewAutomationPasteInput),
+          timeoutMs: Math.max(1, Math.floor(deadlineMs - performance.now())),
+        };
+        return recordAction(tab, "paste", () =>
+          rememberActionTarget(tab, "paste", pasteInput, () =>
+            ServerBrowserPage.paste(tab.page, tab.cdp, pasteInput),
+          ),
+        );
+      }
+      case "batch": {
+        const batchInput = input as PreviewAutomationBatchInput;
+        return recordAction(tab, "batch", () =>
+          ServerBrowserPage.runBatchSteps(batchInput, deadlineMs, {
+            runStep: (step, stepTimeoutMs) =>
+              rememberActionTarget(tab, step.action, step, async () => {
+                switch (step.action) {
+                  case "click":
+                    await ServerBrowserPage.click(
+                      tab.page,
+                      {
+                        ...(step as unknown as PreviewAutomationClickInput),
+                        timeoutMs: stepTimeoutMs,
+                      },
+                      pointerFor(tab),
+                    );
+                    return;
+                  case "type":
+                    await ServerBrowserPage.type(tab.page, {
+                      ...(step as unknown as PreviewAutomationTypeInput),
+                      timeoutMs: stepTimeoutMs,
+                    });
+                    return;
+                  case "paste":
+                    await ServerBrowserPage.paste(tab.page, tab.cdp, {
+                      ...(step as unknown as PreviewAutomationPasteInput),
+                      timeoutMs: stepTimeoutMs,
+                    });
+                    return;
+                  case "press":
+                    await ServerBrowserPage.press(
+                      tab.page,
+                      step as unknown as PreviewAutomationPressInput,
+                    );
+                    return;
+                  case "hover":
+                    await ServerBrowserPage.hover(
+                      tab.page,
+                      {
+                        ...(step as unknown as PreviewAutomationHoverInput),
+                        timeoutMs: stepTimeoutMs,
+                      },
+                      pointerFor(tab),
+                    );
+                    return;
+                  case "select":
+                    await ServerBrowserPage.select(tab.page, {
+                      ...(step as unknown as PreviewAutomationSelectInput),
+                      timeoutMs: stepTimeoutMs,
+                    });
+                    return;
+                  case "scroll":
+                    await ServerBrowserPage.scroll(
+                      tab.page,
+                      step as unknown as PreviewAutomationScrollInput,
+                    );
+                    return;
+                  case "waitFor":
+                    await ServerBrowserPage.waitFor(tab.page, {
+                      ...(step as unknown as PreviewAutomationWaitForInput),
+                      timeoutMs: stepTimeoutMs,
+                    });
+                    return;
+                  case "navigate": {
+                    const navStep = step as unknown as PreviewAutomationNavigateInput;
+                    await navigate(
+                      tab,
+                      resolveNavigationUrl(navStep),
+                      navStep.readiness ?? "load",
+                      stepTimeoutMs,
+                    );
+                    return;
+                  }
+                }
+              }),
+          }),
+        );
       }
       case "press":
         return recordAction(tab, "press", () =>
           ServerBrowserPage.press(tab.page, input as PreviewAutomationPressInput),
         );
-      case "scroll":
+      case "scroll": {
+        const scrollInput = input as PreviewAutomationScrollInput;
         return recordAction(tab, "scroll", () =>
-          ServerBrowserPage.scroll(tab.page, input as PreviewAutomationScrollInput),
+          rememberActionTarget(tab, "scroll", scrollInput, () =>
+            ServerBrowserPage.scroll(tab.page, scrollInput),
+          ),
         );
+      }
       case "evaluate":
         return ServerBrowserPage.evaluate(
           tab.cdp,
           input as PreviewAutomationEvaluateInput,
           request.timeoutMs,
         );
-      case "waitFor":
-        return ServerBrowserPage.waitFor(tab.page, input as PreviewAutomationWaitForInput);
+      case "waitFor": {
+        const waitForInput = input as PreviewAutomationWaitForInput;
+        return rememberActionTarget(tab, "waitFor", waitForInput, () =>
+          ServerBrowserPage.waitFor(tab.page, waitForInput),
+        );
+      }
       case "recordingStart": {
         const recording = await startRecording(tab);
         return { tabId: tab.tabId, recording: true, startedAt: recording.startedAt };

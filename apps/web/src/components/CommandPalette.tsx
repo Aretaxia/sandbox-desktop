@@ -74,6 +74,7 @@ import {
   FolderGit2Icon,
   FolderIcon,
   FolderPlusIcon,
+  LayersIcon,
   MessageSquareDashedIcon,
   LinkIcon,
   MessageSquareIcon,
@@ -143,6 +144,10 @@ import { useStartTriage } from "../hooks/useStartTriage";
 import { pickTriageEnvironment } from "../lib/triageTarget";
 import { useNewProject } from "../hooks/useNewProject";
 import { useSetEnvironmentPinned } from "../hooks/useEnvironmentPin";
+import { setWorkspaceMode } from "../extensions/extensionRuntime";
+import { openNewSpaceDialog, useSpacesStore } from "../spacesStore";
+import { switchSpace } from "../workspaceTabsStore";
+import { SpaceIconGlyph } from "./sidebar/SidebarSpaceSwitcher";
 import { useOrderWhileOpen } from "../hooks/useOrderWhileOpen";
 import { reportProjectFailure, useProjectPin } from "../hooks/useProjectGroupUpdate";
 import {
@@ -1973,6 +1978,53 @@ function OpenCommandPaletteDialog(props: {
       run: async () => {
         await startAddProjectBrowse(wslAddProjectEnvironmentOption.environmentId);
       },
+    });
+  }
+
+  const spaces = useSpacesStore((state) => state.spaces);
+  const activeSpaceId = useSpacesStore((state) => state.activeSpaceId);
+
+  actionItems.push({
+    kind: "action",
+    value: "action:new-space",
+    searchTerms: ["space", "new space", "create space", "workspace", "profile"],
+    title: gt`New Space…`,
+    icon: <LayersIcon className={ITEM_ICON_CLASS} />,
+    run: async () => {
+      openNewSpaceDialog();
+    },
+  });
+
+  if (spaces.length > 1) {
+    actionItems.push({
+      kind: "submenu",
+      value: "action:switch-space",
+      searchTerms: ["space", "switch space", "change space", "workspace"],
+      title: gt`Switch Space`,
+      icon: <LayersIcon className={ITEM_ICON_CLASS} />,
+      addonIcon: <LayersIcon className={ADDON_ICON_CLASS} />,
+      groups: [
+        {
+          value: "spaces",
+          label: gt`Spaces`,
+          items: spaces.map((space) => ({
+            kind: "action" as const,
+            value: `action:switch-space:${space.id}`,
+            searchTerms: ["space", space.name.toLowerCase()],
+            title: space.name,
+            icon: <SpaceIconGlyph icon={space.icon} className={ITEM_ICON_CLASS} />,
+            ...(space.id === activeSpaceId
+              ? { trailing: <CheckIcon className="size-3.5 text-foreground" /> }
+              : {}),
+            run: async () => {
+              switchSpace(space.id, {
+                navigate: (options) => router.navigate(options),
+                setWorkspaceMode,
+              });
+            },
+          })),
+        },
+      ],
     });
   }
 

@@ -3,6 +3,7 @@ import { T, useGT } from "gt-react";
 import {
   CompassIcon,
   ExternalLinkIcon,
+  GlobeIcon,
   HomeIcon,
   LayoutGridIcon,
   MessageSquareIcon,
@@ -20,10 +21,14 @@ import {
 } from "../extensions/extensionRuntime";
 import { useStartGeneralChat } from "../hooks/useStartGeneralChat";
 import { cn } from "../lib/utils";
+import { useSpacesStore } from "../spacesStore";
 import { useVisibleThreadShells } from "../state/entities";
 import { COLLAPSED_SIDEBAR_TITLEBAR_INSET_CLASS } from "../workspaceTitlebar";
 import {
+  activateWorkspaceTab,
+  clearPendingSpaceSwitch,
   closeWorkspaceTab,
+  getPendingSpaceSwitch,
   upsertAndActivateWorkspaceTab,
   useWorkspaceTabsStore,
   type WorkspaceTab,
@@ -43,6 +48,7 @@ function TabIcon({ kind }: { readonly kind: WorkspaceTab["kind"] }) {
   if (kind === "home") return <HomeIcon className="size-3.5 shrink-0" />;
   if (kind === "app") return <LayoutGridIcon className="size-3.5 shrink-0" />;
   if (kind === "page") return <CompassIcon className="size-3.5 shrink-0" />;
+  if (kind === "browser") return <GlobeIcon className="size-3.5 shrink-0" />;
   return <MessageSquareIcon className="size-3.5 shrink-0" />;
 }
 
@@ -56,6 +62,7 @@ export function WorkspaceTabBar() {
   const startGeneralChat = useStartGeneralChat();
   const tabs = useWorkspaceTabsStore((state) => state.tabs);
   const activeTabId = useWorkspaceTabsStore((state) => state.activeTabId);
+  const activeSpaceId = useSpacesStore((state) => state.activeSpaceId);
 
   const matchingSlot = installed
     .filter((ext) => ext.enabled)
@@ -74,7 +81,25 @@ export function WorkspaceTabBar() {
 
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- Syncs the active route and workspace mode into the top WorkspaceTabBar store.
   useEffect(() => {
+    const pending = getPendingSpaceSwitch();
+    if (pending !== null) {
+      if (
+        pending.spaceId === activeSpaceId &&
+        pathname === pending.route &&
+        workspaceMode === pending.workspaceMode
+      ) {
+        clearPendingSpaceSwitch();
+      } else {
+        return;
+      }
+    }
+
     if (pathname === "/" && workspaceMode === "code") {
+      const currentState = useWorkspaceTabsStore.getState();
+      const currentActive = currentState.tabs.find((tab) => tab.id === currentState.activeTabId);
+      if (currentActive?.kind === "browser") {
+        return;
+      }
       upsertAndActivateWorkspaceTab({
         id: "home",
         kind: "home",
@@ -118,9 +143,10 @@ export function WorkspaceTabBar() {
       route: pathname,
       workspaceMode: "code",
     });
-  }, [activeThreadTitle, gt, matchingSlot, pathname, workspaceMode]);
+  }, [activeSpaceId, activeThreadTitle, gt, matchingSlot, pathname, workspaceMode]);
 
   const handleSelectTab = (tab: WorkspaceTab) => {
+    activateWorkspaceTab(tab.id);
     setWorkspaceMode(tab.workspaceMode);
     if (pathname !== tab.route) {
       void router.navigate({ to: tab.route });
