@@ -113,6 +113,19 @@ export const ExtensionEntry = Schema.Struct({
 });
 export type ExtensionEntry = typeof ExtensionEntry.Type;
 
+export const ExtensionManifestAction = Schema.Struct({
+  id: TrimmedNonEmptyString.check(Schema.isMaxLength(128)),
+  title: TrimmedNonEmptyString.check(Schema.isMaxLength(128)),
+  description: TrimmedNonEmptyString.check(Schema.isMaxLength(512)),
+  inputSchema: Schema.optionalKey(Schema.Record(Schema.String, Schema.Unknown)),
+  readOnly: Schema.optionalKey(Schema.Boolean),
+  confirm: Schema.optionalKey(Schema.Union([Schema.Boolean, Schema.String])),
+  timeoutMs: Schema.optionalKey(
+    Schema.Int.check(Schema.isGreaterThan(0), Schema.isLessThanOrEqualTo(60_000)),
+  ),
+});
+export type ExtensionManifestAction = typeof ExtensionManifestAction.Type;
+
 export const ExtensionManifest = Schema.Struct({
   id: ExtensionId,
   name: TrimmedNonEmptyString.check(Schema.isMaxLength(128)),
@@ -130,6 +143,7 @@ export const ExtensionManifest = Schema.Struct({
       Schema.isMaxLength(64),
     ),
   ),
+  actions: Schema.optionalKey(Schema.Array(ExtensionManifestAction).check(Schema.isMaxLength(64))),
   agentInstructions: Schema.optionalKey(TrimmedNonEmptyString.check(Schema.isMaxLength(1024))),
   entry: ExtensionEntry,
 });
@@ -337,6 +351,12 @@ export const AppActionSummary = Schema.Struct({
   title: Schema.String,
   description: Schema.String,
   inputSchema: Schema.optionalKey(Schema.Record(Schema.String, Schema.Unknown)),
+  readOnly: Schema.optionalKey(Schema.Boolean),
+  confirm: Schema.optionalKey(Schema.Union([Schema.Boolean, Schema.String])),
+  timeoutMs: Schema.optionalKey(
+    Schema.Int.check(Schema.isGreaterThan(0), Schema.isLessThanOrEqualTo(60_000)),
+  ),
+  status: Schema.optionalKey(Schema.Literals(["live", "inactive"])),
 });
 export type AppActionSummary = typeof AppActionSummary.Type;
 
@@ -360,6 +380,8 @@ export type AppActionInvokeResult = typeof AppActionInvokeResult.Type;
 export const AppActionsConnectInput = Schema.Struct({
   clientId: TrimmedNonEmptyString.check(Schema.isMaxLength(128)),
   actions: Schema.Array(AppActionSummary).check(Schema.isMaxLength(256)),
+  focused: Schema.optionalKey(Schema.Boolean),
+  lastActiveAt: Schema.optionalKey(Schema.Number),
 });
 export type AppActionsConnectInput = typeof AppActionsConnectInput.Type;
 
@@ -367,6 +389,8 @@ export const AppActionsSyncInput = Schema.Struct({
   clientId: TrimmedNonEmptyString.check(Schema.isMaxLength(128)),
   connectionId: TrimmedNonEmptyString.check(Schema.isMaxLength(128)),
   actions: Schema.Array(AppActionSummary).check(Schema.isMaxLength(256)),
+  focused: Schema.optionalKey(Schema.Boolean),
+  lastActiveAt: Schema.optionalKey(Schema.Number),
 });
 export type AppActionsSyncInput = typeof AppActionsSyncInput.Type;
 
@@ -392,6 +416,9 @@ export const AppActionsStreamEvent = Schema.Union([
     requestId: TrimmedNonEmptyString,
     qualifiedId: TrimmedNonEmptyString,
     input: Schema.optionalKey(Schema.Unknown),
+    timeoutMs: Schema.optionalKey(
+      Schema.Int.check(Schema.isGreaterThan(0), Schema.isLessThanOrEqualTo(60_000)),
+    ),
   }),
 ]);
 export type AppActionsStreamEvent = typeof AppActionsStreamEvent.Type;

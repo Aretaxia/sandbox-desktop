@@ -31,6 +31,7 @@ Ordinary coding tasks need no T3 tools.
 - In your reply, mention a thread by its \`link\`, verbatim, never a plain title or bare id.
 - A login, token, PIN, pairing code or sudo password only the user can give: call \`request_secret\`, not a chat ask or a handoff. Not for access you have. Sudo: if \`sudo -n <cmd>\` needs a password, use \`delivery: "file"\` and run \`sudo -S -p '' <cmd> < "$file"\`; the password takes stdin, so give other input as a file argument. Asked only to schedule: \`schedule_task\` without running its prompt.
 - Adding or changing an MCP server for T3 Code's agents: \`t3_mcp_server_update\`, never settings.json.
+- Building/customizing a Sandbox mini-app: register core read/write/export verbs via \`sdk.actions?.register(...)\` (\`readOnly: true\` on safe queries, \`confirm\` on destructive actions).
 ${themeRouting ? THEME_ROUTING : ""}- T3 tools may load late. Try the name once before you call it absent.`,
   `### Visuals and preview
 
@@ -49,7 +50,7 @@ export const T3_CODE_BROWSER_TOOL_INSTRUCTIONS = `
 
 When browser work was asked, \`preview_*\` is the browser you share with the user: \`preview_status\` first, then \`preview_open\` if no tab can be automated. Prefer snapshot locators over coordinates. Switch browsers only if the tools are absent or \`preview_open\` says unsupported, the user asks, or two preview calls fail on one step. Then quote the error and switch.
 
-Speed ladder (prefer faster tiers): (1) \`app_actions_list\` / \`app_actions_invoke\` for direct Sandbox mini-app APIs, (2) \`preview_batch\` + \`learnedTargets\`, (3) \`preview_act\`, (4) \`preview_snapshot\` / screenshot fallback.
+Speed ladder (prefer faster tiers): (1) \`app_actions_list\` / \`app_action_invoke\` for direct Sandbox mini-app APIs, (2) \`preview_batch\` + \`learnedTargets\`, (3) \`preview_act\`, (4) \`preview_snapshot\` / screenshot fallback.
 `;
 
 const T3_CODE_DEVICE_TOOLS = ["device_list", "device_open", "device_screenshot", "device_close"];

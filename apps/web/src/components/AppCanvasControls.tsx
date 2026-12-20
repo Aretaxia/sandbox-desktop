@@ -87,7 +87,7 @@ export function AppCanvasControls({
     try {
       await openExtensionAgentFromHost({
         extensionId: extension.manifest.id,
-        prompt: `Customize the installed "${extension.manifest.name}" (${extension.manifest.id}) Sandbox app safely so it can be reverted if needed. Rebuild and verify it compiles cleanly before finishing. Request: ${trimmed}`,
+        prompt: `Customize the installed "${extension.manifest.name}" (${extension.manifest.id}) Sandbox app safely so it can be reverted if needed. Register core user-facing verbs (read/write/export) via top-level \`sdk.actions?.register(...)\` (set \`readOnly: true\` on safe queries and \`confirm\` on destructive actions). Rebuild and verify it compiles cleanly before finishing. Request: ${trimmed}`,
       });
       setRequestText("");
       setPopoverOpen(false);

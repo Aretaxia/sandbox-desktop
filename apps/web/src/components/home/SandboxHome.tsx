@@ -48,6 +48,11 @@ import { Button } from "../ui/button";
 import { SidebarInset } from "../ui/sidebar";
 import { FirstRunOnboarding } from "./FirstRunOnboarding";
 
+const SANDBOX_MINI_APP_CONTRACT_NOTE =
+  "\n\n[Sandbox Mini-App Contract: register top-level `sdk.actions?.register(...)` actions for core user-facing verbs (read/write/export), with `readOnly: true` on safe queries and `confirm` on destructive actions.]";
+
+const MINI_APP_INTENT_PATTERN = /\b(?:mini[- ]app|sandbox\s+(?:mini[- ])?app)\b/i;
+
 function resolveAppIcon(category: string | undefined, slotId: string) {
   if (category === "design" || slotId === "design") return PaletteIcon;
   if (category === "writing" || slotId.includes("freewrite")) return NotebookPenIcon;
@@ -101,6 +106,7 @@ export function SandboxHome() {
   );
 
   const [intent, setIntent] = useState("");
+  const [miniAppIntent, setMiniAppIntent] = useState(false);
   const [submittingIntent, setSubmittingIntent] = useState(false);
   const [showOnboardingOverride, setShowOnboardingOverride] = useState(false);
   const promptRef = useRef<HTMLTextAreaElement | null>(null);
@@ -131,15 +137,20 @@ export function SandboxHome() {
     const trimmed = promptText.trim();
     if (!trimmed || submittingIntent) return;
     setSubmittingIntent(true);
+    const promptWithContract =
+      miniAppIntent || MINI_APP_INTENT_PATTERN.test(trimmed)
+        ? `${trimmed}${SANDBOX_MINI_APP_CONTRACT_NOTE}`
+        : trimmed;
     try {
       const opened = await startGeneralChat({
-        prompt: trimmed,
+        prompt: promptWithContract,
         preferredProjectRef: pinnedProject
           ? scopeProjectRef(pinnedProject.environmentId, pinnedProject.id)
           : null,
       });
       if (opened) {
         setIntent("");
+        setMiniAppIntent(false);
       }
     } finally {
       setSubmittingIntent(false);
@@ -158,8 +169,9 @@ export function SandboxHome() {
     }
   };
 
-  const fillPrompt = (prefix: string) => {
+  const fillPrompt = (prefix: string, asMiniApp = false) => {
     setIntent(prefix);
+    setMiniAppIntent(asMiniApp);
     promptRef.current?.focus();
   };
 
@@ -297,7 +309,7 @@ export function SandboxHome() {
               <div className="flex flex-wrap items-center gap-1.5 pt-0.5">
                 <button
                   type="button"
-                  onClick={() => fillPrompt(gt`Build a personal mini-app for `)}
+                  onClick={() => fillPrompt(gt`Build a personal mini-app for `, true)}
                   className="inline-flex cursor-pointer items-center gap-1.5 rounded-full border border-border/70 bg-muted/35 px-3 py-1 text-xs text-muted-foreground transition-colors hover:border-border hover:bg-muted/70 hover:text-foreground"
                 >
                   <HammerIcon className="size-3" />

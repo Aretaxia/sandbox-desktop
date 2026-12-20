@@ -1,4 +1,4 @@
-import { OrchestratorMcpFailure } from "@t3tools/contracts";
+import { type AppActionSummary, OrchestratorMcpFailure } from "@t3tools/contracts";
 import * as Effect from "effect/Effect";
 import * as AppActionBridge from "../../../extensions/AppActionBridge.ts";
 import * as ExtensionManagerService from "../../../extensions/ExtensionManagerService.ts";
@@ -85,8 +85,38 @@ export const layer = McpToolAccess.toLayer(AppsToolkit, {
   app_actions_list: McpToolAccess.reads(() =>
     Effect.gen(function* () {
       const bridge = yield* AppActionBridge.AppActionBridge;
-      const actions = yield* bridge.listActions();
-      return { actions };
+      const manager = yield* ExtensionManagerService.ExtensionManagerService;
+      const [liveActions, installed] = yield* Effect.all([
+        bridge.listActions(),
+        manager.listInstalled(),
+      ]);
+      const byQualifiedId = new Map<string, AppActionSummary>();
+      for (const action of liveActions) {
+        byQualifiedId.set(action.qualifiedId, {
+          ...action,
+          status: action.status ?? "live",
+        });
+      }
+      for (const ext of installed) {
+        if (!ext.enabled || !ext.manifest.actions?.length) continue;
+        for (const declared of ext.manifest.actions) {
+          const qualifiedId = `${ext.manifest.id}:${declared.id}`;
+          if (byQualifiedId.has(qualifiedId)) continue;
+          byQualifiedId.set(qualifiedId, {
+            qualifiedId,
+            id: declared.id,
+            extensionId: ext.manifest.id,
+            title: declared.title,
+            description: declared.description,
+            ...(declared.inputSchema ? { inputSchema: declared.inputSchema } : {}),
+            ...(declared.readOnly !== undefined ? { readOnly: declared.readOnly } : {}),
+            ...(declared.confirm !== undefined ? { confirm: declared.confirm } : {}),
+            ...(declared.timeoutMs !== undefined ? { timeoutMs: declared.timeoutMs } : {}),
+            status: "inactive",
+          });
+        }
+      }
+      return { actions: Array.from(byQualifiedId.values()) };
     }),
   ),
   app_action_invoke: McpToolAccess.writesEnvironment((input, check) =>

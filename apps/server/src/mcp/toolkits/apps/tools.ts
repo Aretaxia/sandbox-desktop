@@ -104,7 +104,7 @@ const AppRollbackTool = Tool.make("sandbox_app_rollback", {
 const AppActionsListTool = Tool.make("app_actions_list", {
   ...shared,
   description:
-    "List direct app actions currently registered by live Sandbox extensions, including their qualified IDs, descriptions, and optional JSON input schemas.",
+    "List Sandbox app actions (live registered and inactive manifest-declared), with qualified IDs, `readOnly`/`confirm` flags, status, and optional input schemas.",
   success: Schema.Struct({
     actions: Schema.Array(AppActionSummary),
   }),

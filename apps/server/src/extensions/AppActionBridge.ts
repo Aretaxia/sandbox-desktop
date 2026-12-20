@@ -19,7 +19,35 @@ import * as Queue from "effect/Queue";
 import * as Stream from "effect/Stream";
 import * as SynchronizedRef from "effect/SynchronizedRef";
 
-const DEFAULT_APP_ACTION_TIMEOUT_MS = 10_000;
+const DEFAULT_APP_ACTION_TIMEOUT_MS = 15_000;
+const MAX_APP_ACTION_TIMEOUT_MS = 60_000;
+const MAX_APP_ACTION_RESULT_BYTES = 64 * 1024;
+
+function validateResultPayload(
+  value: unknown,
+):
+  | { readonly ok: true; readonly result: unknown }
+  | { readonly ok: false; readonly error: string } {
+  if (value === undefined) return { ok: true, result: undefined };
+  let serialized: string | undefined;
+  try {
+    serialized = JSON.stringify(value);
+  } catch {
+    return {
+      ok: false,
+      error: "Action result is not JSON-serializable (circular reference or unsupported value).",
+    };
+  }
+  if (serialized === undefined) return { ok: true, result: undefined };
+  const byteLength = Buffer.byteLength(serialized, "utf8");
+  if (byteLength > MAX_APP_ACTION_RESULT_BYTES) {
+    return {
+      ok: false,
+      error: `Action result too large (${byteLength} bytes exceeds ${MAX_APP_ACTION_RESULT_BYTES} byte limit). Narrow the query or paginate results.`,
+    };
+  }
+  return { ok: true, result: value };
+}
 
 export class AppActionBridge extends Context.Service<
   AppActionBridge,
@@ -38,8 +66,16 @@ interface ConnectedClient {
   readonly clientId: string;
   readonly connectionId: string;
   readonly updatedOrder: number;
+  readonly focused: boolean;
+  readonly lastActiveAt: number;
   readonly actions: ReadonlyArray<AppActionSummary>;
   readonly queue: Queue.Queue<AppActionsStreamEvent, Cause.Done>;
+}
+
+function compareClientsByPriority(left: ConnectedClient, right: ConnectedClient): number {
+  if (left.focused !== right.focused) return left.focused ? -1 : 1;
+  if (left.lastActiveAt !== right.lastActiveAt) return right.lastActiveAt - left.lastActiveAt;
+  return right.updatedOrder - left.updatedOrder;
 }
 
 interface PendingInvocation {
@@ -127,6 +163,7 @@ export const make = Effect.gen(function* AppActionBridgeMake() {
   ) {
     const queue = yield* Queue.unbounded<AppActionsStreamEvent, Cause.Done>();
     const connectionId = yield* random.uuidV4();
+    const now = yield* Clock.currentTimeMillis;
     yield* Queue.offer(queue, { type: "connected", connectionId });
 
     const registration = yield* SynchronizedRef.modify(state, (current) => {
@@ -136,10 +173,13 @@ export const make = Effect.gen(function* AppActionBridgeMake() {
         : { state: current, disconnected: [] };
       const clients = new Map(removed.state.clients);
       const nextSequence = removed.state.sequence + 1;
+      const focused = input.focused ?? false;
       const client: ConnectedClient = {
         clientId: input.clientId,
         connectionId,
         updatedOrder: nextSequence,
+        focused,
+        lastActiveAt: input.lastActiveAt ?? (focused ? now : 0),
         actions: [...input.actions],
         queue,
       };
@@ -169,16 +209,22 @@ export const make = Effect.gen(function* AppActionBridgeMake() {
 
   const sync: AppActionBridge["Service"]["sync"] = Effect.fn("AppActionBridge.sync")(
     function* (input) {
+      const now = yield* Clock.currentTimeMillis;
       yield* SynchronizedRef.update(state, (current) => {
         const existing = current.clients.get(input.clientId);
         if (!existing || existing.connectionId !== input.connectionId) {
           return current;
         }
         const nextSequence = current.sequence + 1;
+        const focused = input.focused ?? existing.focused;
+        const lastActiveAt =
+          input.lastActiveAt ?? (input.focused === true ? now : existing.lastActiveAt);
         const clients = new Map(current.clients);
         clients.set(input.clientId, {
           ...existing,
           updatedOrder: nextSequence,
+          focused,
+          lastActiveAt,
           actions: [...input.actions],
         });
         return { ...current, clients, sequence: nextSequence };
@@ -202,6 +248,17 @@ export const make = Effect.gen(function* AppActionBridgeMake() {
         return [entry, { ...current, pending: nextPending }] as const;
       });
       if (!pending) return;
+      if (input.ok && input.result !== undefined) {
+        const checked = validateResultPayload(input.result);
+        if (!checked.ok) {
+          yield* Deferred.succeed(pending.deferred, {
+            ok: false,
+            error: checked.error,
+            durationMs: input.durationMs,
+          });
+          return;
+        }
+      }
       yield* Deferred.succeed(pending.deferred, {
         ok: input.ok,
         ...(input.result !== undefined ? { result: input.result } : {}),
@@ -215,14 +272,15 @@ export const make = Effect.gen(function* AppActionBridgeMake() {
     "AppActionBridge.listActions",
   )(function* () {
     const current = yield* SynchronizedRef.get(state);
-    const orderedClients = Array.from(current.clients.values()).toSorted(
-      (left, right) => right.updatedOrder - left.updatedOrder,
-    );
+    const orderedClients = Array.from(current.clients.values()).toSorted(compareClientsByPriority);
     const byQualifiedId = new Map<string, AppActionSummary>();
     for (const client of orderedClients) {
       for (const action of client.actions) {
         if (!byQualifiedId.has(action.qualifiedId)) {
-          byQualifiedId.set(action.qualifiedId, action);
+          byQualifiedId.set(action.qualifiedId, {
+            ...action,
+            status: action.status ?? "live",
+          });
         }
       }
     }
@@ -232,13 +290,17 @@ export const make = Effect.gen(function* AppActionBridgeMake() {
   const invoke: AppActionBridge["Service"]["invoke"] = Effect.fn("AppActionBridge.invoke")(
     function* (input) {
       const startedAtMs = yield* Clock.currentTimeMillis;
-      const timeoutMs = input.timeoutMs ?? DEFAULT_APP_ACTION_TIMEOUT_MS;
       const deferred = yield* Deferred.make<AppActionInvokeResult>();
 
       type InvokeRoute =
         | { readonly _tag: "no_client" }
         | { readonly _tag: "not_registered" }
-        | { readonly _tag: "routed"; readonly client: ConnectedClient; readonly requestId: string };
+        | {
+            readonly _tag: "routed";
+            readonly client: ConnectedClient;
+            readonly action: AppActionSummary;
+            readonly requestId: string;
+          };
 
       const route = yield* SynchronizedRef.modify(
         state,
@@ -250,8 +312,9 @@ export const make = Effect.gen(function* AppActionBridgeMake() {
             .filter((client) =>
               client.actions.some((action) => action.qualifiedId === input.qualifiedId),
             )
-            .toSorted((left, right) => right.updatedOrder - left.updatedOrder)[0];
-          if (!target) {
+            .toSorted(compareClientsByPriority)[0];
+          const action = target?.actions.find((entry) => entry.qualifiedId === input.qualifiedId);
+          if (!target || !action) {
             return [{ _tag: "not_registered" }, current];
           }
           const nextSequence = current.sequence + 1;
@@ -265,7 +328,7 @@ export const make = Effect.gen(function* AppActionBridgeMake() {
             deferred,
           });
           return [
-            { _tag: "routed", client: target, requestId },
+            { _tag: "routed", client: target, action, requestId },
             { ...current, pending, sequence: nextSequence },
           ];
         },
@@ -288,7 +351,9 @@ export const make = Effect.gen(function* AppActionBridgeMake() {
         };
       }
 
-      const { client, requestId } = route;
+      const { client, action, requestId } = route;
+      const rawTimeout = input.timeoutMs ?? action.timeoutMs ?? DEFAULT_APP_ACTION_TIMEOUT_MS;
+      const timeoutMs = Math.min(Math.max(1, Math.floor(rawTimeout)), MAX_APP_ACTION_TIMEOUT_MS);
       const removePending = SynchronizedRef.update(state, (current) => {
         if (!current.pending.has(requestId)) return current;
         const pending = new Map(current.pending);
@@ -310,6 +375,7 @@ export const make = Effect.gen(function* AppActionBridgeMake() {
             requestId,
             qualifiedId: input.qualifiedId,
             ...(input.input !== undefined ? { input: input.input } : {}),
+            timeoutMs,
           }).pipe(Effect.map((ok) => [ok, current] as const));
         });
 

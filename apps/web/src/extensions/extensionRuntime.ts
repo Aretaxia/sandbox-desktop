@@ -124,12 +124,19 @@ export interface SandboxExtensionUi {
   readonly cn: typeof cn;
 }
 
+export interface ExtensionAppActionContext {
+  readonly signal: AbortSignal;
+}
+
 export interface ExtensionAppAction {
   readonly id: string;
   readonly title: string;
   readonly description: string;
   readonly inputSchema?: Record<string, unknown> | undefined;
-  readonly run: (input: unknown) => unknown | Promise<unknown>;
+  readonly readOnly?: boolean | undefined;
+  readonly confirm?: boolean | string | undefined;
+  readonly timeoutMs?: number | undefined;
+  readonly run: (input: unknown, context: ExtensionAppActionContext) => unknown | Promise<unknown>;
 }
 
 export interface RegisteredAppAction extends ExtensionAppAction {
@@ -259,6 +266,7 @@ const contextProviders = new Map<
   string,
   () => Record<string, unknown> | Promise<Record<string, unknown>>
 >();
+const activeSseControllers = new Map<string, Set<AbortController>>();
 
 let hostFetchImpl: ((pathname: string, init?: RequestInit) => Promise<Response>) | null = null;
 let hostNavigateImpl: ((to: string) => void) | null = null;
@@ -485,6 +493,21 @@ export function registerExtensionSlot(
 }
 
 export function unregisterExtensionContributions(extensionId: string) {
+  contextProviders.delete(extensionId);
+  const sseControllers = activeSseControllers.get(extensionId);
+  if (sseControllers) {
+    activeSseControllers.delete(extensionId);
+    for (const controller of sseControllers) {
+      controller.abort();
+    }
+  }
+  if (typeof window !== "undefined") {
+    void import("./appPopoutStore")
+      .then(({ closeAppPopout }) => {
+        closeAppPopout(extensionId);
+      })
+      .catch(() => undefined);
+  }
   const nextSlots = state.slots.filter((s) => s.extensionId !== extensionId);
   const nextHooks = state.hooks.filter((h) => h.extensionId !== extensionId);
   const nextMentions = state.mentionSources.filter((m) => m.extensionId !== extensionId);
@@ -788,9 +811,100 @@ export function listRegisteredAppActions(): ReadonlyArray<RegisteredAppAction> {
   return state.appActions;
 }
 
+const DEFAULT_APP_ACTION_TIMEOUT_MS = 15_000;
+const MAX_APP_ACTION_TIMEOUT_MS = 60_000;
+const MAX_APP_ACTION_RESULT_BYTES = 64 * 1024;
+
+function matchesJsonSchemaType(value: unknown, expectedType: string): boolean {
+  switch (expectedType) {
+    case "string":
+      return typeof value === "string";
+    case "number":
+      return typeof value === "number" && Number.isFinite(value);
+    case "integer":
+      return typeof value === "number" && Number.isInteger(value);
+    case "boolean":
+      return typeof value === "boolean";
+    case "array":
+      return Array.isArray(value);
+    case "object":
+      return value !== null && typeof value === "object" && !Array.isArray(value);
+    case "null":
+      return value === null;
+    default:
+      return true;
+  }
+}
+
+function validateAppActionInput(
+  schema: Record<string, unknown> | undefined,
+  input: unknown,
+): string | null {
+  if (!schema) return null;
+  const schemaType = typeof schema.type === "string" ? schema.type : undefined;
+  if (schemaType === "object") {
+    if (!matchesJsonSchemaType(input, "object")) {
+      return "invalid_input:expected_object";
+    }
+    const record = input as Record<string, unknown>;
+    if (Array.isArray(schema.required)) {
+      for (const key of schema.required) {
+        if (typeof key === "string" && (!(key in record) || record[key] === undefined)) {
+          return `invalid_input:missing_required:${key}`;
+        }
+      }
+    }
+    const properties = schema.properties;
+    if (properties && typeof properties === "object" && !Array.isArray(properties)) {
+      for (const [propName, propSchema] of Object.entries(properties as Record<string, unknown>)) {
+        if (!(propName in record) || record[propName] === undefined) continue;
+        if (propSchema && typeof propSchema === "object" && !Array.isArray(propSchema)) {
+          const propType = (propSchema as Record<string, unknown>).type;
+          if (typeof propType === "string" && !matchesJsonSchemaType(record[propName], propType)) {
+            return `invalid_input:field_${propName}_expected_${propType}`;
+          }
+        }
+      }
+    }
+    return null;
+  }
+  if (schemaType && !matchesJsonSchemaType(input, schemaType)) {
+    return `invalid_input:expected_${schemaType}`;
+  }
+  return null;
+}
+
+function validateAppActionResult(
+  value: unknown,
+):
+  | { readonly ok: true; readonly result: unknown }
+  | { readonly ok: false; readonly error: string } {
+  if (value === undefined) return { ok: true, result: undefined };
+  let serialized: string | undefined;
+  try {
+    serialized = JSON.stringify(value);
+  } catch {
+    return {
+      ok: false,
+      error: "result_not_serializable:circular_or_unsupported",
+    };
+  }
+  if (serialized === undefined) return { ok: true, result: undefined };
+  const byteLength = new TextEncoder().encode(serialized).byteLength;
+  if (byteLength > MAX_APP_ACTION_RESULT_BYTES) {
+    return {
+      ok: false,
+      // oxlint-disable-next-line t3code/no-untranslated-copy -- machine-readable MCP error code
+      error: `result_too_large:${byteLength}_bytes_exceeds_${MAX_APP_ACTION_RESULT_BYTES}_limit`,
+    };
+  }
+  return { ok: true, result: value };
+}
+
 export async function invokeAppAction(
   qualifiedId: string,
   input?: unknown,
+  options?: { readonly timeoutMs?: number | undefined },
 ): Promise<AppActionInvocationResult> {
   const startedAt = performance.now();
   const entry = state.appActions.find((a) => a.qualifiedId === qualifiedId);
@@ -801,19 +915,59 @@ export async function invokeAppAction(
       durationMs: Math.round(performance.now() - startedAt),
     };
   }
+  const validationError = validateAppActionInput(entry.inputSchema, input);
+  if (validationError !== null) {
+    return {
+      ok: false,
+      error: validationError,
+      durationMs: Math.round(performance.now() - startedAt),
+    };
+  }
+  const rawTimeout = options?.timeoutMs ?? entry.timeoutMs ?? DEFAULT_APP_ACTION_TIMEOUT_MS;
+  const timeoutMs = Math.min(Math.max(1, Math.floor(rawTimeout)), MAX_APP_ACTION_TIMEOUT_MS);
+  const controller = new AbortController();
+  let timeoutError: Error | undefined;
+  let timerId: ReturnType<typeof setTimeout> | undefined;
+  const timeoutPromise = new Promise<never>((_, reject) => {
+    timerId = setTimeout(() => {
+      timeoutError = new Error(`timeout_after_${timeoutMs}ms`);
+      controller.abort(timeoutError);
+      reject(timeoutError);
+    }, timeoutMs);
+  });
+
   try {
-    const result = await entry.run(input);
+    const rawResult = await Promise.race([
+      Promise.resolve().then(() => entry.run(input, { signal: controller.signal })),
+      timeoutPromise,
+    ]);
+    const checked = validateAppActionResult(rawResult);
+    if (!checked.ok) {
+      return {
+        ok: false,
+        error: checked.error,
+        durationMs: Math.round(performance.now() - startedAt),
+      };
+    }
     return {
       ok: true,
-      result,
+      result: checked.result,
       durationMs: Math.round(performance.now() - startedAt),
     };
   } catch (cause) {
     return {
       ok: false,
-      error: cause instanceof Error ? cause.message : String(cause),
+      error: timeoutError
+        ? timeoutError.message
+        : cause instanceof Error
+          ? cause.message
+          : String(cause),
       durationMs: Math.round(performance.now() - startedAt),
     };
+  } finally {
+    if (timerId !== undefined) {
+      clearTimeout(timerId);
+    }
   }
 }
 
@@ -858,6 +1012,18 @@ export function createExtensionSdk(extensionId: string): SandboxExtensionSdk {
       },
       subscribeSse: (subPath, query, onEvent) => {
         const controller = new AbortController();
+        let controllers = activeSseControllers.get(extensionId);
+        if (!controllers) {
+          controllers = new Set();
+          activeSseControllers.set(extensionId, controllers);
+        }
+        controllers.add(controller);
+        const untrack = () => {
+          const set = activeSseControllers.get(extensionId);
+          if (!set) return;
+          set.delete(controller);
+          if (set.size === 0) activeSseControllers.delete(extensionId);
+        };
         const pathname = buildServerUrl(subPath, query);
         void (async () => {
           try {
@@ -894,9 +1060,14 @@ export function createExtensionSdk(extensionId: string): SandboxExtensionSdk {
             }
           } catch {
             // Stream aborted or closed
+          } finally {
+            untrack();
           }
         })();
-        return () => controller.abort();
+        return () => {
+          controller.abort();
+          untrack();
+        };
       },
     },
     workspace: {

@@ -45,6 +45,10 @@ function serializeRegisteredAppActions(): ReadonlyArray<AppActionSummary> {
     title: action.title,
     description: action.description,
     ...(action.inputSchema ? { inputSchema: action.inputSchema } : {}),
+    ...(action.readOnly !== undefined ? { readOnly: action.readOnly } : {}),
+    ...(action.confirm !== undefined ? { confirm: action.confirm } : {}),
+    ...(action.timeoutMs !== undefined ? { timeoutMs: action.timeoutMs } : {}),
+    status: "live" as const,
   }));
 }
 
@@ -272,6 +276,8 @@ export function ExtensionHostCoordinator() {
     const initialActions = serializeRegisteredAppActions();
     let lastSyncedJson = JSON.stringify(initialActions);
     let activeConnectionId: string | null = null;
+    let isFocused = typeof document !== "undefined" ? document.hasFocus() : false;
+    let lastActiveAt = isFocused ? Date.now() : 0;
     const seenRequestIds = new Set<string>();
 
     const syncIfChanged = (force = false) => {
@@ -286,15 +292,41 @@ export function ExtensionHostCoordinator() {
           clientId: appActionsClientId,
           connectionId: activeConnectionId,
           actions: [...nextActions],
+          focused: isFocused,
+          lastActiveAt,
         },
       });
     };
+
+    const handleFocus = () => {
+      isFocused = true;
+      lastActiveAt = Date.now();
+      syncIfChanged(true);
+    };
+    const handleBlur = () => {
+      if (!isFocused) return;
+      isFocused = false;
+      syncIfChanged(true);
+    };
+    const handleVisibilityChange = () => {
+      if (document.visibilityState === "visible" && document.hasFocus()) {
+        handleFocus();
+      } else if (document.visibilityState === "hidden") {
+        handleBlur();
+      }
+    };
+
+    window.addEventListener("focus", handleFocus);
+    window.addEventListener("blur", handleBlur);
+    document.addEventListener("visibilitychange", handleVisibilityChange);
 
     const streamAtom = serverEnvironment.appActionsStream({
       environmentId: primaryEnvironmentId,
       input: {
         clientId: appActionsClientId,
         actions: [...initialActions],
+        focused: isFocused,
+        lastActiveAt,
       },
     });
     const unmountStream = appAtomRegistry.mount(streamAtom);
@@ -309,7 +341,11 @@ export function ExtensionHostCoordinator() {
       if (event.type === "invoke") {
         if (seenRequestIds.has(event.requestId)) return;
         seenRequestIds.add(event.requestId);
-        void invokeAppAction(event.qualifiedId, event.input).then((outcome) => {
+        void invokeAppAction(
+          event.qualifiedId,
+          event.input,
+          event.timeoutMs !== undefined ? { timeoutMs: event.timeoutMs } : undefined,
+        ).then((outcome) => {
           seenRequestIds.delete(event.requestId);
           void appActionsRespondCmd({
             environmentId: primaryEnvironmentId,
@@ -330,6 +366,9 @@ export function ExtensionHostCoordinator() {
     });
 
     return () => {
+      window.removeEventListener("focus", handleFocus);
+      window.removeEventListener("blur", handleBlur);
+      document.removeEventListener("visibilitychange", handleVisibilityChange);
       unsubscribeRegistry();
       unsubscribeStream();
       unmountStream();

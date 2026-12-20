@@ -8,6 +8,7 @@ import {
   rollbackExtensionFromHost,
   setWorkspaceMode,
   subscribeExtensionSlots,
+  useExtensionsRegistryState,
 } from "./extensionRuntime";
 
 interface ExtensionBoundaryProps {
@@ -104,20 +105,25 @@ export function ExtensionSlot({
   readonly fallback?: ReactNode;
 }) {
   const entries = useExtensionSlotEntries(kind, slotId);
+  const { installed } = useExtensionsRegistryState();
   if (entries.length === 0) {
     return <>{fallback}</>;
   }
   return (
     <>
-      {entries.map((entry) => (
-        <ExtensionSlotBoundary
-          key={`${entry.extensionId}:${entry.kind}:${entry.id}`}
-          extensionId={entry.extensionId}
-          kind={kind}
-        >
-          {entry.render(slotProps)}
-        </ExtensionSlotBoundary>
-      ))}
+      {entries.map((entry) => {
+        const ext = installed.find((item) => item.manifest.id === entry.extensionId);
+        const resetKey = ext ? `${ext.manifest.version}:${ext.updatedAt}` : "";
+        return (
+          <ExtensionSlotBoundary
+            key={`${entry.extensionId}:${entry.kind}:${entry.id}:${resetKey}`}
+            extensionId={entry.extensionId}
+            kind={kind}
+          >
+            {entry.render(slotProps)}
+          </ExtensionSlotBoundary>
+        );
+      })}
     </>
   );
 }
