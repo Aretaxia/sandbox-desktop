@@ -56,6 +56,24 @@ jobs:
       - name: Install dependencies
         run: vp i --frozen-lockfile
 
+      - name: Sync desktop version from release tag
+        if: ${{ startsWith(inputs.tag || github.ref_name, 'v') }}
+        shell: pwsh
+        env:
+          RELEASE_TAG: ${{ inputs.tag || github.ref_name }}
+        run: |
+          node -e '
+            const fs = require("node:fs");
+            const tag = (process.env.RELEASE_TAG || "").replace(/^v/, "");
+            const match = tag.match(/^(\d+\.\d+\.\d+)/);
+            if (!match) process.exit(0);
+            const path = "apps/desktop/package.json";
+            const pkg = JSON.parse(fs.readFileSync(path, "utf8"));
+            pkg.version = match[1];
+            fs.writeFileSync(path, JSON.stringify(pkg, null, 2) + "\n");
+            console.log(`Synced desktop version to ${pkg.version} (from tag ${process.env.RELEASE_TAG})`);
+          '
+
       - name: Build Windows x64 NSIS installer
         shell: pwsh
         env:
