@@ -29,11 +29,53 @@ import * as McpInvocationContext from "../mcp/McpInvocationContext.ts";
 import * as ThreadManagementService from "../orchestration-v2/ThreadManagementService.ts";
 import * as ServerBrowser from "../preview/ServerBrowser.ts";
 import * as ProjectService from "../project/ProjectService.ts";
-import { isWithinRoot } from "../workspace/KnownWorkspaces.ts";
+import { isWithinRoot, KnownWorkspaces } from "../workspace/KnownWorkspaces.ts";
 import * as ExtensionManagerService from "./ExtensionManagerService.ts";
 import { bundleExtensionServer, isSourceExtensionEntry } from "./extensionBundler.ts";
 
 const SERVER_ACTIVATE_TIMEOUT_MS = 5_000;
+const SAFE_EXTENSION_ENV_KEYS = new Set([
+  "PATH",
+  "Path",
+  "HOME",
+  "USERPROFILE",
+  "HOMEDRIVE",
+  "HOMEPATH",
+  "SYSTEMROOT",
+  "SystemRoot",
+  "COMSPEC",
+  "ComSpec",
+  "WINDIR",
+  "TEMP",
+  "TMP",
+  "TMPDIR",
+  "LANG",
+  "LC_ALL",
+  "NODE_ENV",
+  "PATHEXT",
+]);
+const SECRET_ENV_KEY_PATTERN = /(?:SECRET|TOKEN|PASSWORD|PASSWD|API_?KEY|PRIVATE_?KEY|CREDENTIAL)/i;
+
+function buildSafeProcessEnv(
+  hostEnv: Readonly<Record<string, string | undefined>>,
+  callerEnv?: Readonly<Record<string, string | undefined>>,
+): Record<string, string> {
+  const result: Record<string, string> = {};
+  for (const key of SAFE_EXTENSION_ENV_KEYS) {
+    const value = hostEnv[key];
+    if (typeof value === "string") {
+      result[key] = value;
+    }
+  }
+  if (callerEnv) {
+    for (const [key, value] of Object.entries(callerEnv)) {
+      if (typeof value === "string" && !SECRET_ENV_KEY_PATTERN.test(key)) {
+        result[key] = value;
+      }
+    }
+  }
+  return result;
+}
 
 export interface ExtensionHttpRequest {
   readonly method: "GET" | "POST";
@@ -233,6 +275,7 @@ export class ExtensionServerHost extends Context.Service<
       readonly name: string;
       readonly instructions: string;
     }>;
+    readonly getLoadErrors: () => Readonly<Record<string, string>>;
     readonly toolsChanged: Stream.Stream<void>;
   }
 >()("t3/extensions/ExtensionServerHost") {}
@@ -253,6 +296,7 @@ const make = Effect.gen(function* () {
   const projectService = Option.getOrUndefined(
     yield* Effect.serviceOption(ProjectService.ProjectService),
   );
+  const knownWorkspaces = Option.getOrUndefined(yield* Effect.serviceOption(KnownWorkspaces));
   const hostScope = yield* Scope.Scope;
   const hostContext = yield* Effect.context<never>();
   const runPromise = Effect.runPromiseWith(hostContext);
@@ -261,10 +305,68 @@ const make = Effect.gen(function* () {
   const extensionsRootDir = path.join(config.stateDir, "extensions");
   const storageRootDir = path.join(config.stateDir, "extension-data");
   const loadedById = new Map<string, LoadedServerExtension>();
+  const loadErrorsById = new Map<string, string>();
   const toolToExtension = new Map<string, string>();
   const toolsChangedPubSub = yield* PubSub.unbounded<void>();
 
+  const assertKnownWorkspaceTarget = Effect.fnUntraced(function* (
+    workspaceRoot: string,
+    relativePath: string,
+    mode: "read" | "write",
+  ) {
+    if (!knownWorkspaces) {
+      return yield* new ExtensionOperationError({
+        reason: "invalid_source",
+        message: "Workspace access is unavailable.",
+      });
+    }
+    const resolvedRoot = path.resolve(workspaceRoot);
+    yield* knownWorkspaces.assertContains(resolvedRoot);
+    const realRoot = yield* fs.realPath(resolvedRoot);
+    const target = path.resolve(realRoot, relativePath);
+    if (!isWithinRoot(path, target, realRoot)) {
+      return yield* new ExtensionOperationError({
+        reason: "invalid_source",
+        message: `Path escapes workspace root: ${relativePath}`,
+      });
+    }
+    if (mode === "read") {
+      const realTarget = yield* fs.realPath(target);
+      if (!isWithinRoot(path, realTarget, realRoot)) {
+        return yield* new ExtensionOperationError({
+          reason: "invalid_source",
+          message: `Path escapes workspace root: ${relativePath}`,
+        });
+      }
+      return realTarget;
+    }
+    let ancestor = target;
+    while (true) {
+      const exists = yield* fs.exists(ancestor).pipe(Effect.orElseSucceed(() => false));
+      if (exists) {
+        const realAncestor = yield* fs.realPath(ancestor);
+        if (!isWithinRoot(path, realAncestor, realRoot)) {
+          return yield* new ExtensionOperationError({
+            reason: "invalid_source",
+            message: `Path escapes workspace root: ${relativePath}`,
+          });
+        }
+        break;
+      }
+      const parent = path.dirname(ancestor);
+      if (parent === ancestor) {
+        return yield* new ExtensionOperationError({
+          reason: "invalid_source",
+          message: `Path escapes workspace root: ${relativePath}`,
+        });
+      }
+      ancestor = parent;
+    }
+    return target;
+  });
+
   const unloadExtension = Effect.fnUntraced(function* (extensionId: string) {
+    loadErrorsById.delete(extensionId);
     const existing = loadedById.get(extensionId);
     if (!existing) return;
     loadedById.delete(extensionId);
@@ -282,15 +384,25 @@ const make = Effect.gen(function* () {
     if (!serverEntry) return;
 
     const extId = ext.manifest.id;
+    loadErrorsById.delete(extId);
     const packageDir = path.join(extensionsRootDir, extId, ext.manifest.version);
     let runtimeEntry = serverEntry;
     if (isSourceExtensionEntry(serverEntry)) {
-      yield* bundleExtensionServer({
+      const bundleExit = yield* bundleExtensionServer({
         path,
         packageDir,
         sourceRelativePath: serverEntry,
         outRelativePath: "dist/server.mjs",
-      });
+      }).pipe(Effect.exit);
+      if (Exit.isFailure(bundleExit)) {
+        const message = Cause.pretty(bundleExit.cause);
+        loadErrorsById.set(extId, message);
+        yield* Effect.logWarning(`Failed to bundle server entry for extension "${extId}"`, {
+          extensionId: extId,
+          error: message,
+        });
+        return;
+      }
       runtimeEntry = "dist/server.mjs";
     }
 
@@ -423,22 +535,18 @@ const make = Effect.gen(function* () {
           if (!permissions.has("workspace.read")) {
             throw new Error(`Extension "${extId}" lacks "workspace.read" permission.`);
           }
-          const resolvedRoot = path.resolve(workspaceRoot);
-          const target = path.resolve(resolvedRoot, relativePath);
-          if (!isWithinRoot(path, target, resolvedRoot)) {
-            throw new Error(`Path escapes workspace root: ${relativePath}`);
-          }
+          const target = await runPromise(
+            assertKnownWorkspaceTarget(workspaceRoot, relativePath, "read"),
+          );
           return await runPromise(fs.readFileString(target));
         },
         writeFile: async (workspaceRoot, relativePath, content) => {
           if (!permissions.has("workspace.write")) {
             throw new Error(`Extension "${extId}" lacks "workspace.write" permission.`);
           }
-          const resolvedRoot = path.resolve(workspaceRoot);
-          const target = path.resolve(resolvedRoot, relativePath);
-          if (!isWithinRoot(path, target, resolvedRoot)) {
-            throw new Error(`Path escapes workspace root: ${relativePath}`);
-          }
+          const target = await runPromise(
+            assertKnownWorkspaceTarget(workspaceRoot, relativePath, "write"),
+          );
           await runPromise(
             fs
               .makeDirectory(path.dirname(target), { recursive: true })
@@ -468,10 +576,10 @@ const make = Effect.gen(function* () {
               .spawn(
                 ChildProcess.make(input.command, [...(input.args ?? [])], {
                   cwd: input.cwd,
-                  env: { ...hostEnv, ...input.env },
+                  env: buildSafeProcessEnv(hostEnv, input.env),
                   stdin: "ignore",
-                  stdout: "pipe",
-                  stderr: "pipe",
+                  stdout: "ignore",
+                  stderr: "ignore",
                 }),
               )
               .pipe(Scope.provide(extScope)),
@@ -516,6 +624,12 @@ const make = Effect.gen(function* () {
     }).pipe(Effect.timeout(SERVER_ACTIVATE_TIMEOUT_MS), Effect.exit);
 
     if (Exit.isFailure(activationExit)) {
+      const message = Cause.pretty(activationExit.cause);
+      loadErrorsById.set(extId, message);
+      yield* Effect.logWarning(`Failed to activate server entry for extension "${extId}"`, {
+        extensionId: extId,
+        error: message,
+      });
       yield* Deferred.succeed(disposed, undefined).pipe(Effect.ignore);
       yield* Scope.close(extScope, Exit.void).pipe(Effect.ignore);
       for (const toolName of mcpTools.keys()) {
@@ -563,7 +677,16 @@ const make = Effect.gen(function* () {
     for (const [extId, ext] of desired) {
       const nextKey = `${ext.manifest.version}:${ext.updatedAt}`;
       if (loadedById.get(extId)?.versionKey === nextKey) continue;
-      yield* loadExtension(ext).pipe(Effect.ignore);
+      yield* loadExtension(ext).pipe(
+        Effect.catchCause((cause) => {
+          const message = Cause.pretty(cause);
+          loadErrorsById.set(extId, message);
+          return Effect.logWarning(`Unexpected error loading server extension "${extId}"`, {
+            extensionId: extId,
+            error: message,
+          });
+        }),
+      );
       changed = true;
     }
 
@@ -573,12 +696,25 @@ const make = Effect.gen(function* () {
   });
 
   const initialList = yield* extensionManager.listInstalled();
-  yield* syncExtensions(initialList).pipe(Effect.ignore);
+  yield* syncExtensions(initialList).pipe(
+    Effect.catchCause((cause) =>
+      Effect.logWarning("Failed to sync initial server extensions", {
+        error: Cause.pretty(cause),
+      }),
+    ),
+  );
 
   yield* extensionManager.changes.pipe(
-    Stream.mapEffect((event) => syncExtensions(event.extensions)),
+    Stream.mapEffect((event) =>
+      syncExtensions(event.extensions).pipe(
+        Effect.catchCause((cause) =>
+          Effect.logWarning("Failed to sync server extensions after change", {
+            error: Cause.pretty(cause),
+          }),
+        ),
+      ),
+    ),
     Stream.runDrain,
-    Effect.ignore,
     Effect.forkIn(hostScope),
   );
 
@@ -735,6 +871,7 @@ const make = Effect.gen(function* () {
       }
       return entries;
     },
+    getLoadErrors: () => Object.fromEntries(loadErrorsById),
     toolsChanged: Stream.fromPubSub(toolsChangedPubSub),
   });
 });

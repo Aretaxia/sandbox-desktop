@@ -1,4 +1,6 @@
+import { thrownErrorMessage } from "@t3tools/client-runtime/errors";
 import { scopeProjectRef } from "@t3tools/client-runtime/environment";
+import { squashAtomCommandFailure } from "@t3tools/client-runtime/state/runtime";
 import type { AppActionSummary, ExtensionId, InstalledExtension } from "@t3tools/contracts";
 import { useNavigate } from "@tanstack/react-router";
 import { AsyncResult } from "effect/reactivity";
@@ -136,18 +138,24 @@ export function ExtensionHostCoordinator() {
         return result._tag === "Success" ? result.value.data : {};
       },
       rollbackExtension: async (extensionId) => {
-        if (!primaryEnvironmentId) return;
+        if (!primaryEnvironmentId) {
+          throw new Error(gt`No environment connected.`);
+        }
         const result = await rollbackCmd({
           environmentId: primaryEnvironmentId,
           input: { id: extensionId as ExtensionId },
         });
-        if (result._tag === "Success") {
-          toastManager.add({
-            type: "success",
-            title: gt`Restored previous version`,
-            description: gt`Rolled back ${extensionId} to ${result.value.restoredSnapshotId}.`,
-          });
+        if (result._tag !== "Success") {
+          const failure = squashAtomCommandFailure(result);
+          throw new Error(
+            thrownErrorMessage(failure, formatMessage) ?? gt`Could not restore previous version.`,
+          );
         }
+        toastManager.add({
+          type: "success",
+          title: gt`Restored previous version`,
+          description: gt`Rolled back ${extensionId} to ${result.value.restoredSnapshotId}.`,
+        });
       },
       openAgentWithContext: async ({ extensionId, prompt, context }) => {
         const contextBlock = context
@@ -178,6 +186,7 @@ export function ExtensionHostCoordinator() {
     });
   }, [
     connected,
+    formatMessage,
     gt,
     handleNewThread,
     navigate,

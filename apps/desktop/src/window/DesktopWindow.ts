@@ -16,6 +16,7 @@ import {
   type DatabaseMigrationProgress,
   type DesktopSnapShotEvent,
   DEFAULT_CLIENT_SETTINGS,
+  ExtensionId,
 } from "@t3tools/contracts";
 
 import * as DesktopAssets from "../app/DesktopAssets.ts";
@@ -477,13 +478,30 @@ export const make = Effect.gen(function* () {
     yield* previewManager.reapplyZoom();
   });
 
+  const isExtensionId = Schema.is(ExtensionId);
+
+  function applyStandaloneAppLaunchArgs(baseUrl: string, argv: readonly string[]): string {
+    const appArg = argv.find((arg) => arg.startsWith("--app="));
+    if (!appArg) return baseUrl;
+    const extensionId = appArg.slice("--app=".length).trim();
+    if (!isExtensionId(extensionId)) return baseUrl;
+    const parsed = URL.parse(baseUrl);
+    if (!parsed) return baseUrl;
+    parsed.searchParams.set("app", extensionId);
+    parsed.searchParams.set("standalone", "1");
+    return parsed.toString();
+  }
+
   const createWindow = Effect.fn("desktop.window.createWindow")(function* (): Effect.fn.Return<
     Option.Option<Electron.BrowserWindow>,
     DesktopWindowError
   > {
     if (yield* Ref.get(desktopState.quitting)) return Option.none();
     yield* previewManager.getBrowserSession();
-    const applicationUrl = getDesktopUrl(environment.isDevelopment);
+    const applicationUrl = applyStandaloneAppLaunchArgs(
+      getDesktopUrl(environment.isDevelopment),
+      process.argv,
+    );
     const iconPaths = yield* assets.iconPaths;
     const iconOption = getIconOption(iconPaths, environment.platform);
     shouldUseDarkColors = yield* electronTheme.shouldUseDarkColors;

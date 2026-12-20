@@ -42,8 +42,8 @@ export function AppCanvasControls({
   const handleAddToDock = async () => {
     if (!extension || !window.desktopBridge?.installAppDockLauncher) return;
     const url = new URL(window.location.href);
-    url.searchParams.set("standaloneApp", extension.manifest.id);
-    url.searchParams.set("appName", appLabel);
+    url.searchParams.set("app", extension.manifest.id);
+    url.searchParams.set("standalone", "1");
     try {
       await window.desktopBridge.installAppDockLauncher({
         extensionId: extension.manifest.id,

@@ -1162,7 +1162,7 @@ export interface DesktopBridge {
   installAppDockLauncher?: (input: {
     readonly extensionId: string;
     readonly appName: string;
-    readonly appUrl: string;
+    readonly appUrl?: string;
   }) => Promise<{ readonly path: string }>;
   /**
    * The OS locale as a BCP-47 tag, which the renderer cannot read for itself:

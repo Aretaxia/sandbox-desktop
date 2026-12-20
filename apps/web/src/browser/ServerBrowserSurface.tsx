@@ -337,7 +337,7 @@ export function ServerBrowserSurface(props: {
     clientRef.current?.send(input);
   };
 
-  const clearInput = () => {
+  const clearInput = useEffectEvent(() => {
     if (inputFrameRef.current !== null) cancelAnimationFrame(inputFrameRef.current);
     inputFrameRef.current = null;
     pendingMoveRef.current = pendingWheelRef.current = null;
@@ -350,7 +350,7 @@ export function ServerBrowserSurface(props: {
     keySentRef.current = false;
     if (inputRef.current) inputRef.current.value = INPUT_SENTINEL;
     inputRef.current?.blur();
-  };
+  });
 
   const flushInput = () => {
     if (inputFrameRef.current !== null) cancelAnimationFrame(inputFrameRef.current);
@@ -374,7 +374,7 @@ export function ServerBrowserSurface(props: {
     pressedKeysRef.current.clear();
   };
 
-  const releaseHeldInput = () => {
+  const releaseHeldInput = useEffectEvent(() => {
     if (controlRef.current?.controller !== "you") return;
     let buttons = mouseButtonsRef.current;
     if (buttons !== 0) {
@@ -398,7 +398,7 @@ export function ServerBrowserSurface(props: {
       }
     }
     releaseHeldKeys();
-  };
+  });
 
   const scheduleFlush = () => {
     if (inputFrameRef.current === null) inputFrameRef.current = requestAnimationFrame(flushInput);
@@ -679,6 +679,7 @@ export function ServerBrowserSurface(props: {
             setAccessDenied(true);
             return;
           }
+          if (refreshTimer !== null) clearTimeout(refreshTimer);
           refreshTimer = setTimeout(
             () => refreshPreviewStreamAccess(environmentId),
             refusals === 1 ? 0 : 1_000 * 2 ** (refusals - 1),
@@ -703,7 +704,6 @@ export function ServerBrowserSurface(props: {
     access,
     accessDenied,
     capGeneration,
-    clearInput,
     environmentId,
     followSize,
     hostSetup,
@@ -721,28 +721,30 @@ export function ServerBrowserSurface(props: {
     }
     clientRef.current?.setPaused(documentHidden);
     syncNoFrameTimer(documentHidden);
-  }, [clearInput, documentHidden, releaseHeldInput]);
+  }, [documentHidden]);
+
+  const handleCanvasWheel = useEffectEvent((event: WheelEvent) => {
+    const point = pagePoint(event.clientX, event.clientY, false);
+    if (!point) return;
+    event.preventDefault();
+    const unit =
+      event.deltaMode === WheelEvent.DOM_DELTA_LINE
+        ? WHEEL_LINE_PX
+        : event.deltaMode === WheelEvent.DOM_DELTA_PAGE
+          ? (viewportRef.current?.height ?? 0)
+          : 1;
+    queueWheel(point, event.deltaX * unit, event.deltaY * unit, previewStreamModifiers(event));
+  });
 
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- registers a non-passive wheel listener on the canvas so it can stop the panel scrolling
   useEffect(() => {
     const canvas = canvasRef.current;
     if (!canvas) return;
     // Registered natively: React's wheel listener is passive and cannot stop the panel scrolling.
-    const onWheel = (event: WheelEvent) => {
-      const point = pagePoint(event.clientX, event.clientY, false);
-      if (!point) return;
-      event.preventDefault();
-      const unit =
-        event.deltaMode === WheelEvent.DOM_DELTA_LINE
-          ? WHEEL_LINE_PX
-          : event.deltaMode === WheelEvent.DOM_DELTA_PAGE
-            ? (viewportRef.current?.height ?? 0)
-            : 1;
-      queueWheel(point, event.deltaX * unit, event.deltaY * unit, previewStreamModifiers(event));
-    };
+    const onWheel = (event: WheelEvent) => handleCanvasWheel(event);
     canvas.addEventListener("wheel", onWheel, { passive: false });
     return () => canvas.removeEventListener("wheel", onWheel);
-  }, [pagePoint, queueWheel]);
+  }, []);
 
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- cancels pending input and viewport-sync timers when the component unmounts
   useEffect(

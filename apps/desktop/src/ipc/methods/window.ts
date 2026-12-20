@@ -8,6 +8,7 @@ import {
   DesktopThemeSchema,
   EDITORS,
   EditorId,
+  ExtensionId,
   PickedThemeFileSchema,
   PickFolderOptionsSchema,
   PRIMARY_LOCAL_ENVIRONMENT_ID,
@@ -650,25 +651,90 @@ export const revealThreadPopout = DesktopIpc.makeIpcMethod({
   }),
 });
 
+class DockLauncherError extends Schema.TaggedError<DockLauncherError>()("DockLauncherError", {
+  message: Schema.String,
+}) {}
+
+function escapeXml(value: string): string {
+  return value
+    .replaceAll("&", "&amp;")
+    .replaceAll("<", "&lt;")
+    .replaceAll(">", "&gt;")
+    .replaceAll('"', "&quot;")
+    .replaceAll("'", "&apos;");
+}
+
+function escapePosixSingleQuoted(value: string): string {
+  return value.replaceAll("'", "'\\''");
+}
+
+function buildMacOsStandaloneLauncherScript(extensionId: string): string {
+  const appBundleMatch = process.execPath.match(/^(.+?\.app)\/Contents\/MacOS\//);
+  const appArg = `--app=${extensionId}`;
+  if (appBundleMatch?.[1]) {
+    const escapedBundle = escapePosixSingleQuoted(appBundleMatch[1]);
+    return `#!/bin/sh
+exec open -a '${escapedBundle}' --args '${escapePosixSingleQuoted(appArg)}' '--standalone=1'
+`;
+  }
+  const escapedExec = escapePosixSingleQuoted(process.execPath);
+  const entryArg = process.argv[1];
+  if (entryArg && !entryArg.startsWith("-")) {
+    return `#!/bin/sh
+exec '${escapedExec}' '${escapePosixSingleQuoted(entryArg)}' '${escapePosixSingleQuoted(appArg)}' '--standalone=1'
+`;
+  }
+  return `#!/bin/sh
+exec '${escapedExec}' '${escapePosixSingleQuoted(appArg)}' '--standalone=1'
+`;
+}
+
 export const installAppDockLauncher = DesktopIpc.makeIpcMethod({
   channel: IpcChannels.INSTALL_APP_DOCK_LAUNCHER_CHANNEL,
   payload: Schema.Struct({
-    extensionId: Schema.String,
+    extensionId: ExtensionId,
     appName: Schema.String,
-    appUrl: Schema.String,
+    appUrl: Schema.optionalKey(Schema.String),
   }),
   result: Schema.Struct({
     path: Schema.String,
   }),
-  handler: Effect.fn("desktop.ipc.window.installAppDockLauncher")(function* (input) {
+  handler: Effect.fn("desktop.ipc.window.installAppDockLauncher")(function* (input, event) {
+    const platform = yield* HostProcess.Platform;
+    if (platform !== "darwin") {
+      return yield* new DockLauncherError({
+        message: "Dock launchers are only supported on macOS.",
+      });
+    }
+    const electronWindow = yield* ElectronWindow.ElectronWindow;
+    const mainWindow = yield* electronWindow.main;
+    if (
+      event === undefined ||
+      Option.isNone(mainWindow) ||
+      mainWindow.value.isDestroyed() ||
+      mainWindow.value.webContents.id !== event.sender.id
+    ) {
+      return yield* new DockLauncherError({
+        message: "Dock launcher installation must be initiated from the main window.",
+      });
+    }
+
     const fs = yield* FileSystem.FileSystem;
     const pathService = yield* Path.Path;
-    const platform = yield* HostProcess.Platform;
-    const safeName =
-      input.appName.replace(/[^a-zA-Z0-9 _-]+/g, "").trim() || input.extensionId || "Sandbox App";
+    const safeName = input.appName.replace(/[^a-zA-Z0-9 _-]+/g, "").trim();
+    if (!safeName || safeName === "." || safeName === "..") {
+      return yield* new DockLauncherError({
+        message: "Invalid application name for Dock launcher.",
+      });
+    }
     const safeBundleSuffix = input.extensionId.replace(/[^a-zA-Z0-9.-]+/g, "-");
-    const applicationsDir = pathService.join(NodeOS.homedir(), "Applications");
-    const appDir = pathService.join(applicationsDir, `${safeName}.app`);
+    const applicationsDir = pathService.resolve(NodeOS.homedir(), "Applications");
+    const appDir = pathService.resolve(applicationsDir, `${safeName}.app`);
+    if (pathService.dirname(appDir) !== applicationsDir) {
+      return yield* new DockLauncherError({
+        message: "Dock launcher path must remain inside ~/Applications.",
+      });
+    }
     const contentsDir = pathService.join(appDir, "Contents");
     const macOsDir = pathService.join(contentsDir, "MacOS");
     const resourcesDir = pathService.join(contentsDir, "Resources");
@@ -676,6 +742,8 @@ export const installAppDockLauncher = DesktopIpc.makeIpcMethod({
     yield* fs.makeDirectory(macOsDir, { recursive: true });
     yield* fs.makeDirectory(resourcesDir, { recursive: true });
 
+    const xmlBundleSuffix = escapeXml(safeBundleSuffix);
+    const xmlAppName = escapeXml(safeName);
     const plist = `<?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
@@ -685,11 +753,11 @@ export const installAppDockLauncher = DesktopIpc.makeIpcMethod({
   <key>CFBundleIconFile</key>
   <string>icon</string>
   <key>CFBundleIdentifier</key>
-  <string>codes.t3.sandbox.app.${safeBundleSuffix}</string>
+  <string>codes.t3.sandbox.app.${xmlBundleSuffix}</string>
   <key>CFBundleName</key>
-  <string>${safeName}</string>
+  <string>${xmlAppName}</string>
   <key>CFBundleDisplayName</key>
-  <string>${safeName}</string>
+  <string>${xmlAppName}</string>
   <key>CFBundlePackageType</key>
   <string>APPL</string>
   <key>CFBundleShortVersionString</key>
@@ -701,15 +769,7 @@ export const installAppDockLauncher = DesktopIpc.makeIpcMethod({
 `;
     yield* fs.writeFileString(pathService.join(contentsDir, "Info.plist"), plist);
 
-    const escapedUrl = input.appUrl.replaceAll("'", "'\\''");
-    const launcher = `#!/bin/sh
-URL='${escapedUrl}'
-if [ -d "/Applications/Google Chrome.app" ]; then
-  exec open -na "Google Chrome" --args --app="$URL" --new-window
-else
-  exec open "$URL"
-fi
-`;
+    const launcher = buildMacOsStandaloneLauncherScript(input.extensionId);
     const launchPath = pathService.join(macOsDir, "launch");
     yield* fs.writeFileString(launchPath, launcher);
     yield* fs.chmod(launchPath, 0o755);
@@ -719,9 +779,7 @@ fi
       yield* fs.copyFile(hostIconPath, pathService.join(resourcesDir, "icon.icns"));
     }
 
-    if (platform === "darwin") {
-      Electron.shell.showItemInFolder(appDir);
-    }
+    Electron.shell.showItemInFolder(appDir);
     return { path: appDir };
   }),
 });

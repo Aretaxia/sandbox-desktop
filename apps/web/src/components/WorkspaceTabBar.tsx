@@ -24,6 +24,7 @@ import { cn } from "../lib/utils";
 import { useSpacesStore } from "../spacesStore";
 import { useVisibleThreadShells } from "../state/entities";
 import { COLLAPSED_SIDEBAR_TITLEBAR_INSET_CLASS } from "../workspaceTitlebar";
+import { closeWorkspaceBrowserPreviewTabs } from "./WorkspaceBrowserTabView";
 import {
   activateWorkspaceTab,
   clearPendingSpaceSwitch,
@@ -154,7 +155,16 @@ export function WorkspaceTabBar() {
   };
 
   const handleCloseTab = (tabId: string) => {
+    const closingTab = tabs.find((tab) => tab.id === tabId);
     const fallback = closeWorkspaceTab(tabId);
+    if (
+      closingTab &&
+      !closingTab.pinned &&
+      closingTab.kind === "browser" &&
+      closingTab.previewTabId
+    ) {
+      closeWorkspaceBrowserPreviewTabs([closingTab.previewTabId]);
+    }
     if (fallback) {
       handleSelectTab(fallback);
     }

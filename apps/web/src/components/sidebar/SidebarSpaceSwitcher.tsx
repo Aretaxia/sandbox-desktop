@@ -45,6 +45,7 @@ import {
 } from "../../spacesStore";
 import { useVisibleThreadShells } from "../../state/entities";
 import { deleteSpaceTabs, switchSpace } from "../../workspaceTabsStore";
+import { closeWorkspaceBrowserPreviewTabs } from "../WorkspaceBrowserTabView";
 import { Button } from "../ui/button";
 import { Checkbox } from "../ui/checkbox";
 import {
@@ -836,7 +837,8 @@ export function SidebarSpaceSwitcher() {
     if (spaceId === DEFAULT_SPACE_ID) return;
     const wasActive = activeSpaceId === spaceId;
     deleteSpace(spaceId);
-    deleteSpaceTabs(spaceId);
+    const orphanedPreviewTabIds = deleteSpaceTabs(spaceId);
+    closeWorkspaceBrowserPreviewTabs(orphanedPreviewTabIds);
     if (wasActive) {
       handleSwitchSpace(DEFAULT_SPACE_ID);
     }

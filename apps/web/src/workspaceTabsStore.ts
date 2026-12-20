@@ -333,10 +333,15 @@ export function closeWorkspaceTab(tabId: string): WorkspaceTab | null {
   return fallbackTab;
 }
 
-export function deleteSpaceTabs(spaceId: SpaceId): void {
-  if (spaceId === DEFAULT_SPACE_ID) return;
+export function deleteSpaceTabs(spaceId: SpaceId): ReadonlyArray<string> {
+  if (spaceId === DEFAULT_SPACE_ID) return [];
+  let orphanedPreviewTabIds: ReadonlyArray<string> = [];
   useWorkspaceTabsStore.setState((state) => {
-    if (!(spaceId in state.bySpaceId)) return state;
+    const existingBucket = state.bySpaceId[spaceId];
+    if (!existingBucket) return state;
+    orphanedPreviewTabIds = existingBucket.tabs
+      .filter((tab) => tab.kind === "browser" && typeof tab.previewTabId === "string")
+      .map((tab) => tab.previewTabId!);
     const nextBySpaceId = { ...state.bySpaceId };
     delete nextBySpaceId[spaceId];
     const activeSpaceId = useSpacesStore.getState().activeSpaceId;
@@ -347,6 +352,7 @@ export function deleteSpaceTabs(spaceId: SpaceId): void {
       activeTabId: activeBucket.activeTabId,
     };
   });
+  return orphanedPreviewTabIds;
 }
 
 export function switchSpace(

@@ -869,17 +869,21 @@ const handleExtensionAssetRequest = Effect.gen(function* () {
   const suffix = url.value.pathname.slice(`${EXTENSION_ASSET_ROUTE_PREFIX}/`.length);
   const parts = suffix.split("/");
   if (parts.length >= 2 && parts[0] && parts[1] === "srv") {
-    const extId = yield* Effect.try({
-      try: () => decodeURIComponent(parts[0]!),
+    yield* authenticateRawRouteWithScope(AuthOrchestrationReadScope);
+    const decodedSrvPath = yield* Effect.try({
+      try: () => ({
+        extId: decodeURIComponent(parts[0]!),
+        subPath: parts
+          .slice(2)
+          .map((segment) => decodeURIComponent(segment))
+          .join("/"),
+      }),
       catch: () => ({ _tag: "InvalidExtensionServerPath" as const }),
     }).pipe(Effect.option);
-    if (Option.isNone(extId)) {
+    if (Option.isNone(decodedSrvPath)) {
       return HttpServerResponse.text("Bad Request", { status: 400 });
     }
-    const subPath = parts
-      .slice(2)
-      .map((segment) => decodeURIComponent(segment))
-      .join("/");
+    const { extId, subPath } = decodedSrvPath.value;
     const serverHost = Option.getOrUndefined(
       yield* Effect.serviceOption(ExtensionServerHost.ExtensionServerHost),
     );
@@ -887,16 +891,16 @@ const handleExtensionAssetRequest = Effect.gen(function* () {
       return HttpServerResponse.text("Not Found", { status: 404 });
     }
     const matched = serverHost.matchHttpRoute({
-      extensionId: extId.value,
+      extensionId: extId,
       method: request.method,
       subPath,
     });
     if (!matched) {
       return HttpServerResponse.text("Not Found", { status: 404 });
     }
-    yield* authenticateRawRouteWithScope(
-      matched.auth === "read" ? AuthOrchestrationReadScope : AuthOrchestrationOperateScope,
-    );
+    if (matched.auth === "operate") {
+      yield* authenticateRawRouteWithScope(AuthOrchestrationOperateScope);
+    }
     const query: Record<string, string> = {};
     for (const [k, v] of url.value.searchParams.entries()) {
       query[k] = v;
@@ -976,10 +980,9 @@ const handleExtensionAssetRequest = Effect.gen(function* () {
     return HttpServerResponse.text("Not Found", { status: 404 });
   }
   const fs = yield* FileSystem.FileSystem;
-  const bytes = yield* fs.readFile(resolved.filePath);
-  const digest = yield* Digest.Digest;
-  const hash = yield* digest.digestHex(Digest.sha256, bytes);
-  const etag = `W/"ext-${hash.slice(0, 24)}"`;
+  const fileInfo = yield* fs.stat(resolved.filePath);
+  const modifiedAt = Option.getOrUndefined(fileInfo.mtime);
+  const etag = weakFileEtag(fileInfo.size, modifiedAt?.getTime() ?? 0);
   const headers = {
     "cache-control": "private, max-age=60",
     "x-content-type-options": "nosniff",
@@ -988,6 +991,7 @@ const handleExtensionAssetRequest = Effect.gen(function* () {
   if (matchesIfNoneMatch(request.headers["if-none-match"], etag)) {
     return HttpServerResponse.empty({ status: 304, headers });
   }
+  const bytes = yield* fs.readFile(resolved.filePath);
   return HttpServerResponse.uint8Array(bytes, {
     status: 200,
     contentType: resolved.mimeType,

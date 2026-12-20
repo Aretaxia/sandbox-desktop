@@ -1,15 +1,38 @@
+import { runAtomCommand } from "@t3tools/client-runtime/state/runtime";
 import { ThreadId, type ScopedThreadRef } from "@t3tools/contracts";
 import { useEffect, useRef } from "react";
 
 import { useThreadPreviewState } from "../previewStateStore";
+import { appAtomRegistry } from "../rpc/atomRegistry";
 import { usePrimaryEnvironmentId } from "../state/environments";
 import { previewEnvironment } from "../state/preview";
+import { primaryEnvironmentIdAtom } from "../state/primaryEnvironment";
 import { useAtomCommand } from "../state/use-atom-command";
 import { setBrowserTabPreviewId, type WorkspaceTab } from "../workspaceTabsStore";
 import { openPreviewSession } from "./preview/openPreviewSession";
 import { PreviewView } from "./preview/PreviewView";
 
-const WORKSPACE_BROWSER_THREAD_ID = ThreadId.make("workspace-browser");
+export const WORKSPACE_BROWSER_THREAD_ID = ThreadId.make("workspace-browser");
+
+export function closeWorkspaceBrowserPreviewTabs(previewTabIds: ReadonlyArray<string>): void {
+  if (previewTabIds.length === 0) return;
+  const environmentId = appAtomRegistry.get(primaryEnvironmentIdAtom);
+  if (!environmentId) return;
+  for (const tabId of previewTabIds) {
+    void runAtomCommand(
+      appAtomRegistry,
+      previewEnvironment.close,
+      {
+        environmentId,
+        input: {
+          threadId: WORKSPACE_BROWSER_THREAD_ID,
+          tabId,
+        },
+      },
+      { label: "workspace browser preview close", reportFailure: false, reportDefect: false },
+    ).catch(() => {});
+  }
+}
 
 export function WorkspaceBrowserTabView({ tab }: { readonly tab: WorkspaceTab }) {
   const primaryEnvironmentId = usePrimaryEnvironmentId();

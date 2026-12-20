@@ -47,6 +47,13 @@ const MAX_COPY_BYTES = 50 * 1024 * 1024;
 const MAX_COPY_FILES = 2_000;
 const MAX_EXTENSION_SNAPSHOTS = 20;
 const SKIP_DIR_NAMES = new Set(["node_modules", ".git", ".DS_Store"]);
+const HIGH_RISK_PERMISSIONS = new Set<ExtensionPermission>([
+  "process.spawn",
+  "workspace.write",
+  "workspace.read",
+  "network.fetch",
+  "preview.bridge",
+]);
 
 export const SANDBOX_DESIGN_EXTENSION_ID = "sandbox.design" as ExtensionId;
 
@@ -699,6 +706,43 @@ const make = Effect.gen(function* () {
       ),
     );
 
+    const verboseListing = yield* spawner
+      .string(
+        ChildProcess.make("tar", ["-tvzf", archivePath], {
+          env,
+          stdin: "ignore",
+          stderr: "pipe",
+        }),
+      )
+      .pipe(
+        Effect.mapError(
+          (cause) =>
+            new ExtensionOperationError({
+              reason: "archive_invalid",
+              message: "Could not inspect downloaded extension archive metadata.",
+              cause,
+            }),
+        ),
+      );
+
+    for (const line of verboseListing.split(/\r?\n/)) {
+      const trimmedLine = line.trim();
+      if (!trimmedLine) continue;
+      const entryType = trimmedLine[0];
+      if (entryType !== "-" && entryType !== "d") {
+        return yield* new ExtensionOperationError({
+          reason: "archive_invalid",
+          message: `Unsupported archive entry type (${entryType}) rejected: ${trimmedLine}`,
+        });
+      }
+      if (trimmedLine.includes(" -> ") || trimmedLine.includes(" link to ")) {
+        return yield* new ExtensionOperationError({
+          reason: "archive_invalid",
+          message: `Archive symlink or hardlink entry rejected: ${trimmedLine}`,
+        });
+      }
+    }
+
     const listing = yield* spawner
       .string(
         ChildProcess.make("tar", ["-tzf", archivePath], {
@@ -722,8 +766,10 @@ const make = Effect.gen(function* () {
       const trimmed = entry.trim();
       if (!trimmed) continue;
       if (
+        trimmed.includes("\0") ||
         trimmed.startsWith("/") ||
         trimmed.startsWith("\\") ||
+        /^[a-zA-Z]:/.test(trimmed) ||
         trimmed.split(/[\\/]/).includes("..")
       ) {
         return yield* new ExtensionOperationError({
@@ -1040,6 +1086,55 @@ const make = Effect.gen(function* () {
     };
   });
 
+  const swapDirectoryAtomically = Effect.fnUntraced(function* (
+    stagingDir: string,
+    targetDir: string,
+    reason: "install_failed" | "rollback_failed",
+  ) {
+    const targetExists = yield* fs.exists(targetDir).pipe(Effect.orElseSucceed(() => false));
+    if (!targetExists) {
+      yield* fs.rename(stagingDir, targetDir).pipe(
+        Effect.mapError(
+          (cause) =>
+            new ExtensionOperationError({
+              reason,
+              message: `Could not activate extension package at ${targetDir}.`,
+              cause,
+            }),
+        ),
+      );
+      return;
+    }
+
+    const backupDir = `${targetDir}.backup-${(yield* random.uuidV4()).slice(0, 8)}`;
+    yield* fs.rename(targetDir, backupDir).pipe(
+      Effect.mapError(
+        (cause) =>
+          new ExtensionOperationError({
+            reason,
+            message: `Could not back up existing extension package at ${targetDir}.`,
+            cause,
+          }),
+      ),
+    );
+    const swapped = yield* fs.rename(stagingDir, targetDir).pipe(
+      Effect.mapError(
+        (cause) =>
+          new ExtensionOperationError({
+            reason,
+            message: `Could not activate extension package at ${targetDir}.`,
+            cause,
+          }),
+      ),
+      Effect.result,
+    );
+    if (swapped._tag === "Failure") {
+      yield* fs.rename(backupDir, targetDir).pipe(Effect.orElseSucceed(() => undefined));
+      return yield* swapped.failure;
+    }
+    yield* fs.remove(backupDir, { recursive: true }).pipe(Effect.orElseSucceed(() => undefined));
+  });
+
   const install = Effect.fn("ExtensionManagerService.install")(function* (input: {
     readonly source: ExtensionSource;
     readonly approvedPermissions?: ReadonlyArray<ExtensionPermission>;
@@ -1138,13 +1233,23 @@ const make = Effect.gen(function* () {
             }
           }
 
-          if (input.approvedPermissions) {
+          if (input.approvedPermissions !== undefined) {
             const approvedSet = new Set(input.approvedPermissions);
             const unapproved = rawManifest.permissions.filter((perm) => !approvedSet.has(perm));
             if (unapproved.length > 0) {
               return yield* new ExtensionOperationError({
                 reason: "permission_mismatch",
                 message: `Extension "${rawManifest.name}" requests unapproved permissions: ${unapproved.join(", ")}`,
+              });
+            }
+          } else {
+            const unapprovedHighRisk = rawManifest.permissions.filter((perm) =>
+              HIGH_RISK_PERMISSIONS.has(perm),
+            );
+            if (unapprovedHighRisk.length > 0) {
+              return yield* new ExtensionOperationError({
+                reason: "permission_mismatch",
+                message: `Extension "${rawManifest.name}" requires explicit approval for sensitive permissions: ${unapprovedHighRisk.join(", ")}`,
               });
             }
           }
@@ -1161,8 +1266,9 @@ const make = Effect.gen(function* () {
           ),
         );
 
-        const targetDir = path.join(extensionsRootDir, staged.manifest.id, staged.manifest.version);
-        yield* fs.makeDirectory(path.dirname(targetDir), { recursive: true }).pipe(
+        const extIdDir = path.join(extensionsRootDir, staged.manifest.id);
+        const targetDir = path.join(extIdDir, staged.manifest.version);
+        yield* fs.makeDirectory(extIdDir, { recursive: true }).pipe(
           Effect.mapError(
             (cause) =>
               new ExtensionOperationError({
@@ -1172,17 +1278,9 @@ const make = Effect.gen(function* () {
               }),
           ),
         );
-        yield* fs
-          .remove(targetDir, { recursive: true })
-          .pipe(Effect.orElseSucceed(() => undefined));
-        yield* fs.rename(stagingRoot, targetDir).pipe(
-          Effect.mapError(
-            (cause) =>
-              new ExtensionOperationError({
-                reason: "install_failed",
-                message: `Could not activate extension package for ${staged.manifest.id}.`,
-                cause,
-              }),
+        yield* swapDirectoryAtomically(stagingRoot, targetDir, "install_failed").pipe(
+          Effect.onError(() =>
+            fs.remove(stagingRoot, { recursive: true }).pipe(Effect.orElseSucceed(() => undefined)),
           ),
         );
 
@@ -1216,6 +1314,18 @@ const make = Effect.gen(function* () {
         ].toSorted((a, b) => a.manifest.name.localeCompare(b.manifest.name));
 
         yield* persistState(nextList);
+
+        const versionEntries = yield* fs
+          .readDirectory(extIdDir)
+          .pipe(Effect.orElseSucceed(() => [] as ReadonlyArray<string>));
+        for (const entry of versionEntries) {
+          if (entry !== staged.manifest.version) {
+            yield* fs
+              .remove(path.join(extIdDir, entry), { recursive: true })
+              .pipe(Effect.orElseSucceed(() => undefined));
+          }
+        }
+
         return { extension: installedRecord, extensions: nextList };
       }),
     );
@@ -1237,7 +1347,19 @@ const make = Effect.gen(function* () {
         const nextList = current.filter((item) => item.manifest.id !== input.id);
         yield* persistState(nextList);
         const extDir = path.join(extensionsRootDir, input.id);
+        const extSnapshotsDir = path.join(snapshotsRootDir, input.id);
+        const extDataDir = path.join(storageRootDir, input.id);
+        const extDataFile = path.join(storageRootDir, `${input.id}.json`);
         yield* fs.remove(extDir, { recursive: true }).pipe(Effect.orElseSucceed(() => undefined));
+        yield* fs
+          .remove(extSnapshotsDir, { recursive: true })
+          .pipe(Effect.orElseSucceed(() => undefined));
+        yield* fs
+          .remove(extDataDir, { recursive: true })
+          .pipe(Effect.orElseSucceed(() => undefined));
+        yield* fs
+          .remove(extDataFile, { recursive: true })
+          .pipe(Effect.orElseSucceed(() => undefined));
         return { removedId: input.id, extensions: nextList };
       }),
     );
@@ -1458,18 +1580,23 @@ const make = Effect.gen(function* () {
           extensionsRootDir,
           `.restore-${(yield* random.uuidV4()).slice(0, 8)}`,
         );
-        yield* copyDirectoryFiltered(snapshotFilesDir, stagingRestore);
-        const manifest = yield* readManifestFromDir(stagingRestore);
-        const compiled = yield* compilePackageIfNeeded(stagingRestore, manifest, false);
-        yield* fs.remove(extDir, { recursive: true }).pipe(Effect.orElseSucceed(() => undefined));
-        yield* fs.rename(stagingRestore, extDir).pipe(
-          Effect.mapError(
-            (cause) =>
-              new ExtensionOperationError({
-                reason: "rollback_failed",
-                message: `Could not restore files for "${input.id}".`,
-                cause,
-              }),
+        const compiled = yield* Effect.gen(function* () {
+          yield* copyDirectoryFiltered(snapshotFilesDir, stagingRestore);
+          const manifest = yield* readManifestFromDir(stagingRestore);
+          return yield* compilePackageIfNeeded(stagingRestore, manifest, false);
+        }).pipe(
+          Effect.onError(() =>
+            fs
+              .remove(stagingRestore, { recursive: true })
+              .pipe(Effect.orElseSucceed(() => undefined)),
+          ),
+        );
+        yield* saveSnapshotInternal(existing, extDir, `Before rollback to ${target.id}`);
+        yield* swapDirectoryAtomically(stagingRestore, extDir, "rollback_failed").pipe(
+          Effect.onError(() =>
+            fs
+              .remove(stagingRestore, { recursive: true })
+              .pipe(Effect.orElseSucceed(() => undefined)),
           ),
         );
         const now = DateTime.formatIso(yield* DateTime.now);
@@ -1580,12 +1707,88 @@ const make = Effect.gen(function* () {
       Effect.gen(function* () {
         const { existing, current, extDir } = yield* findInstalledOrFail(input.id);
         const base = path.resolve(extDir);
-        const target = path.resolve(base, input.relativePath);
-        if (!isWithinRoot(path, target, base)) {
+        const realBase = yield* fs.realPath(base).pipe(
+          Effect.mapError(
+            (cause) =>
+              new ExtensionOperationError({
+                reason: "not_found",
+                message: `Extension directory not found for "${input.id}".`,
+                cause,
+              }),
+          ),
+        );
+        const target = path.resolve(realBase, input.relativePath);
+        if (!isWithinRoot(path, target, realBase)) {
           return yield* new ExtensionOperationError({
             reason: "invalid_source",
             message: `Path escapes extension directory: ${input.relativePath}`,
           });
+        }
+        let ancestor = target;
+        while (true) {
+          const exists = yield* fs.exists(ancestor).pipe(Effect.orElseSucceed(() => false));
+          if (exists) {
+            const realAncestor = yield* fs.realPath(ancestor).pipe(
+              Effect.mapError(
+                (cause) =>
+                  new ExtensionOperationError({
+                    reason: "invalid_source",
+                    message: `Could not resolve path "${input.relativePath}".`,
+                    cause,
+                  }),
+              ),
+            );
+            if (!isWithinRoot(path, realAncestor, realBase)) {
+              return yield* new ExtensionOperationError({
+                reason: "invalid_source",
+                message: `Path escapes extension directory: ${input.relativePath}`,
+              });
+            }
+            break;
+          }
+          const parent = path.dirname(ancestor);
+          if (parent === ancestor) {
+            return yield* new ExtensionOperationError({
+              reason: "invalid_source",
+              message: `Path escapes extension directory: ${input.relativePath}`,
+            });
+          }
+          ancestor = parent;
+        }
+        const normalizedRelPath = path.relative(realBase, target).replace(/\\/g, "/");
+        if (normalizedRelPath === MANIFEST_FILENAME) {
+          const proposedManifest = yield* decodeManifestJson(input.content).pipe(
+            Effect.mapError(
+              (cause) =>
+                new ExtensionOperationError({
+                  reason: "invalid_manifest",
+                  message: `Invalid ${MANIFEST_FILENAME}: ${cause instanceof Error ? cause.message : String(cause)}`,
+                  cause,
+                }),
+            ),
+          );
+          if (proposedManifest.id !== existing.manifest.id) {
+            return yield* new ExtensionOperationError({
+              reason: "invalid_manifest",
+              message: "Cannot change extension id via editFile.",
+            });
+          }
+          const existingPerms = new Set(existing.manifest.permissions);
+          const addedPerms = proposedManifest.permissions.filter(
+            (perm) => !existingPerms.has(perm),
+          );
+          if (addedPerms.length > 0) {
+            return yield* new ExtensionOperationError({
+              reason: "permission_mismatch",
+              message: `Cannot add permissions without re-approval: ${addedPerms.join(", ")}`,
+            });
+          }
+          if (proposedManifest.entry.server !== existing.manifest.entry.server) {
+            return yield* new ExtensionOperationError({
+              reason: "permission_mismatch",
+              message: "Cannot modify extension server entry without re-approval.",
+            });
+          }
         }
         const snapshotId = yield* saveSnapshotInternal(
           existing,
