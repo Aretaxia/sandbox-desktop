@@ -41,16 +41,61 @@ export interface ActionMemoryOptions {
   readonly onChange?: (() => void) | undefined;
 }
 
+const UUID_SEGMENT_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+const NUMERIC_SEGMENT_PATTERN = /^\d+$/;
+
+function normalizePathSegments(rawPath: string): string {
+  const trimmed = rawPath.replace(/\/+$/, "") || "/";
+  if (trimmed === "/") return "/";
+  return trimmed
+    .split("/")
+    .map((segment) =>
+      UUID_SEGMENT_PATTERN.test(segment) || NUMERIC_SEGMENT_PATTERN.test(segment) ? ":id" : segment,
+    )
+    .join("/");
+}
+
 export function normalizeScopeUrl(rawUrl: string): string | null {
   const trimmed = rawUrl.trim();
   if (!/^https?:\/\//i.test(trimmed)) return null;
   try {
     const parsed = new URL(trimmed);
-    const pathname = parsed.pathname.replace(/\/+$/, "") || "/";
+    const pathname = normalizePathSegments(parsed.pathname);
+    if (parsed.hash.startsWith("#/")) {
+      const hashRoute = parsed.hash.slice(1).split(/[?#]/, 1)[0] ?? "/";
+      return `${parsed.origin.toLowerCase()}${pathname}#${normalizePathSegments(hashRoute)}`;
+    }
     return `${parsed.origin.toLowerCase()}${pathname}`;
   } catch {
     return null;
   }
+}
+
+export function deriveActionTargetLabel(
+  action: string,
+  target: ActionMemoryTarget & { readonly label?: string | undefined },
+): string {
+  const explicit = target.label?.trim();
+  if (explicit) return explicit;
+  const raw = (target.locator ?? target.selector ?? "").trim();
+  if (!raw) return action;
+  const roleMatch = /^role=([a-z0-9_-]+)\s*\[\s*name\s*=\s*(?:"([^"]+)"|'([^']+)')/i.exec(raw);
+  if (roleMatch) {
+    const role = roleMatch[1]!.toLowerCase();
+    const name = (roleMatch[2] ?? roleMatch[3] ?? "").trim();
+    if (name) return `${action} ${role} "${name}"`;
+  }
+  const textMatch = /^(?:text|label|placeholder)\s*=\s*(?:"([^"]+)"|'([^']+)'|(.+))$/i.exec(raw);
+  if (textMatch) {
+    const text = (textMatch[1] ?? textMatch[2] ?? textMatch[3] ?? "").trim();
+    if (text) return `${action} "${text}"`;
+  }
+  const testIdMatch = /data-testid\s*=\s*(?:"([^"]+)"|'([^']+)'|([^\s\]]+))/i.exec(raw);
+  if (testIdMatch) {
+    const testId = (testIdMatch[1] ?? testIdMatch[2] ?? testIdMatch[3] ?? "").trim();
+    if (testId) return `${action} ${testId}`;
+  }
+  return `${action}:${raw}`;
 }
 
 function normalizeLabelKey(rawLabel: string): string {

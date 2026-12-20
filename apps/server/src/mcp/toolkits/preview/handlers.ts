@@ -52,6 +52,11 @@ function normalizePreviewOpenInput(input: PreviewAutomationOpenInput): PreviewAu
   };
 }
 
+const websiteToolIcon = (url: unknown): { readonly toolIcon?: ToolActivityIcon } =>
+  typeof url === "string" && /^https?:\/\//i.test(url) && url.length <= 4096
+    ? { toolIcon: { _tag: "website" as const, pageUrl: url } }
+    : {};
+
 const invoke = Effect.fn("PreviewToolkit.invoke")(function* <A>(
   operation: PreviewAutomationOperation,
   input: unknown,
@@ -76,6 +81,21 @@ const invoke = Effect.fn("PreviewToolkit.invoke")(function* <A>(
     ...(tabId === undefined ? {} : { tabId }),
   });
   if (["status", "open", "navigate", "snapshot"].includes(operation)) return { result };
+  if (operation !== "evaluate" && typeof result === "object" && result !== null) {
+    if ("pageUrl" in result) {
+      const { pageUrl, ...rest } = result as { readonly pageUrl?: unknown };
+      return {
+        result: rest as A,
+        ...websiteToolIcon(pageUrl),
+      };
+    }
+    if ("url" in result) {
+      return {
+        result,
+        ...websiteToolIcon((result as { readonly url?: unknown }).url),
+      };
+    }
+  }
   const statusTabId =
     (operation !== "evaluate" && typeof result === "object" && result !== null
       ? (result as { tabId?: PreviewTabId }).tabId
@@ -92,9 +112,7 @@ const invoke = Effect.fn("PreviewToolkit.invoke")(function* <A>(
     .pipe(Effect.orElseSucceed(() => null));
   return {
     result,
-    ...(page?.url && /^https?:\/\//i.test(page.url) && page.url.length <= 4096
-      ? { toolIcon: { _tag: "website" as const, pageUrl: page.url } }
-      : {}),
+    ...websiteToolIcon(page?.url),
   };
 });
 

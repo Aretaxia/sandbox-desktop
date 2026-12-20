@@ -92,6 +92,14 @@ export const PreviewAutomationLearnedTarget = Schema.Struct({
 });
 export type PreviewAutomationLearnedTarget = typeof PreviewAutomationLearnedTarget.Type;
 
+export const PreviewAutomationDialogStatus = Schema.Struct({
+  type: Schema.String,
+  message: Schema.String,
+  defaultValue: Schema.String,
+  authChallengeId: Schema.optional(Schema.String),
+});
+export type PreviewAutomationDialogStatus = typeof PreviewAutomationDialogStatus.Type;
+
 export const PreviewAutomationStatus = Schema.Struct({
   available: Schema.Boolean,
   visible: Schema.Boolean.annotate({ description: VISIBLE_DESCRIPTION }),
@@ -111,16 +119,7 @@ export const PreviewAutomationStatus = Schema.Struct({
       generation: Schema.Number,
     }),
   ),
-  dialog: Schema.optional(
-    Schema.NullOr(
-      Schema.Struct({
-        type: Schema.String,
-        message: Schema.String,
-        defaultValue: Schema.String,
-        authChallengeId: Schema.optional(Schema.String),
-      }),
-    ),
-  ),
+  dialog: Schema.optional(Schema.NullOr(PreviewAutomationDialogStatus)),
   viewportSetting: Schema.optional(PreviewViewportSetting),
   viewport: Schema.optional(PreviewRenderedViewportSize),
   fileChooser: Schema.optional(
@@ -615,6 +614,7 @@ export const PreviewAutomationBatchStepResult = Schema.Struct({
   index: Schema.Int,
   action: Schema.String,
   ok: Schema.Boolean,
+  selected: Schema.optional(Schema.Array(Schema.String)),
   error: Schema.optional(Schema.String),
   durationMs: Schema.Number,
 });
@@ -627,6 +627,9 @@ export const PreviewAutomationBatchResult = Schema.Struct({
   error: Schema.NullOr(Schema.String),
   results: Schema.Array(PreviewAutomationBatchStepResult),
   totalDurationMs: Schema.Number,
+  url: Schema.optional(Schema.NullOr(Schema.String)),
+  title: Schema.optional(Schema.NullOr(Schema.String)),
+  dialog: Schema.optional(Schema.NullOr(PreviewAutomationDialogStatus)),
 });
 export type PreviewAutomationBatchResult = typeof PreviewAutomationBatchResult.Type;
 

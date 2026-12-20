@@ -48,6 +48,8 @@ export const T3_CODE_BROWSER_TOOL_INSTRUCTIONS = `
 ## T3 Code browser
 
 When browser work was asked, \`preview_*\` is the browser you share with the user: \`preview_status\` first, then \`preview_open\` if no tab can be automated. Prefer snapshot locators over coordinates. Switch browsers only if the tools are absent or \`preview_open\` says unsupported, the user asks, or two preview calls fail on one step. Then quote the error and switch.
+
+Speed ladder (prefer faster tiers): (1) \`app_actions_list\` / \`app_actions_invoke\` for direct Sandbox mini-app APIs, (2) \`preview_batch\` + \`learnedTargets\`, (3) \`preview_act\`, (4) \`preview_snapshot\` / screenshot fallback.
 `;
 
 const T3_CODE_DEVICE_TOOLS = ["device_list", "device_open", "device_screenshot", "device_close"];

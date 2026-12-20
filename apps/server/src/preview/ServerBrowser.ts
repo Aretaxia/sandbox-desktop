@@ -98,7 +98,7 @@ import * as ServerBrowserPage from "./ServerBrowserPage.ts";
 import * as PreviewBrowser from "./PreviewBrowser.ts";
 import * as PreviewBrowserHost from "./PreviewBrowserHost.ts";
 import { presentAsChrome, ServerBrowserContexts } from "./ServerBrowserContexts.ts";
-import { ActionMemory } from "./ActionMemory.ts";
+import { ActionMemory, deriveActionTargetLabel } from "./ActionMemory.ts";
 
 const decodeActionMemoryJson = Schema.decodeOption(Schema.fromJsonString(Schema.Unknown));
 import { BrowserControlInterrupted, SessionControl } from "./SessionControl.ts";
@@ -785,18 +785,48 @@ const make = Effect.gen(function* () {
   const launchersDir = NodePath.join(config.stateDir, "server-browser", "launchers");
 
   const tabs = new Map<string, ServerTab>();
+  const runActionMemoryWrite = Effect.runPromiseWith(
+    yield* Effect.context<FileSystem.FileSystem | Path.Path>(),
+  );
   const actionMemoryPath = NodePath.join(config.stateDir, "server-browser", "action-memory.json");
   let actionMemorySaveTimer: ReturnType<typeof setTimeout> | null = null;
+  let actionMemoryDirty = false;
+  let actionMemorySaveInFlight: Promise<void> | null = null;
+  const flushActionMemorySave = (): Promise<void> => {
+    if (actionMemorySaveTimer !== null) {
+      clearTimeout(actionMemorySaveTimer);
+      actionMemorySaveTimer = null;
+    }
+    if (actionMemorySaveInFlight !== null) {
+      return actionMemorySaveInFlight;
+    }
+    if (!actionMemoryDirty) {
+      return Promise.resolve();
+    }
+    const runLoop = async () => {
+      try {
+        while (actionMemoryDirty) {
+          actionMemoryDirty = false;
+          const payload = JSON.stringify(actionMemory.toSnapshot());
+          await runActionMemoryWrite(
+            writeFileStringAtomically({ filePath: actionMemoryPath, contents: payload }).pipe(
+              Effect.ignore,
+            ),
+          );
+        }
+      } finally {
+        actionMemorySaveInFlight = null;
+      }
+    };
+    actionMemorySaveInFlight = runLoop();
+    return actionMemorySaveInFlight;
+  };
   const scheduleActionMemorySave = () => {
-    if (actionMemorySaveTimer !== null) return;
+    actionMemoryDirty = true;
+    if (actionMemorySaveTimer !== null || actionMemorySaveInFlight !== null) return;
     actionMemorySaveTimer = setTimeout(() => {
       actionMemorySaveTimer = null;
-      const tmpPath = `${actionMemoryPath}.tmp`;
-      const payload = JSON.stringify(actionMemory.toSnapshot());
-      void NodeFSP.mkdir(NodePath.dirname(actionMemoryPath), { recursive: true })
-        .then(() => NodeFSP.writeFile(tmpPath, payload, { mode: 0o600 }))
-        .then(() => NodeFSP.rename(tmpPath, actionMemoryPath))
-        .catch(constVoid);
+      void flushActionMemorySave();
     }, 800);
   };
   const actionMemory = new ActionMemory({ onChange: scheduleActionMemorySave });
@@ -2931,7 +2961,11 @@ const make = Effect.gen(function* () {
   const rememberActionTarget = <A>(
     tab: ServerTab,
     action: string,
-    target: { readonly locator?: string | undefined; readonly selector?: string | undefined },
+    target: {
+      readonly locator?: string | undefined;
+      readonly selector?: string | undefined;
+      readonly label?: string | undefined;
+    },
     run: () => Promise<A>,
   ): Promise<A> => {
     const { locator, selector } = target;
@@ -2944,7 +2978,7 @@ const make = Effect.gen(function* () {
     } catch {
       return run();
     }
-    const label = `${action}:${locator ?? selector}`;
+    const label = deriveActionTargetLabel(action, target);
     return run().then(
       (result) => {
         actionMemory.recordOutcome(url, label, { locator, selector }, true);
@@ -3408,59 +3442,65 @@ const make = Effect.gen(function* () {
             ServerBrowserPage.click(tab.page, clickInput, pointerFor(tab)),
           ),
         );
-        return undefined;
+        return { pageUrl: statusUrlOf(tab) };
       }
       case "hover": {
         const hoverInput = input as PreviewAutomationHoverInput;
-        return recordAction(tab, "hover", () =>
+        await recordAction(tab, "hover", () =>
           rememberActionTarget(tab, "hover", hoverInput, () =>
             ServerBrowserPage.hover(tab.page, hoverInput, pointerFor(tab)),
           ),
         );
+        return { pageUrl: statusUrlOf(tab) };
       }
       case "select": {
         const selectInput = input as PreviewAutomationSelectInput;
-        return recordAction(tab, "select", () =>
+        const selected = await recordAction(tab, "select", () =>
           rememberActionTarget(tab, "select", selectInput, () =>
             ServerBrowserPage.select(tab.page, selectInput),
           ),
         );
+        return { ...selected, pageUrl: statusUrlOf(tab) };
       }
       case "drag":
-        return recordAction(tab, "drag", () =>
+        await recordAction(tab, "drag", () =>
           ServerBrowserPage.drag(tab.page, input as PreviewAutomationDragInput, pointerFor(tab)),
         );
+        return { pageUrl: statusUrlOf(tab) };
       case "upload":
-        return recordAction(tab, "upload", () =>
+        await recordAction(tab, "upload", () =>
           uploadFiles(tab, input as PreviewAutomationUploadInput),
         );
+        return { pageUrl: statusUrlOf(tab) };
       case "type": {
         // As for click: typing stops at the broker's deadline instead of running on after the reply.
         const typeInput = {
           ...(input as PreviewAutomationTypeInput),
           timeoutMs: Math.max(1, Math.floor(deadlineMs - performance.now())),
         };
-        return recordAction(tab, "type", () =>
+        await recordAction(tab, "type", () =>
           rememberActionTarget(tab, "type", typeInput, () =>
             ServerBrowserPage.type(tab.page, typeInput),
           ),
         );
+        return { pageUrl: statusUrlOf(tab) };
       }
       case "paste": {
         const pasteInput = {
           ...(input as PreviewAutomationPasteInput),
           timeoutMs: Math.max(1, Math.floor(deadlineMs - performance.now())),
         };
-        return recordAction(tab, "paste", () =>
+        await recordAction(tab, "paste", () =>
           rememberActionTarget(tab, "paste", pasteInput, () =>
             ServerBrowserPage.paste(tab.page, tab.cdp, pasteInput),
           ),
         );
+        return { pageUrl: statusUrlOf(tab) };
       }
       case "batch": {
         const batchInput = input as PreviewAutomationBatchInput;
-        return recordAction(tab, "batch", () =>
-          ServerBrowserPage.runBatchSteps(batchInput, deadlineMs, {
+        return recordAction(tab, "batch", async () => {
+          const batchResult = await ServerBrowserPage.runBatchSteps(batchInput, deadlineMs, {
             runStep: (step, stepTimeoutMs) =>
               rememberActionTarget(tab, step.action, step, async () => {
                 switch (step.action) {
@@ -3503,11 +3543,10 @@ const make = Effect.gen(function* () {
                     );
                     return;
                   case "select":
-                    await ServerBrowserPage.select(tab.page, {
+                    return await ServerBrowserPage.select(tab.page, {
                       ...(step as unknown as PreviewAutomationSelectInput),
                       timeoutMs: stepTimeoutMs,
                     });
-                    return;
                   case "scroll":
                     await ServerBrowserPage.scroll(
                       tab.page,
@@ -3532,20 +3571,37 @@ const make = Effect.gen(function* () {
                   }
                 }
               }),
-          }),
-        );
+          });
+          const loadError = loadErrorOf(tab);
+          const url = statusUrlOf(tab, loadError);
+          const title =
+            url === null || tab.dialog
+              ? null
+              : await withinStatusDeadline(
+                  tab.page.title().catch(() => ""),
+                  () => "",
+                ).then((value) => value || null);
+          return {
+            ...batchResult,
+            url,
+            title,
+            dialog: dialogStatus(tab),
+          };
+        });
       }
       case "press":
-        return recordAction(tab, "press", () =>
+        await recordAction(tab, "press", () =>
           ServerBrowserPage.press(tab.page, input as PreviewAutomationPressInput),
         );
+        return { pageUrl: statusUrlOf(tab) };
       case "scroll": {
         const scrollInput = input as PreviewAutomationScrollInput;
-        return recordAction(tab, "scroll", () =>
+        await recordAction(tab, "scroll", () =>
           rememberActionTarget(tab, "scroll", scrollInput, () =>
             ServerBrowserPage.scroll(tab.page, scrollInput),
           ),
         );
+        return { pageUrl: statusUrlOf(tab) };
       }
       case "evaluate":
         return ServerBrowserPage.evaluate(
@@ -3555,9 +3611,10 @@ const make = Effect.gen(function* () {
         );
       case "waitFor": {
         const waitForInput = input as PreviewAutomationWaitForInput;
-        return rememberActionTarget(tab, "waitFor", waitForInput, () =>
+        await rememberActionTarget(tab, "waitFor", waitForInput, () =>
           ServerBrowserPage.waitFor(tab.page, waitForInput),
         );
+        return { pageUrl: statusUrlOf(tab) };
       }
       case "recordingStart": {
         const recording = await startRecording(tab);
@@ -4441,6 +4498,7 @@ const make = Effect.gen(function* () {
   );
   yield* Effect.addFinalizer(() =>
     Effect.promise(async () => {
+      await flushActionMemorySave();
       await contexts.close();
     }),
   );

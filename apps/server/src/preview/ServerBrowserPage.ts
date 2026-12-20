@@ -1119,13 +1119,25 @@ export const type = async (page: Page, input: PreviewAutomationTypeInput) => {
   await typeKeys(page, input.text, timeoutMs, deadline);
 };
 
-const writeClipboardScript = (text: string) =>
-  `(async () => {
-    const cb = globalThis.navigator && globalThis.navigator.clipboard;
-    if (!cb || typeof cb.writeText !== "function") return false;
+const dispatchSyntheticPasteScript = (text: string) =>
+  `(() => {
     try {
-      await cb.writeText(${JSON.stringify(text)});
-      return true;
+      let target = document.activeElement;
+      while (target && target.shadowRoot && target.shadowRoot.activeElement) {
+        target = target.shadowRoot.activeElement;
+      }
+      const el = target || document.body || document.documentElement;
+      if (!el || typeof ClipboardEvent !== "function" || typeof DataTransfer !== "function") {
+        return false;
+      }
+      const clipboardData = new DataTransfer();
+      clipboardData.setData("text/plain", ${JSON.stringify(text)});
+      const event = new ClipboardEvent("paste", {
+        bubbles: true,
+        cancelable: true,
+        clipboardData,
+      });
+      return !el.dispatchEvent(event);
     } catch {
       return false;
     }
@@ -1149,19 +1161,21 @@ export const paste = async (page: Page, cdp: CDPSession, input: PreviewAutomatio
     await page.keyboard.press("Delete");
   }
   if (input.text.length === 0) return;
-  const clipboardWritten = await pageAnswer(
-    page.evaluate(writeClipboardScript(input.text)).catch(() => false),
+  const handledByPasteEvent = await pageAnswer(
+    page.evaluate(dispatchSyntheticPasteScript(input.text)).catch(() => false),
     Math.min(500, remaining()),
   ).catch(() => false);
-  if (clipboardWritten === true) {
-    await page.keyboard.press("ControlOrMeta+V");
+  if (handledByPasteEvent === true) {
     return;
   }
   await cdp.send("Input.insertText", { text: input.text });
 };
 
 export interface BatchStepExecutor {
-  readonly runStep: (step: PreviewAutomationBatchStep, stepTimeoutMs: number) => Promise<void>;
+  readonly runStep: (
+    step: PreviewAutomationBatchStep,
+    stepTimeoutMs: number,
+  ) => Promise<PreviewAutomationSelectResult | void>;
 }
 
 export const runBatchSteps = async (
@@ -1183,12 +1197,13 @@ export const runBatchSteps = async (
     const stepTimeoutMs =
       step.timeoutMs === undefined ? remainingMs : Math.min(step.timeoutMs, remainingMs);
     try {
-      await executor.runStep(step, stepTimeoutMs);
+      const stepResult = await executor.runStep(step, stepTimeoutMs);
       completed += 1;
       results.push({
         index,
         action: step.action,
         ok: true,
+        ...(stepResult && "selected" in stepResult ? { selected: stepResult.selected } : {}),
         durationMs: Math.round(performance.now() - stepStart),
       });
     } catch (cause) {

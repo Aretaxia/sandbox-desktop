@@ -893,5 +893,15 @@ const make = Effect.gen(function* () {
   });
 });
 
+export function toProviderAppContext(
+  host: ExtensionServerHost["Service"] | undefined,
+): ReadonlyArray<{ readonly key: string; readonly text: string }> {
+  if (!host) return [];
+  return host.getActiveAgentInstructions().map((entry) => ({
+    key: `extension_${entry.extensionId.replace(/[^\w.-]/g, "_")}`,
+    text: `## Extension: ${entry.name}\n\n${entry.instructions}`,
+  }));
+}
+
 export const ExtensionServerHostLayer = Layer.effect(ExtensionServerHost, make);
 export const layer = ExtensionServerHostLayer;

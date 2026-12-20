@@ -5,6 +5,7 @@ import {
   ACTION_MEMORY_MAX_ENTRIES_PER_SCOPE,
   ACTION_MEMORY_MAX_SCOPES,
   ActionMemory,
+  deriveActionTargetLabel,
   normalizeScopeUrl,
 } from "./ActionMemory.ts";
 
@@ -128,5 +129,67 @@ describe("ActionMemory", () => {
     expect(
       memory.listForUrl(`https://site-${ACTION_MEMORY_MAX_SCOPES + 4}.example.com/page`),
     ).toEqual([{ label: "click:#ok", selector: "#ok", hits: 1 }]);
+  });
+
+  it("preserves hash routes and normalizes UUID and numeric path segments to :id", () => {
+    expect(normalizeScopeUrl("https://app.example.com/issues/101")).toBe(
+      "https://app.example.com/issues/:id",
+    );
+    expect(normalizeScopeUrl("https://app.example.com/issues/102")).toBe(
+      "https://app.example.com/issues/:id",
+    );
+    expect(
+      normalizeScopeUrl("https://app.example.com/items/550e8400-e29b-41d4-a716-446655440000/edit/"),
+    ).toBe("https://app.example.com/items/:id/edit");
+    expect(normalizeScopeUrl("https://app.example.com/#/orders/101?tab=details")).toBe(
+      "https://app.example.com/#/orders/:id",
+    );
+    expect(normalizeScopeUrl("https://app.example.com/#/settings")).toBe(
+      "https://app.example.com/#/settings",
+    );
+    expect(normalizeScopeUrl("https://app.example.com/app/#/users/42/")).toBe(
+      "https://app.example.com/app#/users/:id",
+    );
+
+    const memory = new ActionMemory();
+    memory.recordOutcome(
+      "https://app.example.com/issues/101",
+      'click button "Close"',
+      { locator: "role=button[name='Close']" },
+      true,
+    );
+    expect(memory.listForUrl("https://app.example.com/issues/102")).toEqual([
+      { label: 'click button "Close"', locator: "role=button[name='Close']", hits: 1 },
+    ]);
+
+    memory.recordOutcome(
+      "https://app.example.com/#/orders",
+      "click:#new-order",
+      { selector: "#new-order" },
+      true,
+    );
+    expect(memory.listForUrl("https://app.example.com/#/settings")).toEqual([]);
+    expect(memory.listForUrl("https://app.example.com/#/orders?filter=open")).toEqual([
+      { label: "click:#new-order", selector: "#new-order", hits: 1 },
+    ]);
+  });
+
+  it("derives semantic labels from explicit hints or accessible locators", () => {
+    expect(
+      deriveActionTargetLabel("click", {
+        locator: "role=button[name='Submit']",
+        label: "Submit order",
+      }),
+    ).toBe("Submit order");
+    expect(deriveActionTargetLabel("click", { locator: "role=button[name='Apply']" })).toBe(
+      'click button "Apply"',
+    );
+    expect(deriveActionTargetLabel("type", { locator: 'placeholder="Search issues"' })).toBe(
+      'type "Search issues"',
+    );
+    expect(deriveActionTargetLabel("click", { selector: '[data-testid="save-btn"]' })).toBe(
+      "click save-btn",
+    );
+    expect(deriveActionTargetLabel("click", { selector: "#pay" })).toBe("click:#pay");
   });
 });
