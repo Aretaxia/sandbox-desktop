@@ -1,6 +1,10 @@
+import * as NodeURL from "node:url";
+
 import { ExtensionOperationError } from "@t3tools/contracts";
+import * as HostProcess from "@t3tools/shared/HostProcess";
 import * as esbuild from "esbuild";
 import * as Effect from "effect/Effect";
+import * as FileSystem from "effect/FileSystem";
 import type * as Path from "effect/Path";
 
 const HOST_EXTERNAL_NAMESPACE = "sandbox-host-external";
@@ -10,6 +14,63 @@ const HOST_EXTERNAL_TARGETS = new Set([
   "react/jsx-runtime",
   "react/jsx-dev-runtime",
 ]);
+
+function resolveUnpackedEsbuildCandidates(input: {
+  readonly path: Path.Path;
+  readonly platform: NodeJS.Platform;
+  readonly arch: string;
+}): ReadonlyArray<string> {
+  const exe = input.platform === "win32" ? "esbuild.exe" : "esbuild";
+  const platformPkg = `@esbuild/${input.platform}-${input.arch}`;
+  const roots = new Set<string>();
+  const resourcesPath = (process as NodeJS.Process & { readonly resourcesPath?: string })
+    .resourcesPath;
+  if (resourcesPath) {
+    roots.add(input.path.join(resourcesPath, "app.asar.unpacked"));
+  }
+  const modulePath = NodeURL.fileURLToPath(import.meta.url);
+  const asarMarker = `${input.path.sep}app.asar${input.path.sep}`;
+  const asarIndex = modulePath.indexOf(asarMarker);
+  if (asarIndex !== -1) {
+    roots.add(input.path.join(modulePath.slice(0, asarIndex), "app.asar.unpacked"));
+  }
+  const candidates: Array<string> = [];
+  for (const root of roots) {
+    candidates.push(input.path.join(root, "node_modules", platformPkg, "bin", exe));
+    candidates.push(input.path.join(root, "node_modules", "esbuild", "bin", exe));
+  }
+  return candidates;
+}
+
+function readEsbuildBinaryPath(): string | undefined {
+  return process.env.ESBUILD_BINARY_PATH;
+}
+
+function setEsbuildBinaryPath(binaryPath: string): void {
+  process.env.ESBUILD_BINARY_PATH = binaryPath;
+}
+
+// Packaged Electron cannot spawn binaries from inside app.asar, so point esbuild at app.asar.unpacked.
+const ensureUnpackedEsbuildBinary = Effect.fn("ExtensionBundler.ensureUnpackedEsbuildBinary")(
+  function* (path: Path.Path) {
+    const fs = yield* FileSystem.FileSystem;
+    const platform = yield* HostProcess.Platform;
+    const arch = yield* HostProcess.Architecture;
+    const current = readEsbuildBinaryPath();
+    const asarMarker = `${path.sep}app.asar${path.sep}`;
+    if (current && !current.includes(asarMarker)) {
+      const exists = yield* fs.exists(current).pipe(Effect.orElseSucceed(() => false));
+      if (exists) return;
+    }
+    for (const candidate of resolveUnpackedEsbuildCandidates({ path, platform, arch })) {
+      const exists = yield* fs.exists(candidate).pipe(Effect.orElseSucceed(() => false));
+      if (exists) {
+        setEsbuildBinaryPath(candidate);
+        return;
+      }
+    }
+  },
+);
 
 function hostExternalShimSource(specifier: string): string {
   if (specifier === "react/jsx-runtime" || specifier === "react/jsx-dev-runtime") {
@@ -99,6 +160,7 @@ export const bundleExtensionSource = Effect.fn("ExtensionBundler.bundle")(functi
 }) {
   const entryPoint = input.path.resolve(input.packageDir, input.sourceRelativePath);
   const outfile = input.path.resolve(input.packageDir, input.outRelativePath);
+  yield* ensureUnpackedEsbuildBinary(input.path);
   return yield* Effect.tryPromise({
     try: async () => {
       const startedAt = performance.now();
@@ -136,6 +198,7 @@ export const bundleExtensionServer = Effect.fn("ExtensionBundler.bundleServer")(
 }) {
   const entryPoint = input.path.resolve(input.packageDir, input.sourceRelativePath);
   const outfile = input.path.resolve(input.packageDir, input.outRelativePath);
+  yield* ensureUnpackedEsbuildBinary(input.path);
   return yield* Effect.tryPromise({
     try: async () => {
       const startedAt = performance.now();
