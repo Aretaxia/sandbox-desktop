@@ -22,6 +22,7 @@ import { InputGroup, InputGroupAddon, InputGroupInput } from "~/components/ui/in
 import { Tooltip, TooltipTrigger } from "~/components/ui/tooltip";
 import { SharedTooltipTrigger } from "~/components/ui/shared-tooltip";
 import { cn } from "~/lib/utils";
+import { COLLAPSED_SIDEBAR_TITLEBAR_INSET_CLASS } from "~/workspaceTitlebar";
 import { preloadThreadPreviewMiniPlayer } from "./ThreadPreviewMiniPlayerHost";
 
 interface Props {
@@ -62,6 +63,20 @@ interface Props {
 }
 
 const NOOP = () => {};
+
+function formatCompactAddress(rawUrl: string): string {
+  const trimmed = rawUrl.trim();
+  if (!trimmed) return "";
+  try {
+    const parsed = new URL(/^https?:\/\//i.test(trimmed) ? trimmed : `https://${trimmed}`);
+    const host = parsed.hostname.replace(/^www\./i, "");
+    if (!host) return trimmed;
+    if (parsed.port) return `${host}:${parsed.port}`;
+    return host;
+  } catch {
+    return trimmed;
+  }
+}
 
 export function PreviewChromeRow({
   url,
@@ -107,7 +122,10 @@ export function PreviewChromeRow({
     <div className="relative">
       <form
         onSubmit={submit}
-        className="flex h-10 min-h-10 shrink-0 items-center gap-1 border-b border-border/60 bg-background px-2 in-data-[preview-panel-mode=inline]:mb-3 in-data-[preview-panel-mode=inline]:h-7 in-data-[preview-panel-mode=inline]:min-h-7 in-data-[preview-panel-mode=inline]:border-b-transparent"
+        className={cn(
+          "flex h-9 min-h-9 shrink-0 items-center gap-1 border-b border-border/50 bg-background px-2 in-data-[preview-panel-mode=inline]:mb-3 in-data-[preview-panel-mode=inline]:h-7 in-data-[preview-panel-mode=inline]:min-h-7 in-data-[preview-panel-mode=inline]:border-b-transparent",
+          COLLAPSED_SIDEBAR_TITLEBAR_INSET_CLASS,
+        )}
         data-surface-subheader
       >
         <div className="flex items-center gap-0.5" role="group" aria-label={gt`Navigation`}>
@@ -205,7 +223,7 @@ export function PreviewChromeRow({
                 render={
                   <InputGroupInput
                     ref={inputRef}
-                    value={inputFocused ? draft : url}
+                    value={inputFocused ? draft : formatCompactAddress(url)}
                     onChange={(event) => setDraft(event.target.value)}
                     onFocus={() => {
                       setDraft(url);

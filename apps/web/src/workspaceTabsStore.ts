@@ -23,6 +23,8 @@ export interface WorkspaceTab {
   readonly url?: string;
   readonly previewTabId?: string;
   readonly pinned?: boolean;
+  readonly sleeping?: boolean;
+  readonly lastActiveAt?: number;
 }
 
 export interface SpaceTabsBucket {
@@ -95,6 +97,8 @@ function parseWorkspaceTab(value: unknown): WorkspaceTab | null {
     ...(typeof value.url === "string" ? { url: value.url } : {}),
     ...(typeof value.previewTabId === "string" ? { previewTabId: value.previewTabId } : {}),
     ...(typeof value.pinned === "boolean" ? { pinned: value.pinned } : {}),
+    ...(typeof value.sleeping === "boolean" ? { sleeping: value.sleeping } : {}),
+    ...(typeof value.lastActiveAt === "number" ? { lastActiveAt: value.lastActiveAt } : {}),
   };
 }
 
@@ -104,9 +108,15 @@ function parseBucket(value: unknown): SpaceTabsBucket | null {
     .map(parseWorkspaceTab)
     .filter((tab): tab is WorkspaceTab => tab !== null);
   const hasHome = parsedTabs.some((tab) => tab.id === HOME_TAB.id);
-  const tabs = hasHome ? parsedTabs : [HOME_TAB, ...parsedTabs];
+  const baseTabs = hasHome ? parsedTabs : [HOME_TAB, ...parsedTabs];
   const rawActiveId = typeof value.activeTabId === "string" ? value.activeTabId : HOME_TAB.id;
-  const activeTabId = tabs.some((tab) => tab.id === rawActiveId) ? rawActiveId : HOME_TAB.id;
+  const activeTabId = baseTabs.some((tab) => tab.id === rawActiveId) ? rawActiveId : HOME_TAB.id;
+  // Lazy-restore inactive browser tabs as sleeping on startup so they don't spawn webviews until clicked.
+  const tabs = baseTabs.map((tab) => {
+    if (tab.kind !== "browser" || tab.id === activeTabId) return tab;
+    const { previewTabId: _dropPreviewId, ...rest } = tab;
+    return { ...rest, sleeping: true };
+  });
   return { tabs, activeTabId };
 }
 
@@ -278,15 +288,65 @@ export function activateWorkspaceTab(tabId: string): void {
   const spaceId = useSpacesStore.getState().activeSpaceId;
   useWorkspaceTabsStore.setState((state) => {
     const bucket = readBucketForSpace(state, spaceId);
-    if (!bucket.tabs.some((entry) => entry.id === tabId)) return state;
-    if (bucket.activeTabId === tabId && state.activeTabId === tabId) return state;
-    const nextBucket: SpaceTabsBucket = { ...bucket, activeTabId: tabId };
+    const index = bucket.tabs.findIndex((entry) => entry.id === tabId);
+    if (index === -1) return state;
+    const existing = bucket.tabs[index]!;
+    if (bucket.activeTabId === tabId && state.activeTabId === tabId && !existing.sleeping) {
+      return state;
+    }
+    const nextTabs = [...bucket.tabs];
+    nextTabs[index] = {
+      ...existing,
+      ...(existing.kind === "browser" ? { sleeping: false, lastActiveAt: Date.now() } : {}),
+    };
+    const nextBucket: SpaceTabsBucket = { tabs: nextTabs, activeTabId: tabId };
     return {
       bySpaceId: { ...state.bySpaceId, [spaceId]: nextBucket },
       tabs: nextBucket.tabs,
       activeTabId: nextBucket.activeTabId,
     };
   });
+}
+
+export const IDLE_BROWSER_TAB_SLEEP_MS = 30 * 60 * 1000;
+
+export function sleepIdleBrowserTabs(
+  idleMs = IDLE_BROWSER_TAB_SLEEP_MS,
+  now = Date.now(),
+): ReadonlyArray<string> {
+  const closedPreviewTabIds: string[] = [];
+  const activeSpaceId = useSpacesStore.getState().activeSpaceId;
+  useWorkspaceTabsStore.setState((state) => {
+    let changed = false;
+    const nextBySpaceId: Record<SpaceId, SpaceTabsBucket> = { ...state.bySpaceId };
+    for (const [spaceId, bucket] of Object.entries(state.bySpaceId)) {
+      let bucketChanged = false;
+      const nextTabs = bucket.tabs.map((tab) => {
+        if (tab.kind !== "browser" || tab.sleeping) return tab;
+        if (spaceId === activeSpaceId && tab.id === bucket.activeTabId) return tab;
+        const lastActive = tab.lastActiveAt ?? 0;
+        if (now - lastActive < idleMs) return tab;
+        bucketChanged = true;
+        if (tab.previewTabId) {
+          closedPreviewTabIds.push(tab.previewTabId);
+        }
+        const { previewTabId: _dropPreviewId, ...rest } = tab;
+        return { ...rest, sleeping: true };
+      });
+      if (bucketChanged) {
+        changed = true;
+        nextBySpaceId[spaceId] = { ...bucket, tabs: nextTabs };
+      }
+    }
+    if (!changed) return state;
+    const activeBucket = nextBySpaceId[activeSpaceId] ?? readBucketForSpace(state, activeSpaceId);
+    return {
+      bySpaceId: nextBySpaceId,
+      tabs: activeBucket.tabs,
+      activeTabId: activeBucket.activeTabId,
+    };
+  });
+  return closedPreviewTabIds;
 }
 
 function deriveBrowserTabTitle(url: string): string {
@@ -315,6 +375,8 @@ export function openBrowserTab(input: {
     route: "/",
     workspaceMode: "code",
     url: normalizedUrl,
+    sleeping: false,
+    lastActiveAt: Date.now(),
     ...(input.tabId ? { previewTabId: input.tabId } : {}),
   };
   upsertAndActivateWorkspaceTab(tab);

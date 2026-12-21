@@ -85,9 +85,9 @@ function WorkspaceBrowserTabSurface({
     });
   }, [liveTitle, liveUrl, tab.id, tab.title, tab.url]);
 
-  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- opens a preview browser session once for a workspace browser tab URL
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- opens a preview browser session once for an awake workspace browser tab URL
   useEffect(() => {
-    if (!tab.url || hasSession) return;
+    if (!tab.url || tab.sleeping || hasSession) return;
     const key = `${threadRef.environmentId}:${tab.id}:${tab.url}`;
     if (openedKeyRef.current === key) return;
     openedKeyRef.current = key;
@@ -102,7 +102,7 @@ function WorkspaceBrowserTabSurface({
         openedKeyRef.current = null;
       }
     });
-  }, [hasSession, openPreview, tab.id, tab.url, threadRef]);
+  }, [hasSession, openPreview, tab.id, tab.sleeping, tab.url, threadRef]);
 
   return (
     <div className="flex h-full min-h-0 flex-1 flex-col overflow-hidden">

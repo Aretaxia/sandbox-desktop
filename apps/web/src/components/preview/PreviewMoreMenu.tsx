@@ -1,6 +1,6 @@
 import type { DesktopPreviewColorScheme } from "@t3tools/contracts";
 import { msg, T, useGT, useMessages, Var, type Msg } from "gt-react";
-import { Minus, MoreVertical, Plus as PlusIcon, RotateCcw } from "lucide-react";
+import { Minus, MoreVertical, Pin, PinOff, Plus as PlusIcon, RotateCcw } from "lucide-react";
 
 import { Button } from "~/components/ui/button";
 import {
@@ -40,6 +40,15 @@ export interface PreviewMoreMenuActions {
   readonly openDevTools?: () => void;
   readonly toggleNativePictureInPicture?: () => void;
   readonly find?: () => void;
+  readonly openInBrowser?: () => void;
+  readonly pickElement?: () => void;
+  readonly pickActive?: boolean;
+  readonly capture?: (record: boolean) => void;
+  readonly recording?: boolean;
+  readonly pictureInPicture?: () => void;
+  readonly pictureInPictureActive?: boolean;
+  readonly togglePinApp?: () => void;
+  readonly pinnedAsApp?: boolean;
 }
 
 interface Props {
@@ -97,10 +106,39 @@ export function PreviewMoreMenu({
     <Menu>
       <MenuTriggerButton />
       <MenuPopup align="end" sideOffset={6}>
+        {actions.togglePinApp ? (
+          <MenuItem onClick={actions.togglePinApp} disabled={disabled}>
+            {actions.pinnedAsApp ? <PinOff /> : <Pin />}
+            <span>{actions.pinnedAsApp ? gt`Unpin from dock` : gt`Pin as App`}</span>
+          </MenuItem>
+        ) : null}
+        {actions.openInBrowser ? (
+          <MenuItem onClick={actions.openInBrowser} disabled={disabled}>
+            <T>Open in system browser</T>
+          </MenuItem>
+        ) : null}
+        {actions.togglePinApp || actions.openInBrowser ? <MenuSeparator /> : null}
         {actions.find ? (
           <MenuItem onClick={actions.find} disabled={disabled}>
             <T>Find on page</T>
             {findShortcutLabel ? <MenuShortcut>{findShortcutLabel}</MenuShortcut> : null}
+          </MenuItem>
+        ) : null}
+        {actions.pickElement ? (
+          <MenuItem onClick={actions.pickElement} disabled={disabled}>
+            {actions.pickActive ? gt`Cancel annotation` : gt`Annotate preview`}
+          </MenuItem>
+        ) : null}
+        {actions.capture ? (
+          <MenuItem onClick={() => actions.capture?.(false)} disabled={disabled}>
+            {actions.recording ? gt`Stop recording` : gt`Capture screenshot`}
+          </MenuItem>
+        ) : null}
+        {actions.pictureInPicture ? (
+          <MenuItem onClick={actions.pictureInPicture} disabled={disabled}>
+            {actions.pictureInPictureActive
+              ? gt`Close floating preview`
+              : gt`Float preview over chat`}
           </MenuItem>
         ) : null}
         <MenuItem onClick={actions.hardReload} disabled={disabled}>

@@ -10,7 +10,7 @@ import {
 
 import { cn } from "~/lib/utils";
 import { Button } from "../ui/button";
-import { SidebarInput, SidebarMenuButton } from "../ui/sidebar";
+import { SidebarMenuButton } from "../ui/sidebar";
 import { SharedTooltipTrigger } from "../ui/shared-tooltip";
 import { Menu, MenuTrigger, MenuPopup, MenuItem, MenuItemLabel, MenuSeparator } from "../ui/menu";
 import { textDirection } from "~/textDirection";
@@ -61,18 +61,17 @@ export function SidebarThreadHeader({
     : gt`New thread`;
 
   return (
-    <div className="isolate flex items-center gap-1">
-      <div className="flex h-8 min-w-0 flex-1 items-center gap-2 rounded-md px-2 py-1.5 text-sm font-medium text-sidebar-muted-foreground hover:bg-sidebar-row-hover hover:text-sidebar-foreground focus-within:bg-sidebar-row-hover focus-within:text-sidebar-foreground focus-within:ring-1 focus-within:ring-inset focus-within:ring-ring/70">
-        <SearchIcon className="size-4 shrink-0 text-(--sidebar-icon-color)" />
-        <SidebarInput
+    <div className="isolate flex items-center gap-0.5 pt-0.5">
+      <div className="flex h-6 min-w-0 flex-1 items-center gap-1.5 rounded-md px-2 text-xs text-sidebar-muted-foreground transition-colors hover:bg-sidebar-row-hover hover:text-sidebar-foreground focus-within:bg-sidebar-row-hover focus-within:text-sidebar-foreground focus-within:ring-1 focus-within:ring-inset focus-within:ring-ring/50">
+        <SearchIcon className="size-3 shrink-0 text-sidebar-muted-foreground/65" />
+        <input
           ref={searchInputRef}
-          nativeInput
           type="search"
           dir={textDirection(searchQuery) ?? "auto"}
           value={searchQuery}
           onChange={(event) => onSearchQueryChange(event.currentTarget.value)}
           onKeyDown={onSearchKeyDown}
-          placeholder={gt({ context: "search field placeholder" })`Search`}
+          placeholder={gt({ context: "search field placeholder" })`Filter threads…`}
           aria-label={gt`Search threads`}
           role="combobox"
           aria-autocomplete="list"
@@ -83,7 +82,7 @@ export function SidebarThreadHeader({
               ? `sidebar-thread-search-result-${activeSearchResultIndex}`
               : undefined
           }
-          className="min-w-0 flex-1"
+          className="min-w-0 flex-1 bg-transparent text-xs font-normal text-sidebar-foreground outline-none placeholder:text-sidebar-muted-foreground/60"
         />
         {history.queries.length > 0 ? (
           <Menu>
@@ -179,7 +178,10 @@ export function SidebarHeaderIconButton({
           type="button"
           aria-label={label}
           {...rest}
-          className={cn("relative size-7 shrink-0 not-pointer-fine:overflow-visible", className)}
+          className={cn(
+            "relative size-6 shrink-0 not-pointer-fine:overflow-visible [&_svg]:size-3.5",
+            className,
+          )}
         />
       }
       label={tooltip}

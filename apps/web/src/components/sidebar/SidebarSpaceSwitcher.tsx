@@ -1,27 +1,33 @@
+import { useAtomValue } from "@effect/atom-react";
 import { isThreadWorking } from "@t3tools/client-runtime/state/thread-inbox";
 import { resolveBrowserProfiles, type BrowserProfile } from "@t3tools/contracts";
-import { useRouter } from "@tanstack/react-router";
+import { useLocation, useRouter } from "@tanstack/react-router";
 import { msg, T, useGT, useMessages, Var } from "gt-react";
 import {
+  ArrowLeftIcon,
   BookOpenIcon,
   BriefcaseIcon,
+  ChartNoAxesColumnIcon,
   Code2Icon,
   CompassIcon,
   CopyIcon,
   FlaskConicalIcon,
   HomeIcon,
   LayersIcon,
+  MoreHorizontalIcon,
   NotebookPenIcon,
   PaletteIcon,
   PencilIcon,
   PlusIcon,
   RocketIcon,
+  SettingsIcon,
   Trash2Icon,
 } from "lucide-react";
 import { type FormEvent, type MouseEvent, useEffect, useRef, useState } from "react";
 
 import { useExtensionSlotEntries } from "../../extensions/ExtensionSlot";
 import { setWorkspaceMode, useExtensionsRegistryState } from "../../extensions/extensionRuntime";
+import { useHiddenNavigationEntries } from "../../hooks/useHiddenNavigationEntries";
 import { getClientSettings, persistClientSettingsPatch } from "../../hooks/useSettings";
 import { cn, isMacPlatform } from "../../lib/utils";
 import {
@@ -44,9 +50,16 @@ import {
   type SpaceThreadScope,
 } from "../../spacesStore";
 import { useProjects, useVisibleThreadShells } from "../../state/entities";
+import { useIssuesSupported, usePullRequestsSupported } from "../../state/environments";
+import { hasMcpFailuresAtom } from "../../state/presentation";
 import { useUiStateStore } from "../../uiStateStore";
 import { deleteSpaceTabs, switchSpace } from "../../workspaceTabsStore";
+import { readIssueListPreferences } from "../issue/issueListPreferences";
+import { IssueGlyph } from "../issue/issuePresentation";
+import { readPullRequestListPreferences } from "../pullRequest/pullRequestListPreferences";
 import { closeWorkspaceBrowserPreviewTabs } from "../WorkspaceBrowserTabView";
+import { PullRequestGlyph } from "~/components/pullRequest/pullRequestIcons";
+import { isSidebarUtilityPage, useNavigateToMainApp } from "./mainAppLocation";
 import { Button } from "../ui/button";
 import { Checkbox } from "../ui/checkbox";
 import {
@@ -58,7 +71,7 @@ import {
   DialogTitle,
 } from "../ui/dialog";
 import { Input } from "../ui/input";
-import { Menu, MenuItem, MenuPopup, MenuSeparator } from "../ui/menu";
+import { Menu, MenuItem, MenuPopup, MenuSeparator, MenuTrigger } from "../ui/menu";
 import { Select, SelectItem, SelectPopup, SelectTrigger, SelectValue } from "../ui/select";
 import { SharedTooltipTrigger } from "../ui/shared-tooltip";
 
@@ -963,6 +976,14 @@ function SpaceEditorDialogBody({
 export function SidebarSpaceSwitcher() {
   const gt = useGT();
   const router = useRouter();
+  const navigateToMainApp = useNavigateToMainApp();
+  const isOnUtilityPage = useLocation({
+    select: (location) => isSidebarUtilityPage(location.pathname),
+  });
+  const hasMcpFailures = useAtomValue(hasMcpFailuresAtom);
+  const pullRequestsSupported = usePullRequestsSupported();
+  const issuesSupported = useIssuesSupported();
+  const [hiddenEntries] = useHiddenNavigationEntries();
   const spaces = useSpacesStore((state) => state.spaces);
   const activeSpaceId = useSpacesStore((state) => state.activeSpaceId);
   const threadSpaceByKey = useSpacesStore((state) => state.threadSpaceByKey);
@@ -1103,14 +1124,122 @@ export function SidebarSpaceSwitcher() {
       <div
         ref={switcherRef}
         data-slot="sidebar-space-switcher"
-        className="relative flex shrink-0 items-center gap-1 border-t border-sidebar-border/60 px-2 py-1.5 [-webkit-app-region:no-drag]"
+        className="relative flex h-10 shrink-0 items-center gap-1 border-t border-sidebar-border/60 px-2 [-webkit-app-region:no-drag]"
       >
         {swipedSpaceBanner ? (
-          <div className="pointer-events-none absolute bottom-full left-2 z-20 mb-1.5 rounded-md border border-border/70 bg-popover px-2 py-0.5 text-2xs font-medium text-popover-foreground shadow-sm">
+          <div className="pointer-events-none absolute bottom-full left-1/2 z-20 mb-1.5 -translate-x-1/2 rounded-md border border-border/70 bg-popover px-2 py-0.5 text-2xs font-medium text-popover-foreground shadow-sm">
             {swipedSpaceBanner}
           </div>
         ) : null}
-        <div className="flex min-w-0 flex-1 items-center gap-0.5 overflow-x-auto [scrollbar-width:none] [&::-webkit-scrollbar]:hidden">
+
+        <div className="flex shrink-0 items-center gap-0.5">
+          {isOnUtilityPage ? (
+            <SharedTooltipTrigger
+              label={gt`Back`}
+              side="top"
+              render={
+                <button
+                  type="button"
+                  aria-label={gt`Back`}
+                  onClick={() => void navigateToMainApp()}
+                  className="inline-flex size-7 shrink-0 cursor-pointer items-center justify-center rounded-md text-sidebar-muted-foreground transition-colors hover:bg-accent/60 hover:text-sidebar-foreground"
+                >
+                  <ArrowLeftIcon className="size-3.5" />
+                </button>
+              }
+            />
+          ) : (
+            <>
+              <SharedTooltipTrigger
+                label={gt`Settings`}
+                side="top"
+                render={
+                  <button
+                    type="button"
+                    aria-label={gt`Settings`}
+                    onClick={() => void router.navigate({ to: "/settings" })}
+                    className="relative inline-flex size-7 shrink-0 cursor-pointer items-center justify-center rounded-md text-sidebar-muted-foreground/80 transition-colors hover:bg-accent/60 hover:text-sidebar-foreground"
+                  >
+                    <SettingsIcon className="size-3.5" />
+                    {hasMcpFailures ? (
+                      <span
+                        aria-hidden
+                        className="absolute top-1 right-1 size-1.5 rounded-full bg-warning ring-2 ring-sidebar"
+                      />
+                    ) : null}
+                  </button>
+                }
+              />
+              <Menu>
+                <SharedTooltipTrigger
+                  label={gt`More`}
+                  side="top"
+                  render={
+                    <MenuTrigger
+                      render={
+                        <button
+                          type="button"
+                          aria-label={gt`More`}
+                          className="inline-flex size-7 shrink-0 cursor-pointer items-center justify-center rounded-md text-sidebar-muted-foreground/80 transition-colors hover:bg-accent/60 hover:text-sidebar-foreground"
+                        >
+                          <MoreHorizontalIcon className="size-3.5" />
+                        </button>
+                      }
+                    />
+                  }
+                />
+                <MenuPopup side="top" align="start">
+                  <MenuItem onClick={() => void router.navigate({ to: "/discover" })}>
+                    <CompassIcon />
+                    <span>
+                      <T>Discover</T>
+                    </span>
+                  </MenuItem>
+                  {!hiddenEntries.includes("usage") ? (
+                    <MenuItem onClick={() => void router.navigate({ to: "/usage" })}>
+                      <ChartNoAxesColumnIcon />
+                      <span>
+                        <T>Usage</T>
+                      </span>
+                    </MenuItem>
+                  ) : null}
+                  {pullRequestsSupported && !hiddenEntries.includes("pullRequests") ? (
+                    <MenuItem
+                      onClick={() =>
+                        void router.navigate({
+                          to: "/pull-requests",
+                          search: readPullRequestListPreferences(),
+                        })
+                      }
+                    >
+                      <PullRequestGlyph.pullRequest />
+                      <span>
+                        <T>Pull requests</T>
+                      </span>
+                    </MenuItem>
+                  ) : null}
+                  {issuesSupported && !hiddenEntries.includes("issues") ? (
+                    <MenuItem
+                      onClick={() =>
+                        void router.navigate({
+                          to: "/issues",
+                          search: readIssueListPreferences(),
+                        })
+                      }
+                    >
+                      <IssueGlyph.issue />
+                      <span>
+                        <T>Issues</T>
+                      </span>
+                    </MenuItem>
+                  ) : null}
+                </MenuPopup>
+              </Menu>
+            </>
+          )}
+        </div>
+
+        <div className="flex min-w-0 flex-1 items-center justify-center gap-1 overflow-x-auto [scrollbar-width:none] [&::-webkit-scrollbar]:hidden">
           {spaces.map((space, index) => {
             const isActive = space.id === activeSpaceId;
             const status = !isActive
@@ -1140,7 +1269,7 @@ export function SidebarSpaceSwitcher() {
                       "relative inline-flex size-6 shrink-0 cursor-pointer items-center justify-center rounded-md transition-colors",
                       isActive
                         ? "bg-accent text-accent-foreground"
-                        : "text-sidebar-muted-foreground/65 hover:bg-accent/50 hover:text-sidebar-foreground",
+                        : "text-sidebar-muted-foreground/55 hover:bg-accent/50 hover:text-sidebar-foreground",
                     )}
                     style={
                       isActive && space.accentColor
@@ -1164,6 +1293,7 @@ export function SidebarSpaceSwitcher() {
             );
           })}
         </div>
+
         <SharedTooltipTrigger
           label={gt`New Space`}
           side="top"
@@ -1172,7 +1302,7 @@ export function SidebarSpaceSwitcher() {
               type="button"
               aria-label={gt`New Space`}
               onClick={openNewSpaceDialog}
-              className="inline-flex size-6 shrink-0 cursor-pointer items-center justify-center rounded-md text-sidebar-muted-foreground transition-colors hover:bg-accent/60 hover:text-sidebar-foreground"
+              className="inline-flex size-7 shrink-0 cursor-pointer items-center justify-center rounded-md text-sidebar-muted-foreground/80 transition-colors hover:bg-accent/60 hover:text-sidebar-foreground"
             >
               <PlusIcon className="size-3.5" />
             </button>

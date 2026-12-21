@@ -68,6 +68,13 @@ import { useAtomCommand } from "~/state/use-atom-command";
 import { browserMiniPlayerSource, usePreviewMiniPlayerStore } from "~/previewMiniPlayerStore";
 import { readEnvironmentScope, useEnvironmentScope } from "~/state/session";
 import { useRightPanelStore } from "~/rightPanelStore";
+import {
+  deriveWebAppId,
+  getActiveSpace,
+  pinWebAppToActiveSpace,
+  unpinWebAppFromActiveSpace,
+  useSpacesStore,
+} from "~/spacesStore";
 
 import { effectiveShortcutsForCommand, shortcutLabelForCommand } from "~/keybindings";
 import { randomUUID } from "~/lib/utils";
@@ -553,8 +560,33 @@ export function PreviewView({
     useRightPanelStore.getState().close(threadRef);
   };
 
+  const activeSpace = useSpacesStore(getActiveSpace);
+  const currentWebAppId = url.trim() ? deriveWebAppId(url) : null;
+  const isPinnedAsApp =
+    currentWebAppId !== null &&
+    activeSpace.pinnedWebApps.some((entry) => entry.id === currentWebAppId);
+  const handleTogglePinApp = () => {
+    if (!url.trim() || !currentWebAppId) return;
+    if (isPinnedAsApp) {
+      unpinWebAppFromActiveSpace(currentWebAppId);
+      return;
+    }
+    const pageTitle =
+      "title" in navStatus && typeof navStatus.title === "string"
+        ? navStatus.title.trim() || undefined
+        : undefined;
+    pinWebAppToActiveSpace({ url, title: pageTitle });
+  };
+
   const desktopCall = (op: ((tabId: string) => Promise<void>) | undefined) => () => {
     if (op && runtimeTabId) void op(runtimeTabId).catch(() => undefined);
+  };
+  const sharedMenuActions = {
+    ...(url.trim() ? { togglePinApp: handleTogglePinApp, pinnedAsApp: isPinnedAsApp } : {}),
+    ...(tabId ? { openInBrowser: handleOpenInBrowser } : {}),
+    ...(tabId && (isServerTab || previewBridge)
+      ? { pictureInPicture: handlePictureInPicture }
+      : {}),
   };
   const moreMenuActions: PreviewMoreMenuActions | null = serverOwnsRendering
     ? {
@@ -569,6 +601,7 @@ export function PreviewView({
         resetZoom: handleResetZoom,
         clearCookies: () => void adjustServerTab({ clear: "cookies" }),
         clearCache: () => void adjustServerTab({ clear: "cache" }),
+        ...sharedMenuActions,
         ...(nativeServerTab && previewBridge
           ? {
               openDevTools: desktopCall(previewBridge.openDevTools),
@@ -595,6 +628,7 @@ export function PreviewView({
             void previewBridge
               ?.clearCache(threadRef.environmentId, activeProfileId)
               .catch(() => undefined),
+          ...sharedMenuActions,
           openDevTools: desktopCall(previewBridge.openDevTools),
           toggleNativePictureInPicture: () => handleNativePictureInPicture(),
           ...(canFindInPage ? { find: handleFind } : {}),
@@ -1041,17 +1075,30 @@ export function PreviewView({
         onRefresh={handleRefresh}
         onStopLoading={handleStopLoading}
         onSubmit={(next) => void handleSubmitUrl(next)}
-        onOpenInBrowser={tabId ? handleOpenInBrowser : undefined}
-        onCapture={previewBridge && tabId && !isServerTab ? handleCapture : undefined}
+        onOpenInBrowser={!moreMenuActions && tabId ? handleOpenInBrowser : undefined}
+        onCapture={
+          previewBridge &&
+          tabId &&
+          !isServerTab &&
+          (!moreMenuActions || recordingRuntimeTabId !== null)
+            ? handleCapture
+            : undefined
+        }
         captureDisabled={!desktopOverlay || isUnreachable}
         recording={recordingRuntimeTabId !== null}
         onPictureInPicture={
-          tabId && (isServerTab || previewBridge) ? handlePictureInPicture : undefined
+          !moreMenuActions && tabId && (isServerTab || previewBridge)
+            ? handlePictureInPicture
+            : undefined
         }
         pictureInPictureDisabled={
           isUnreachable || (!isServerTab && !desktopOverlay?.hasWebContents)
         }
-        onPickElement={previewBridge && tabId && !isServerTab ? handlePickElement : undefined}
+        onPickElement={
+          previewBridge && tabId && !isServerTab && (!moreMenuActions || pickActive)
+            ? handlePickElement
+            : undefined
+        }
         pickActive={pickActive}
         pickDisabled={!tabId || isUnreachable}
         pickDisabledReason={
@@ -1123,7 +1170,17 @@ export function PreviewView({
                     runtimeTabId !== null &&
                     (serverOwnsRendering || (desktopOverlay?.hasWebContents ?? false))
                   }
-                  actions={moreMenuActions}
+                  actions={{
+                    ...moreMenuActions,
+                    ...(previewBridge && tabId && !isServerTab
+                      ? {
+                          pickElement: handlePickElement,
+                          pickActive,
+                          capture: handleCapture,
+                          recording: recordingRuntimeTabId !== null,
+                        }
+                      : {}),
+                  }}
                   {...(moveTarget
                     ? { move: { label: moveLabel, onMove: () => void handleMoveTab() } }
                     : {})}

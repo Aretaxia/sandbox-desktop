@@ -23,6 +23,12 @@ export type SpaceHomeView =
   | { readonly kind: "app"; readonly workspaceMode: string }
   | { readonly kind: "project"; readonly projectKey: string };
 
+export interface PinnedWebApp {
+  readonly id: string;
+  readonly title: string;
+  readonly url: string;
+}
+
 export interface Space {
   readonly id: SpaceId;
   readonly name: string;
@@ -34,6 +40,7 @@ export interface Space {
   readonly browserProfileId: string | null;
   readonly homeView: SpaceHomeView;
   readonly pinnedItems: readonly string[];
+  readonly pinnedWebApps: readonly PinnedWebApp[];
 }
 
 export interface SpacesState {
@@ -68,6 +75,7 @@ export const DEFAULT_SPACE: Space = {
   browserProfileId: null,
   homeView: { kind: "default" },
   pinnedItems: [],
+  pinnedWebApps: [],
 };
 
 function createInitialState(): SpacesState {
@@ -120,6 +128,28 @@ function parseHomeView(value: unknown): SpaceHomeView {
   return { kind: "default" };
 }
 
+function parsePinnedWebApps(value: unknown): readonly PinnedWebApp[] {
+  if (!Array.isArray(value)) return [];
+  const result: PinnedWebApp[] = [];
+  for (const entry of value) {
+    if (!isRecord(entry)) continue;
+    if (
+      typeof entry.id === "string" &&
+      entry.id.trim().length > 0 &&
+      typeof entry.title === "string" &&
+      typeof entry.url === "string" &&
+      entry.url.trim().length > 0
+    ) {
+      result.push({
+        id: entry.id,
+        title: entry.title.trim() || entry.url,
+        url: entry.url.trim(),
+      });
+    }
+  }
+  return result;
+}
+
 function parseSpace(value: unknown): Space | null {
   if (!isRecord(value)) return null;
   if (typeof value.id !== "string" || value.id.trim().length === 0) return null;
@@ -134,6 +164,7 @@ function parseSpace(value: unknown): Space | null {
       ? value.browserProfileId
       : null;
   const pinnedItems = isStringArray(value.pinnedItems) ? value.pinnedItems : [];
+  const pinnedWebApps = parsePinnedWebApps(value.pinnedWebApps);
   return {
     id: value.id,
     name: value.name,
@@ -145,6 +176,7 @@ function parseSpace(value: unknown): Space | null {
     browserProfileId,
     homeView: parseHomeView(value.homeView),
     pinnedItems,
+    pinnedWebApps,
   };
 }
 
@@ -277,6 +309,7 @@ export function createSpace(input: CreateSpaceInput): Space {
       browserProfileId: input.browserProfileId ?? null,
       homeView: input.homeView ?? { kind: "default" },
       pinnedItems: input.pinnedItems ?? [],
+      pinnedWebApps: [],
     };
     created = space;
     return {
@@ -436,4 +469,63 @@ export function openEditSpaceDialog(spaceId: SpaceId): void {
 
 export function closeSpaceDialog(): void {
   useSpaceDialogStore.setState({ request: null });
+}
+
+export function deriveWebAppId(url: string): string {
+  const trimmed = url.trim();
+  try {
+    const parsed = new URL(/^https?:\/\//i.test(trimmed) ? trimmed : `https://${trimmed}`);
+    const host = parsed.hostname.replace(/^www\./i, "").toLowerCase();
+    return `web:${host || trimmed.toLowerCase()}`;
+  } catch {
+    return `web:${trimmed.toLowerCase()}`;
+  }
+}
+
+export function pinWebAppToActiveSpace(input: {
+  readonly title?: string | undefined;
+  readonly url: string;
+}): PinnedWebApp | null {
+  const trimmedUrl = input.url.trim();
+  if (!trimmedUrl) return null;
+  const normalizedUrl = /^https?:\/\//i.test(trimmedUrl) ? trimmedUrl : `https://${trimmedUrl}`;
+  const id = deriveWebAppId(normalizedUrl);
+  let fallbackTitle = normalizedUrl;
+  try {
+    fallbackTitle = new URL(normalizedUrl).hostname.replace(/^www\./i, "") || normalizedUrl;
+  } catch {
+    // Keep raw URL fallback when hostname cannot be parsed.
+  }
+  const app: PinnedWebApp = {
+    id,
+    title: input.title?.trim() || fallbackTitle,
+    url: normalizedUrl,
+  };
+  useSpacesStore.setState((state) => {
+    const index = state.spaces.findIndex((space) => space.id === state.activeSpaceId);
+    if (index === -1) return state;
+    const current = state.spaces[index]!;
+    const existingIndex = current.pinnedWebApps.findIndex((entry) => entry.id === id);
+    const nextPinnedWebApps =
+      existingIndex === -1
+        ? [...current.pinnedWebApps, app]
+        : current.pinnedWebApps.map((entry, idx) => (idx === existingIndex ? app : entry));
+    const nextSpaces = [...state.spaces];
+    nextSpaces[index] = { ...current, pinnedWebApps: nextPinnedWebApps };
+    return { ...state, spaces: nextSpaces };
+  });
+  return app;
+}
+
+export function unpinWebAppFromActiveSpace(webAppId: string): void {
+  useSpacesStore.setState((state) => {
+    const index = state.spaces.findIndex((space) => space.id === state.activeSpaceId);
+    if (index === -1) return state;
+    const current = state.spaces[index]!;
+    const nextPinnedWebApps = current.pinnedWebApps.filter((entry) => entry.id !== webAppId);
+    if (nextPinnedWebApps.length === current.pinnedWebApps.length) return state;
+    const nextSpaces = [...state.spaces];
+    nextSpaces[index] = { ...current, pinnedWebApps: nextPinnedWebApps };
+    return { ...state, spaces: nextSpaces };
+  });
 }
