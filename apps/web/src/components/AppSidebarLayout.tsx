@@ -337,7 +337,13 @@ function registerAppShellCommands(router: AnyRouter, shellElement: Element): () 
   };
 }
 
-function SidebarControl({ showSidebar }: { readonly showSidebar: boolean }) {
+function SidebarControl({
+  showSidebar,
+  compactTopbar = false,
+}: {
+  readonly showSidebar: boolean;
+  readonly compactTopbar?: boolean;
+}) {
   const gt = useGT();
   const router = useRouter();
   const usagePageOpen = useLocation({ select: (location) => location.pathname === "/usage" });
@@ -410,7 +416,8 @@ function SidebarControl({ showSidebar }: { readonly showSidebar: boolean }) {
     <div
       ref={appShellCommandsRef}
       className={cn(
-        "pointer-events-none fixed left-[var(--workspace-controls-left)] top-[var(--workspace-controls-top)] z-50 flex h-[var(--workspace-topbar-height)] items-center [-webkit-app-region:no-drag]",
+        "pointer-events-none fixed left-[var(--workspace-controls-left)] top-[var(--workspace-controls-top)] z-50 flex items-center [-webkit-app-region:no-drag]",
+        compactTopbar ? "h-9" : "h-[var(--workspace-topbar-height)]",
         mobileSidebarSheetMounted && "hidden",
       )}
       data-sidebar-control=""
@@ -726,7 +733,10 @@ export function AppSidebarLayout({
           children
         )}
         <BackgroundThreadAnnouncer />
-        <SidebarControl showSidebar={effectiveShowSidebar} />
+        <SidebarControl
+          showSidebar={effectiveShowSidebar}
+          compactTopbar={activeBrowserTab !== null}
+        />
         {isElectron ? <HistorySwipeNavigation /> : null}
       </SidebarProvider>
     </PanelAnimationSuppressionProvider>

@@ -16,7 +16,7 @@ import {
   SearchIcon,
   XIcon,
 } from "lucide-react";
-import { type FormEvent, useState } from "react";
+import { type FormEvent, useEffect, useState } from "react";
 import { T, useGT, Var } from "gt-react";
 import { memo, startTransition } from "react";
 import { useLocation, useNavigate } from "@tanstack/react-router";
@@ -36,8 +36,10 @@ import { useExtensionSlotEntries } from "../../extensions/ExtensionSlot";
 import {
   openStandaloneAppWindow,
   setWorkspaceMode,
+  useExtensionSidebarProvider,
   useExtensionsRegistryState,
   useWorkspaceMode,
+  type ExtensionSidebarItem,
 } from "../../extensions/extensionRuntime";
 import { useStandaloneAppTarget } from "../../extensions/standaloneApp";
 import { useStartGeneralChat } from "../../hooks/useStartGeneralChat";
@@ -237,6 +239,164 @@ function resolveSidebarAppIcon(category: string | undefined, slotId: string) {
 }
 
 const MAX_VISIBLE_BROWSER_TABS = 3;
+const MAX_VISIBLE_APP_RECENT_ITEMS = 4;
+
+function ActiveAppRow({
+  extensionId,
+  slotId,
+  label,
+  Icon,
+  isAppActive,
+  onOpenApp,
+  onCloseApp,
+}: {
+  readonly extensionId: string;
+  readonly slotId: string;
+  readonly label: string;
+  readonly Icon: typeof AppWindowIcon;
+  readonly isAppActive: boolean;
+  readonly onOpenApp: () => void;
+  readonly onCloseApp: () => void;
+}) {
+  const gt = useGT();
+  const provider = useExtensionSidebarProvider(extensionId, slotId);
+  const [expanded, setExpanded] = useState(true);
+  const [items, setItems] = useState<ReadonlyArray<ExtensionSidebarItem>>([]);
+
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- fetches recent items from an extension's registered sidebar provider and subscribes to updates
+  useEffect(() => {
+    if (!provider) {
+      return;
+    }
+    let cancelled = false;
+    const refresh = () => {
+      void Promise.resolve(provider.listRecent())
+        .then((next) => {
+          if (!cancelled) setItems(next.slice(0, MAX_VISIBLE_APP_RECENT_ITEMS));
+        })
+        .catch(() => {
+          if (!cancelled) setItems([]);
+        });
+    };
+    refresh();
+    const unsubscribe = provider.subscribe?.(refresh);
+    return () => {
+      cancelled = true;
+      unsubscribe?.();
+    };
+  }, [provider]);
+
+  const hasSubItems = Boolean(provider);
+
+  return (
+    <SidebarMenuItem>
+      <div className="group/app-row relative flex items-center">
+        <div className="min-w-0 flex-1">
+          <SidebarMenuButton size="sm" isActive={isAppActive} onClick={onOpenApp}>
+            {hasSubItems ? (
+              <span
+                role="button"
+                tabIndex={-1}
+                aria-label={expanded ? gt`Collapse` : gt`Expand`}
+                onClick={(event) => {
+                  event.stopPropagation();
+                  setExpanded((prev) => !prev);
+                }}
+                className="inline-flex size-3.5 shrink-0 items-center justify-center rounded-sm text-sidebar-muted-foreground hover:text-sidebar-foreground"
+              >
+                {expanded ? (
+                  <ChevronDownIcon className="size-3" />
+                ) : (
+                  <ChevronRightIcon className="size-3" />
+                )}
+              </span>
+            ) : (
+              <Icon className="size-3.5" />
+            )}
+            <span className={cn("truncate", provider?.createItem ? "pr-14" : "pr-10")}>
+              <Var>{label}</Var>
+            </span>
+          </SidebarMenuButton>
+        </div>
+        <div className="pointer-events-none absolute right-1 top-1/2 flex -translate-y-1/2 items-center opacity-0 transition-opacity group-hover/app-row:pointer-events-auto group-hover/app-row:opacity-100 group-focus-within/app-row:pointer-events-auto group-focus-within/app-row:opacity-100">
+          {provider?.createItem ? (
+            <SharedTooltipTrigger
+              render={
+                <Button
+                  type="button"
+                  size="icon-micro"
+                  variant="ghost-muted"
+                  aria-label={provider.createLabel ?? gt`New item in ${{ app: label }}`}
+                  onClick={() => {
+                    onOpenApp();
+                    void provider.createItem?.();
+                  }}
+                />
+              }
+              label={provider.createLabel ?? gt`New`}
+              side="right"
+            >
+              <PlusIcon className="size-3" />
+            </SharedTooltipTrigger>
+          ) : null}
+          <SharedTooltipTrigger
+            render={
+              <Button
+                type="button"
+                size="icon-micro"
+                variant="ghost-muted"
+                aria-label={gt`Open ${{ app: label }} in window`}
+                onClick={() => openStandaloneAppWindow(extensionId)}
+              />
+            }
+            label={gt`Open in window`}
+            side="right"
+          >
+            <ExternalLinkIcon className="size-3" />
+          </SharedTooltipTrigger>
+          <SharedTooltipTrigger
+            render={
+              <Button
+                type="button"
+                size="icon-micro"
+                variant="ghost-muted"
+                aria-label={gt`Close ${{ app: label }}`}
+                onClick={onCloseApp}
+              />
+            }
+            label={gt`Hide to dock`}
+            side="right"
+          >
+            <XIcon className="size-3" />
+          </SharedTooltipTrigger>
+        </div>
+      </div>
+
+      {hasSubItems && expanded && items.length > 0 ? (
+        <div className="mt-0.5 flex flex-col gap-0.5 pl-5">
+          {items.map((item) => (
+            <button
+              key={item.id}
+              type="button"
+              onClick={() => {
+                onOpenApp();
+                void provider?.openItem(item.id);
+              }}
+              className="flex h-6 w-full cursor-pointer items-center justify-between gap-2 rounded-md px-2 text-left text-xs text-sidebar-muted-foreground transition-colors hover:bg-sidebar-row-hover hover:text-sidebar-foreground"
+            >
+              <span className="truncate">{item.title}</span>
+              {item.subtitle ? (
+                <span className="shrink-0 text-3xs text-sidebar-muted-foreground/65">
+                  {item.subtitle}
+                </span>
+              ) : null}
+            </button>
+          ))}
+        </div>
+      ) : null}
+    </SidebarMenuItem>
+  );
+}
 
 function SidebarSandboxNav() {
   const gt = useGT();
@@ -600,54 +760,16 @@ function SidebarSandboxNav() {
               const isAppActive =
                 pathname === "/" && workspaceMode === slot.id && standaloneTarget === null;
               return (
-                <SidebarMenuItem key={`active-app:${slot.extensionId}:${slot.id}`}>
-                  <div className="group/app-row relative flex items-center">
-                    <div className="min-w-0 flex-1">
-                      <SidebarMenuButton
-                        size="sm"
-                        isActive={isAppActive}
-                        onClick={() => openAppWorkspace(slot.id, label, slot.extensionId)}
-                      >
-                        <Icon className="size-3.5" />
-                        <span className="truncate pr-10">
-                          <Var>{label}</Var>
-                        </span>
-                      </SidebarMenuButton>
-                    </div>
-                    <div className="pointer-events-none absolute right-1 top-1/2 flex -translate-y-1/2 items-center opacity-0 transition-opacity group-hover/app-row:pointer-events-auto group-hover/app-row:opacity-100 group-focus-within/app-row:pointer-events-auto group-focus-within/app-row:opacity-100">
-                      <SharedTooltipTrigger
-                        render={
-                          <Button
-                            type="button"
-                            size="icon-micro"
-                            variant="ghost-muted"
-                            aria-label={gt`Open ${{ app: label }} in window`}
-                            onClick={() => openStandaloneAppWindow(slot.extensionId)}
-                          />
-                        }
-                        label={gt`Open in window`}
-                        side="right"
-                      >
-                        <ExternalLinkIcon className="size-3" />
-                      </SharedTooltipTrigger>
-                      <SharedTooltipTrigger
-                        render={
-                          <Button
-                            type="button"
-                            size="icon-micro"
-                            variant="ghost-muted"
-                            aria-label={gt`Close ${{ app: label }}`}
-                            onClick={() => closeAppTab(slot.id)}
-                          />
-                        }
-                        label={gt`Hide to dock`}
-                        side="right"
-                      >
-                        <XIcon className="size-3" />
-                      </SharedTooltipTrigger>
-                    </div>
-                  </div>
-                </SidebarMenuItem>
+                <ActiveAppRow
+                  key={`active-app:${slot.extensionId}:${slot.id}`}
+                  extensionId={slot.extensionId}
+                  slotId={slot.id}
+                  label={label}
+                  Icon={Icon}
+                  isAppActive={isAppActive}
+                  onOpenApp={() => openAppWorkspace(slot.id, label, slot.extensionId)}
+                  onCloseApp={() => closeAppTab(slot.id)}
+                />
               );
             })}
 

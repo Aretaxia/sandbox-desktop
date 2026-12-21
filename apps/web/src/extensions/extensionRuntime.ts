@@ -148,6 +148,25 @@ export type AppActionInvocationResult =
   | { readonly ok: true; readonly result: unknown; readonly durationMs: number }
   | { readonly ok: false; readonly error: string; readonly durationMs: number };
 
+export interface ExtensionSidebarItem {
+  readonly id: string;
+  readonly title: string;
+  readonly subtitle?: string | undefined;
+  readonly updatedAt?: string | undefined;
+}
+
+export interface ExtensionSidebarProvider {
+  readonly extensionId: string;
+  readonly workspaceModeId?: string | undefined;
+  readonly createLabel?: string | undefined;
+  readonly listRecent: () =>
+    | ReadonlyArray<ExtensionSidebarItem>
+    | Promise<ReadonlyArray<ExtensionSidebarItem>>;
+  readonly openItem: (itemId: string) => void | Promise<void>;
+  readonly createItem?: (() => void | Promise<void>) | undefined;
+  readonly subscribe?: ((listener: () => void) => () => void) | undefined;
+}
+
 export interface SandboxExtensionActions {
   readonly register: (action: ExtensionAppAction) => () => void;
 }
@@ -170,6 +189,9 @@ export interface SandboxExtensionSdk {
   ) => () => void;
   readonly registerPreviewToolbarAction: (
     action: Omit<ExtensionPreviewToolbarAction, "extensionId">,
+  ) => () => void;
+  readonly registerSidebarProvider?: (
+    provider: Omit<ExtensionSidebarProvider, "extensionId">,
   ) => () => void;
   readonly getWorkspaceMode: () => WorkspaceModeId;
   readonly setWorkspaceMode: (mode: WorkspaceModeId) => void;
@@ -232,6 +254,7 @@ interface RegistryState {
   mentionSources: ReadonlyArray<ExtensionMentionSource>;
   artifactActions: ReadonlyArray<ExtensionArtifactAction>;
   previewToolbarActions: ReadonlyArray<ExtensionPreviewToolbarAction>;
+  sidebarProviders: ReadonlyArray<ExtensionSidebarProvider>;
   appActions: ReadonlyArray<RegisteredAppAction>;
 }
 
@@ -244,6 +267,7 @@ let state: RegistryState = {
   mentionSources: [],
   artifactActions: [],
   previewToolbarActions: [],
+  sidebarProviders: [],
   appActions: [],
 };
 
@@ -515,6 +539,7 @@ export function unregisterExtensionContributions(extensionId: string) {
   const nextPreviewActions = state.previewToolbarActions.filter(
     (p) => p.extensionId !== extensionId,
   );
+  const nextSidebarProviders = state.sidebarProviders.filter((p) => p.extensionId !== extensionId);
   const nextAppActions = state.appActions.filter((a) => a.extensionId !== extensionId);
   const activeModeBelongsToRemoved = state.slots.some(
     (s) =>
@@ -526,6 +551,7 @@ export function unregisterExtensionContributions(extensionId: string) {
     nextMentions.length === state.mentionSources.length &&
     nextArtifacts.length === state.artifactActions.length &&
     nextPreviewActions.length === state.previewToolbarActions.length &&
+    nextSidebarProviders.length === state.sidebarProviders.length &&
     nextAppActions.length === state.appActions.length &&
     !activeModeBelongsToRemoved
   ) {
@@ -539,6 +565,7 @@ export function unregisterExtensionContributions(extensionId: string) {
     mentionSources: nextMentions,
     artifactActions: nextArtifacts,
     previewToolbarActions: nextPreviewActions,
+    sidebarProviders: nextSidebarProviders,
     appActions: nextAppActions,
     workspaceMode: activeModeBelongsToRemoved ? "code" : state.workspaceMode,
   };
@@ -550,6 +577,60 @@ export function unregisterExtensionContributions(extensionId: string) {
     notifyModeListeners();
   }
   notifyAll();
+}
+
+export function registerExtensionSidebarProvider(
+  extensionId: string,
+  provider: Omit<ExtensionSidebarProvider, "extensionId">,
+): () => void {
+  const entry: ExtensionSidebarProvider = { ...provider, extensionId };
+  state = {
+    ...state,
+    sidebarProviders: [
+      ...state.sidebarProviders.filter(
+        (existing) =>
+          !(
+            existing.extensionId === extensionId &&
+            existing.workspaceModeId === provider.workspaceModeId
+          ),
+      ),
+      entry,
+    ],
+  };
+  notifyAll();
+  return () => {
+    const filtered = state.sidebarProviders.filter((existing) => existing !== entry);
+    if (filtered.length !== state.sidebarProviders.length) {
+      state = { ...state, sidebarProviders: filtered };
+      notifyAll();
+    }
+  };
+}
+
+export function getExtensionSidebarProvider(
+  extensionId: string,
+  workspaceModeId?: string,
+): ExtensionSidebarProvider | undefined {
+  return (
+    state.sidebarProviders.find(
+      (provider) =>
+        provider.extensionId === extensionId && provider.workspaceModeId === workspaceModeId,
+    ) ??
+    state.sidebarProviders.find(
+      (provider) => provider.extensionId === extensionId && !provider.workspaceModeId,
+    )
+  );
+}
+
+export function useExtensionSidebarProvider(
+  extensionId: string,
+  workspaceModeId?: string,
+): ExtensionSidebarProvider | undefined {
+  return useSyncExternalStore(
+    subscribeExtensionsRegistry,
+    () => getExtensionSidebarProvider(extensionId, workspaceModeId),
+    () => undefined,
+  );
 }
 
 export function registerHostHook(
@@ -996,6 +1077,7 @@ export function createExtensionSdk(extensionId: string): SandboxExtensionSdk {
     registerArtifactAction: (action) => registerExtensionArtifactAction(extensionId, action),
     registerPreviewToolbarAction: (action) =>
       registerExtensionPreviewToolbarAction(extensionId, action),
+    registerSidebarProvider: (provider) => registerExtensionSidebarProvider(extensionId, provider),
     getWorkspaceMode,
     setWorkspaceMode,
     subscribeWorkspaceMode,
