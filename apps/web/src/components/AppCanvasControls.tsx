@@ -3,6 +3,7 @@ import {
   AppWindowIcon,
   ExternalLinkIcon,
   HomeIcon,
+  PanelRightIcon,
   RotateCcwIcon,
   SendIcon,
   SlidersHorizontalIcon,
@@ -25,9 +26,13 @@ import { toastManager } from "./ui/toast";
 export function AppCanvasControls({
   extension,
   appLabel,
+  browserOpen,
+  onToggleBrowser,
 }: {
   readonly extension: InstalledExtension | undefined;
   readonly appLabel: string;
+  readonly browserOpen?: boolean;
+  readonly onToggleBrowser?: () => void;
 }) {
   const gt = useGT();
   const [popoverOpen, setPopoverOpen] = useState(false);
@@ -197,6 +202,25 @@ export function AppCanvasControls({
             side="bottom"
           >
             <ExternalLinkIcon className="size-3.5" />
+          </SharedTooltipTrigger>
+        ) : null}
+
+        {onToggleBrowser ? (
+          <SharedTooltipTrigger
+            render={
+              <Button
+                type="button"
+                size="icon-xs"
+                variant={browserOpen ? "secondary" : "ghost"}
+                aria-label={browserOpen ? gt`Hide browser pane` : gt`Open browser pane`}
+                aria-pressed={browserOpen}
+                onClick={onToggleBrowser}
+              />
+            }
+            label={browserOpen ? gt`Hide browser` : gt`Open browser`}
+            side="bottom"
+          >
+            <PanelRightIcon className="size-3.5" />
           </SharedTooltipTrigger>
         ) : null}
 

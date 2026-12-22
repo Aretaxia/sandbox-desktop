@@ -2,7 +2,7 @@ import * as NodeURL from "node:url";
 
 import { ExtensionOperationError } from "@t3tools/contracts";
 import * as HostProcess from "@t3tools/shared/HostProcess";
-import * as esbuild from "esbuild";
+import type * as Esbuild from "esbuild";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
 import type * as Path from "effect/Path";
@@ -107,7 +107,7 @@ function hostExternalShimSource(specifier: string): string {
   ].join("\n");
 }
 
-function sandboxHostExternalsPlugin(): esbuild.Plugin {
+function sandboxHostExternalsPlugin(): Esbuild.Plugin {
   return {
     name: "sandbox-extension-host-externals",
     setup(build) {
@@ -163,6 +163,7 @@ export const bundleExtensionSource = Effect.fn("ExtensionBundler.bundle")(functi
   yield* ensureUnpackedEsbuildBinary(input.path);
   return yield* Effect.tryPromise({
     try: async () => {
+      const esbuild = await import("esbuild");
       const startedAt = performance.now();
       await esbuild.build({
         entryPoints: [entryPoint],
@@ -201,6 +202,7 @@ export const bundleExtensionServer = Effect.fn("ExtensionBundler.bundleServer")(
   yield* ensureUnpackedEsbuildBinary(input.path);
   return yield* Effect.tryPromise({
     try: async () => {
+      const esbuild = await import("esbuild");
       const startedAt = performance.now();
       await esbuild.build({
         entryPoints: [entryPoint],

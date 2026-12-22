@@ -13,6 +13,8 @@ import { Button } from "../components/ui/button";
 import { HostedEmptyState } from "../components/HostedEmptyState";
 import { SandboxHome } from "../components/home/SandboxHome";
 import { AppCanvasControls } from "../components/AppCanvasControls";
+import { WorkspaceBrowserTabView } from "../components/WorkspaceBrowserTabView";
+import { useWorkspaceTabsStore, type WorkspaceTab } from "../workspaceTabsStore";
 import { ExtensionSlot, useExtensionSlotEntries } from "../extensions/ExtensionSlot";
 import { useStandaloneAppTarget } from "../extensions/standaloneApp";
 import {
@@ -67,7 +69,20 @@ function ChatIndexRouteView() {
   }, [standaloneExtension, standaloneTarget?.standalone]);
   const mainCanvasSlots = useExtensionSlotEntries("main-canvas", workspaceMode);
   const sidebarSlots = useExtensionSlotEntries("sidebar", workspaceMode);
+  const gt = useGT();
   const router = useRouter();
+  const [appBrowserSplitOpen, setAppBrowserSplitOpen] = useState(false);
+  const workspaceTabs = useWorkspaceTabsStore((state) => state.tabs);
+  const splitBrowserTab: WorkspaceTab = workspaceTabs.find(
+    (tab) => tab.kind === "browser" && !tab.sleeping,
+  ) ??
+    workspaceTabs.find((tab) => tab.kind === "browser") ?? {
+      id: "app-split-browser",
+      kind: "browser",
+      title: gt`Browser`,
+      route: "/",
+      workspaceMode: "code",
+    };
 
   if (authGateState.status === "hosted-static") {
     if (!isReady) return null;
@@ -132,10 +147,22 @@ function ChatIndexRouteView() {
       const activeExt = installed.find((ext) => ext.manifest.id === activeSlot?.extensionId);
       const appLabel = activeSlot?.label ?? activeExt?.manifest.name ?? workspaceMode;
       return (
-        <SidebarInset className="relative h-dvh min-h-0 overflow-hidden overscroll-y-none">
-          <ExtensionSlot kind="main-canvas" slotId={workspaceMode} />
-          {sidebarSlots.length === 0 ? (
-            <AppCanvasControls extension={activeExt} appLabel={appLabel} />
+        <SidebarInset className="flex h-dvh min-h-0 flex-row overflow-hidden overscroll-y-none">
+          <div className="relative min-h-0 min-w-0 flex-1 overflow-hidden">
+            <ExtensionSlot kind="main-canvas" slotId={workspaceMode} />
+            {sidebarSlots.length === 0 ? (
+              <AppCanvasControls
+                extension={activeExt}
+                appLabel={appLabel}
+                browserOpen={appBrowserSplitOpen}
+                onToggleBrowser={() => setAppBrowserSplitOpen((open) => !open)}
+              />
+            ) : null}
+          </div>
+          {appBrowserSplitOpen ? (
+            <div className="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden border-l border-border/70">
+              <WorkspaceBrowserTabView tab={splitBrowserTab} />
+            </div>
           ) : null}
         </SidebarInset>
       );

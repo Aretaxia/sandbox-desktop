@@ -607,6 +607,70 @@ export function registerExtensionSidebarProvider(
   };
 }
 
+const FALLBACK_LIST_ACTION_IDS = new Set(["list-entries", "list-artboards", "list-items"]);
+const fallbackSidebarProviders = new Map<string, ExtensionSidebarProvider>();
+
+function extractSidebarItemsFromActionResult(result: unknown): ReadonlyArray<ExtensionSidebarItem> {
+  if (!result || typeof result !== "object") return [];
+  const record = result as Record<string, unknown>;
+  const rawList = Array.isArray(record.entries)
+    ? record.entries
+    : Array.isArray(record.artboards)
+      ? record.artboards
+      : Array.isArray(record.items)
+        ? record.items
+        : Array.isArray(result)
+          ? result
+          : [];
+  const items: Array<ExtensionSidebarItem> = [];
+  for (const raw of rawList) {
+    if (!raw || typeof raw !== "object") continue;
+    const entry = raw as Record<string, unknown>;
+    const id = typeof entry.id === "string" && entry.id.trim() ? entry.id : null;
+    if (!id) continue;
+    const title =
+      (typeof entry.title === "string" && entry.title.trim()) ||
+      (typeof entry.name === "string" && entry.name.trim()) ||
+      (typeof entry.content === "string" && entry.content.trim().slice(0, 50)) ||
+      id;
+    items.push({
+      id,
+      title,
+      ...(typeof entry.updatedAt === "string" ? { updatedAt: entry.updatedAt } : {}),
+    });
+  }
+  return items;
+}
+
+function getFallbackSidebarProvider(
+  extensionId: string,
+  workspaceModeId?: string,
+): ExtensionSidebarProvider | undefined {
+  const listAction = state.appActions.find(
+    (action) => action.extensionId === extensionId && FALLBACK_LIST_ACTION_IDS.has(action.id),
+  );
+  if (!listAction) return undefined;
+  const cacheKey = `${extensionId}:${workspaceModeId ?? ""}:${listAction.id}`;
+  const cached = fallbackSidebarProviders.get(cacheKey);
+  if (cached) return cached;
+  const synthesized: ExtensionSidebarProvider = {
+    extensionId,
+    workspaceModeId,
+    listRecent: async () => {
+      const invoked = await invokeAppAction(listAction.qualifiedId, {}).catch(() => null);
+      if (!invoked || !invoked.ok) return [];
+      return extractSidebarItemsFromActionResult(invoked.result);
+    },
+    openItem: () => {
+      if (workspaceModeId) {
+        setWorkspaceMode(workspaceModeId);
+      }
+    },
+  };
+  fallbackSidebarProviders.set(cacheKey, synthesized);
+  return synthesized;
+}
+
 export function getExtensionSidebarProvider(
   extensionId: string,
   workspaceModeId?: string,
@@ -618,7 +682,8 @@ export function getExtensionSidebarProvider(
     ) ??
     state.sidebarProviders.find(
       (provider) => provider.extensionId === extensionId && !provider.workspaceModeId,
-    )
+    ) ??
+    getFallbackSidebarProvider(extensionId, workspaceModeId)
   );
 }
 

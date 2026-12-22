@@ -530,9 +530,14 @@ const halveToFloor = (chars: number) =>
     ? Math.max(SNAPSHOT_TEXT_FLOOR_CHARS, Math.floor(chars / 2))
     : Math.floor(chars / 2);
 
-const boundSnapshotMetadata = (metadata: SnapshotMetadata) => {
+const boundSnapshotMetadata = (
+  metadata: SnapshotMetadata,
+  options?: { readonly includeLogs?: boolean },
+) => {
+  const includeLogs = options?.includeLogs === true;
   const omitted: Array<string> = [];
-  const { accessibilityTree, ...withoutTree } = metadata;
+  const { accessibilityTree, consoleEntries, networkEntries, actionTimeline, ...withoutTree } =
+    metadata;
   const ariaTree = typeof accessibilityTree === "string" ? accessibilityTree : undefined;
   if (accessibilityTree !== undefined && ariaTree === undefined) {
     omitted.push("accessibilityTree (use preview_evaluate)");
@@ -557,17 +562,21 @@ const boundSnapshotMetadata = (metadata: SnapshotMetadata) => {
     ...withoutTree,
     url: cutText(metadata.url, MAX_SNAPSHOT_IDENTIFIER_CHARS),
     title: cutText(metadata.title, MAX_SNAPSHOT_IDENTIFIER_CHARS),
-    consoleEntries: tail(metadata.consoleEntries, "console entries"),
-    networkEntries: tail(metadata.networkEntries, "network entries"),
-    actionTimeline: tail(metadata.actionTimeline, "action timeline entries"),
+    ...(includeLogs
+      ? {
+          consoleEntries: tail(consoleEntries, "console entries"),
+          networkEntries: tail(networkEntries, "network entries"),
+          actionTimeline: tail(actionTimeline, "action timeline entries"),
+        }
+      : {}),
   };
 
   // Per-field character caps can still exceed the total byte ceiling.
   const shedOrder = ["actionTimeline", "networkEntries", "consoleEntries"] as const;
   const lists: Record<(typeof shedOrder)[number], ReadonlyArray<unknown>> = {
-    consoleEntries: bounded.consoleEntries,
-    networkEntries: bounded.networkEntries,
-    actionTimeline: bounded.actionTimeline,
+    consoleEntries: includeLogs ? (bounded.consoleEntries ?? []) : [],
+    networkEntries: includeLogs ? (bounded.networkEntries ?? []) : [],
+    actionTimeline: includeLogs ? (bounded.actionTimeline ?? []) : [],
   };
   const dropped: Record<(typeof shedOrder)[number], number> = {
     consoleEntries: 0,
@@ -580,7 +589,7 @@ const boundSnapshotMetadata = (metadata: SnapshotMetadata) => {
     ...bounded,
     ...(ariaTree === undefined ? {} : { accessibilityTree: cutText(ariaTree, ariaTreeChars) }),
     visibleText: cutText(metadata.visibleText, visibleTextChars),
-    ...lists,
+    ...(includeLogs ? lists : {}),
   });
   let text = encodeJsonText(value());
   while (utf8Length(text) > MAX_SNAPSHOT_TEXT_BYTES) {
@@ -618,7 +627,7 @@ const boundSnapshotMetadata = (metadata: SnapshotMetadata) => {
   }
   for (const key of shedOrder) {
     if (dropped[key] > 0) {
-      omitted.push(`${dropped[key]} of ${bounded[key].length} ${key}`);
+      omitted.push(`${dropped[key]} of ${bounded[key]?.length ?? 0} ${key}`);
     }
   }
   return { value: value(), text, omitted };
@@ -851,7 +860,9 @@ const registerPreviewSnapshot = Effect.fn("McpHttpServer.registerPreviewSnapshot
                 },
                 ...(screenshotPath === undefined ? {} : { screenshotPath }),
               };
-              const bounded = boundSnapshotMetadata(metadata);
+              const bounded = boundSnapshotMetadata(metadata, {
+                includeLogs: payload?.includeLogs === true,
+              });
               return new McpSchema.CallToolResult({
                 isError: false,
                 structuredContent:

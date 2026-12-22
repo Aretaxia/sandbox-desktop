@@ -155,6 +155,11 @@ export const PreviewSnapshotTool = safeBrowserTool(
           description: "Default false. True only to see the page.",
         }),
       ),
+      includeLogs: Schema.optional(
+        Schema.Boolean.annotate({
+          description: "Default false. True to include console, network, and action logs.",
+        }),
+      ),
       save: Schema.optional(
         Schema.Boolean.annotate({
           description: "Write PNG, return `screenshotPath`.",

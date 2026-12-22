@@ -298,7 +298,13 @@ it.effect.each([
             Effect.provideService(McpSchema.McpServerClient, client),
           );
         const metadata = { ...page, title: `Snapshot ${call}`, screenshot };
-        const { accessibilityTree: _tree, ...boundedMetadata } = metadata;
+        const {
+          accessibilityTree: _tree,
+          consoleEntries: _console,
+          networkEntries: _network,
+          actionTimeline: _timeline,
+          ...boundedMetadata
+        } = metadata;
         expect(snapshot.isError).toBe(false);
         expect(snapshot.structuredContent).toEqual({
           ...boundedMetadata,
@@ -616,7 +622,7 @@ it.effect("keeps the snapshot text under the agent's output ceiling", () =>
       };
       yield* serveSnapshots("mcp-bounded-client", oversized);
 
-      const snapshot = yield* callSnapshot({ includeImage: false });
+      const snapshot = yield* callSnapshot({ includeImage: false, includeLogs: true });
 
       expect(snapshot.isError).toBe(false);
       const [identity, text, notice] = snapshot.content;
