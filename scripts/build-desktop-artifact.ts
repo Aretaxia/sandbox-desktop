@@ -644,6 +644,7 @@ await esbuild.build({
   format: "esm",
   platform: "browser",
   jsx: "automatic",
+  external: ["react", "react/jsx-runtime"],
   logLevel: "silent",
 });
 `;
