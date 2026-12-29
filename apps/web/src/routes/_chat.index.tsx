@@ -15,8 +15,12 @@ import { SandboxHome } from "../components/home/SandboxHome";
 import { AppCanvasControls } from "../components/AppCanvasControls";
 import { AppCustomizationOverlay } from "../components/AppCustomizationOverlay";
 import ChatView from "../components/ChatView";
-import { WorkspaceBrowserTabView } from "../components/WorkspaceBrowserTabView";
-import { useWorkspaceTabsStore, type WorkspaceTab } from "../workspaceTabsStore";
+import {
+  closeSplitBrowser,
+  openBrowserTab,
+  openBrowserTabInSplit,
+  useWorkspaceTabsStore,
+} from "../workspaceTabsStore";
 import { ExtensionSlot, useExtensionSlotEntries } from "../extensions/ExtensionSlot";
 import { useStandaloneAppTarget } from "../extensions/standaloneApp";
 import {
@@ -80,19 +84,10 @@ function ChatIndexRouteView() {
   const customizationSession = useAppCustomization(activeCanvasExtensionId);
   const gt = useGT();
   const router = useRouter();
-  const [appBrowserSplitOpen, setAppBrowserSplitOpen] = useState(false);
   const [chatPanelWidth, setChatPanelWidth] = useState(440);
   const workspaceTabs = useWorkspaceTabsStore((state) => state.tabs);
-  const splitBrowserTab: WorkspaceTab = workspaceTabs.find(
-    (tab) => tab.kind === "browser" && !tab.sleeping,
-  ) ??
-    workspaceTabs.find((tab) => tab.kind === "browser") ?? {
-      id: "app-split-browser",
-      kind: "browser",
-      title: gt`Browser`,
-      route: "/",
-      workspaceMode: "code",
-    };
+  const splitBrowserTabId = useWorkspaceTabsStore((state) => state.splitBrowserTabId);
+  const isSplitBrowserOpen = splitBrowserTabId !== null;
 
   if (authGateState.status === "hosted-static") {
     if (!isReady) return null;
@@ -167,12 +162,20 @@ function ChatIndexRouteView() {
               <AppCanvasControls
                 extension={activeExt}
                 appLabel={appLabel}
-                browserOpen={appBrowserSplitOpen && !customizationSession?.panelOpen}
+                browserOpen={isSplitBrowserOpen && !customizationSession?.panelOpen}
                 onToggleBrowser={() => {
                   if (customizationSession?.panelOpen) {
                     setAppCustomizationPanelOpen(customizationSession.extensionId, false);
                   }
-                  setAppBrowserSplitOpen((open) => !open);
+                  if (isSplitBrowserOpen) {
+                    closeSplitBrowser();
+                    return;
+                  }
+                  const existingTab =
+                    workspaceTabs.find((tab) => tab.kind === "browser" && !tab.sleeping) ??
+                    workspaceTabs.find((tab) => tab.kind === "browser");
+                  const targetTab = existingTab ?? openBrowserTab({ activate: false });
+                  openBrowserTabInSplit(targetTab.id);
                 }}
               />
             ) : null}
@@ -225,10 +228,6 @@ function ChatIndexRouteView() {
                   routeKind="server"
                 />
               </div>
-            </div>
-          ) : appBrowserSplitOpen ? (
-            <div className="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden border-l border-border/70">
-              <WorkspaceBrowserTabView tab={splitBrowserTab} />
             </div>
           ) : null}
         </SidebarInset>

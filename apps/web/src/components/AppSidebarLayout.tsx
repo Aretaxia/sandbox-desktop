@@ -65,7 +65,14 @@ import { useSidebarStageBackdropVariant } from "./SidebarStageBackdrop";
 import { WorkspaceBrowserTabView } from "./WorkspaceBrowserTabView";
 import { WorkspaceTabBar } from "./WorkspaceTabBar";
 import { useSpacesStore } from "../spacesStore";
-import { switchSpace, useWorkspaceTabsStore } from "../workspaceTabsStore";
+import {
+  closeSplitBrowser,
+  compactBrowserTabToSplit,
+  expandSplitBrowserTab,
+  rememberNonBrowserWorkspace,
+  switchSpace,
+  useWorkspaceTabsStore,
+} from "../workspaceTabsStore";
 import {
   clampThreadSidebarWidth,
   resolveInitialThreadSidebarWidth,
@@ -461,6 +468,12 @@ export function AppSidebarLayout({
     const active = state.tabs.find((tab) => tab.id === state.activeTabId);
     return active?.kind === "browser" ? active : null;
   });
+  const splitBrowserTab = useWorkspaceTabsStore((state) => {
+    if (!state.splitBrowserTabId) return null;
+    return (
+      state.tabs.find((tab) => tab.id === state.splitBrowserTabId && tab.kind === "browser") ?? null
+    );
+  });
   const activeBrowserTabId = activeBrowserTab?.id ?? null;
 
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- navigates back to the root workspace route when a browser tab becomes active
@@ -473,6 +486,28 @@ export function AppSidebarLayout({
       void router.navigate({ to: "/" });
     }
   }, [activeBrowserTabId, router]);
+
+  const handleCompactActiveBrowserTab = () => {
+    if (!activeBrowserTab) return;
+    const target = compactBrowserTabToSplit(activeBrowserTab.id);
+    startTransition(() => {
+      setWorkspaceMode(target.workspaceMode);
+      if (router.state.location.pathname !== target.route) {
+        void router.navigate({ to: target.route });
+      }
+    });
+  };
+
+  const handleExpandSplitBrowserTab = () => {
+    const expanded = expandSplitBrowserTab();
+    if (!expanded) return;
+    startTransition(() => {
+      setWorkspaceMode("code");
+      if (router.state.location.pathname !== "/") {
+        void router.navigate({ to: "/" });
+      }
+    });
+  };
   const [peekSidebarMode, setPeekSidebarMode] = useState<string | null>(null);
   const sidebarPeekNav = peekSidebarMode === workspaceMode;
   const standaloneTarget = useStandaloneAppTarget();
@@ -581,6 +616,12 @@ export function AppSidebarLayout({
   // The rendered route, not the location: a navigation moves the location one commit before
   // its route renders, and suppressing from there rendered the outgoing thread once more.
   const renderedPathname = useMatches({ select: (matches) => matches.at(-1)?.pathname ?? "" });
+
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- remembers the last non-browser workspace route/mode so Compact to Side restores the user's chat or mini-app
+  useEffect(() => {
+    if (activeBrowserTabId || !renderedPathname) return;
+    rememberNonBrowserWorkspace({ route: renderedPathname, workspaceMode });
+  }, [activeBrowserTabId, renderedPathname, workspaceMode]);
   const panelAnimationsSuppressed = usePanelNavigationSuppression(
     renderedPathname,
     panelAnimationsActive,
@@ -725,8 +766,32 @@ export function AppSidebarLayout({
         {effectiveShowSidebar ? (
           <div className="flex h-dvh min-h-0 min-w-0 flex-1 flex-col overflow-hidden">
             <WorkspaceTabBar />
-            <div className="min-h-0 flex-1 overflow-hidden [&>*]:h-full! [&>*]:min-h-0!">
-              {activeBrowserTab ? <WorkspaceBrowserTabView tab={activeBrowserTab} /> : children}
+            <div className="flex min-h-0 flex-1 flex-row overflow-hidden">
+              {activeBrowserTab ? (
+                <div className="min-h-0 min-w-0 flex-1 overflow-hidden">
+                  <WorkspaceBrowserTabView
+                    tab={activeBrowserTab}
+                    mode="full"
+                    onCompactToSplit={handleCompactActiveBrowserTab}
+                  />
+                </div>
+              ) : (
+                <>
+                  <div className="min-h-0 min-w-0 flex-1 overflow-hidden [&>*]:h-full! [&>*]:min-h-0!">
+                    {children}
+                  </div>
+                  {splitBrowserTab ? (
+                    <div className="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden border-l border-border/70">
+                      <WorkspaceBrowserTabView
+                        tab={splitBrowserTab}
+                        mode="split"
+                        onExpandToFull={handleExpandSplitBrowserTab}
+                        onCloseSplit={closeSplitBrowser}
+                      />
+                    </div>
+                  ) : null}
+                </>
+              )}
             </div>
           </div>
         ) : (

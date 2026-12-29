@@ -14,7 +14,6 @@ import {
   FlaskConicalIcon,
   HomeIcon,
   LayersIcon,
-  MoreHorizontalIcon,
   NotebookPenIcon,
   PaletteIcon,
   PencilIcon,
@@ -1124,7 +1123,7 @@ export function SidebarSpaceSwitcher() {
       <div
         ref={switcherRef}
         data-slot="sidebar-space-switcher"
-        className="relative flex h-10 shrink-0 items-center gap-1 border-t border-sidebar-border/60 px-2 [-webkit-app-region:no-drag]"
+        className="relative flex h-9 shrink-0 items-center justify-between gap-2 border-t border-sidebar-border/50 px-2.5 [-webkit-app-region:no-drag]"
       >
         {swipedSpaceBanner ? (
           <div className="pointer-events-none absolute bottom-full left-1/2 z-20 mb-1.5 -translate-x-1/2 rounded-md border border-border/70 bg-popover px-2 py-0.5 text-2xs font-medium text-popover-foreground shadow-sm">
@@ -1132,7 +1131,7 @@ export function SidebarSpaceSwitcher() {
           </div>
         ) : null}
 
-        <div className="flex shrink-0 items-center gap-0.5">
+        <div className="flex shrink-0 items-center">
           {isOnUtilityPage ? (
             <SharedTooltipTrigger
               label={gt`Back`}
@@ -1149,93 +1148,83 @@ export function SidebarSpaceSwitcher() {
               }
             />
           ) : (
-            <>
+            <Menu>
               <SharedTooltipTrigger
-                label={gt`Settings`}
+                label={gt`Settings & menu`}
                 side="top"
                 render={
-                  <button
-                    type="button"
-                    aria-label={gt`Settings`}
-                    onClick={() => void router.navigate({ to: "/settings" })}
-                    className="relative inline-flex size-7 shrink-0 cursor-pointer items-center justify-center rounded-md text-sidebar-muted-foreground/80 transition-colors hover:bg-accent/60 hover:text-sidebar-foreground"
-                  >
-                    <SettingsIcon className="size-3.5" />
-                    {hasMcpFailures ? (
-                      <span
-                        aria-hidden
-                        className="absolute top-1 right-1 size-1.5 rounded-full bg-warning ring-2 ring-sidebar"
-                      />
-                    ) : null}
-                  </button>
+                  <MenuTrigger
+                    render={
+                      <button
+                        type="button"
+                        aria-label={gt`Settings & menu`}
+                        className="relative inline-flex size-7 shrink-0 cursor-pointer items-center justify-center rounded-md text-sidebar-muted-foreground/80 transition-colors hover:bg-accent/60 hover:text-sidebar-foreground"
+                      >
+                        <SettingsIcon className="size-3.5" />
+                        {hasMcpFailures ? (
+                          <span
+                            aria-hidden
+                            className="absolute top-1 right-1 size-1.5 rounded-full bg-warning ring-2 ring-sidebar"
+                          />
+                        ) : null}
+                      </button>
+                    }
+                  />
                 }
               />
-              <Menu>
-                <SharedTooltipTrigger
-                  label={gt`More`}
-                  side="top"
-                  render={
-                    <MenuTrigger
-                      render={
-                        <button
-                          type="button"
-                          aria-label={gt`More`}
-                          className="inline-flex size-7 shrink-0 cursor-pointer items-center justify-center rounded-md text-sidebar-muted-foreground/80 transition-colors hover:bg-accent/60 hover:text-sidebar-foreground"
-                        >
-                          <MoreHorizontalIcon className="size-3.5" />
-                        </button>
-                      }
-                    />
-                  }
-                />
-                <MenuPopup side="top" align="start">
-                  <MenuItem onClick={() => void router.navigate({ to: "/discover" })}>
-                    <CompassIcon />
+              <MenuPopup side="top" align="start">
+                <MenuItem onClick={() => void router.navigate({ to: "/settings" })}>
+                  <SettingsIcon />
+                  <span>
+                    <T>Settings</T>
+                  </span>
+                </MenuItem>
+                <MenuItem onClick={() => void router.navigate({ to: "/discover" })}>
+                  <CompassIcon />
+                  <span>
+                    <T>Discover</T>
+                  </span>
+                </MenuItem>
+                {!hiddenEntries.includes("usage") ? (
+                  <MenuItem onClick={() => void router.navigate({ to: "/usage" })}>
+                    <ChartNoAxesColumnIcon />
                     <span>
-                      <T>Discover</T>
+                      <T>Usage</T>
                     </span>
                   </MenuItem>
-                  {!hiddenEntries.includes("usage") ? (
-                    <MenuItem onClick={() => void router.navigate({ to: "/usage" })}>
-                      <ChartNoAxesColumnIcon />
-                      <span>
-                        <T>Usage</T>
-                      </span>
-                    </MenuItem>
-                  ) : null}
-                  {pullRequestsSupported && !hiddenEntries.includes("pullRequests") ? (
-                    <MenuItem
-                      onClick={() =>
-                        void router.navigate({
-                          to: "/pull-requests",
-                          search: readPullRequestListPreferences(),
-                        })
-                      }
-                    >
-                      <PullRequestGlyph.pullRequest />
-                      <span>
-                        <T>Pull requests</T>
-                      </span>
-                    </MenuItem>
-                  ) : null}
-                  {issuesSupported && !hiddenEntries.includes("issues") ? (
-                    <MenuItem
-                      onClick={() =>
-                        void router.navigate({
-                          to: "/issues",
-                          search: readIssueListPreferences(),
-                        })
-                      }
-                    >
-                      <IssueGlyph.issue />
-                      <span>
-                        <T>Issues</T>
-                      </span>
-                    </MenuItem>
-                  ) : null}
-                </MenuPopup>
-              </Menu>
-            </>
+                ) : null}
+                {pullRequestsSupported && !hiddenEntries.includes("pullRequests") ? (
+                  <MenuItem
+                    onClick={() =>
+                      void router.navigate({
+                        to: "/pull-requests",
+                        search: readPullRequestListPreferences(),
+                      })
+                    }
+                  >
+                    <PullRequestGlyph.pullRequest />
+                    <span>
+                      <T>Pull requests</T>
+                    </span>
+                  </MenuItem>
+                ) : null}
+                {issuesSupported && !hiddenEntries.includes("issues") ? (
+                  <MenuItem
+                    onClick={() =>
+                      void router.navigate({
+                        to: "/issues",
+                        search: readIssueListPreferences(),
+                      })
+                    }
+                  >
+                    <IssueGlyph.issue />
+                    <span>
+                      <T>Issues</T>
+                    </span>
+                  </MenuItem>
+                ) : null}
+              </MenuPopup>
+            </Menu>
           )}
         </div>
 
@@ -1265,24 +1254,30 @@ export function SidebarSpaceSwitcher() {
                     onClick={() => handleSwitchSpace(space.id)}
                     onDoubleClick={() => openEditSpaceDialog(space.id)}
                     onContextMenu={(event) => handleBubbleContextMenu(space.id, event)}
-                    className={cn(
-                      "relative inline-flex size-6 shrink-0 cursor-pointer items-center justify-center rounded-md transition-colors",
-                      isActive
-                        ? "bg-accent text-accent-foreground"
-                        : "text-sidebar-muted-foreground/55 hover:bg-accent/50 hover:text-sidebar-foreground",
-                    )}
-                    style={
-                      isActive && space.accentColor
-                        ? { boxShadow: `inset 0 0 0 1.5px ${space.accentColor}` }
-                        : undefined
-                    }
+                    className="group/space-dot relative inline-flex h-6 shrink-0 cursor-pointer items-center justify-center rounded-full px-1 transition-colors hover:bg-accent/50"
                   >
-                    <SpaceIconGlyph icon={space.icon} className="size-3.5" />
+                    <span
+                      aria-hidden
+                      className={cn(
+                        "block rounded-full transition-all",
+                        isActive
+                          ? "h-2 w-4.5 bg-sidebar-foreground"
+                          : "size-2 bg-sidebar-muted-foreground/45 group-hover/space-dot:bg-sidebar-foreground/80",
+                      )}
+                      style={
+                        space.accentColor
+                          ? {
+                              backgroundColor: space.accentColor,
+                              opacity: isActive ? 1 : 0.6,
+                            }
+                          : undefined
+                      }
+                    />
                     {status?.dotClass ? (
                       <span
                         aria-hidden
                         className={cn(
-                          "absolute top-0.5 right-0.5 size-1.5 rounded-full",
+                          "absolute top-1 right-0.5 size-1.5 rounded-full ring-1 ring-sidebar",
                           status.dotClass,
                         )}
                       />

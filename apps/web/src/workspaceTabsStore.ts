@@ -184,10 +184,17 @@ if (typeof window !== "undefined") {
   window.addEventListener("pagehide", flushPersistedWorkspaceTabs);
 }
 
+export interface NonBrowserWorkspaceTarget {
+  readonly route: string;
+  readonly workspaceMode: string;
+}
+
 interface WorkspaceTabsState {
   readonly bySpaceId: Readonly<Record<SpaceId, SpaceTabsBucket>>;
   readonly tabs: ReadonlyArray<WorkspaceTab>;
   readonly activeTabId: string;
+  readonly splitBrowserTabId: string | null;
+  readonly lastNonBrowserWorkspace: NonBrowserWorkspaceTarget | null;
 }
 
 function createInitialWorkspaceTabsState(): WorkspaceTabsState {
@@ -201,6 +208,8 @@ function createInitialWorkspaceTabsState(): WorkspaceTabsState {
     bySpaceId,
     tabs: activeBucket.tabs,
     activeTabId: activeBucket.activeTabId,
+    splitBrowserTabId: null,
+    lastNonBrowserWorkspace: null,
   };
 }
 
@@ -304,6 +313,7 @@ export function activateWorkspaceTab(tabId: string): void {
       bySpaceId: { ...state.bySpaceId, [spaceId]: nextBucket },
       tabs: nextBucket.tabs,
       activeTabId: nextBucket.activeTabId,
+      ...(state.splitBrowserTabId === tabId ? { splitBrowserTabId: null } : {}),
     };
   });
 }
@@ -359,27 +369,172 @@ function deriveBrowserTabTitle(url: string): string {
   }
 }
 
-export function openBrowserTab(input: {
-  readonly url: string;
+export function openBrowserTab(input?: {
+  readonly url?: string | undefined;
   readonly title?: string | undefined;
   readonly tabId?: string | undefined;
+  readonly activate?: boolean | undefined;
 }): WorkspaceTab {
   clearPendingSpaceSwitch();
-  const trimmedUrl = input.url.trim();
+  const trimmedUrl = input?.url?.trim() ?? "";
+  if (!trimmedUrl) {
+    const existingBlank = useWorkspaceTabsStore
+      .getState()
+      .tabs.find((entry) => entry.kind === "browser" && !entry.url);
+    if (existingBlank) {
+      if (input?.activate !== false) {
+        activateWorkspaceTab(existingBlank.id);
+      }
+      return existingBlank;
+    }
+    const blankTab: WorkspaceTab = {
+      id: `browser:new-${Date.now()}`,
+      kind: "browser",
+      // oxlint-disable-next-line t3code/no-untranslated-copy -- fallback tab title when caller omits localized title
+      title: input?.title?.trim() || "New Tab",
+      route: "/",
+      workspaceMode: "code",
+      sleeping: false,
+      lastActiveAt: Date.now(),
+    };
+    if (input?.activate === false) {
+      const spaceId = useSpacesStore.getState().activeSpaceId;
+      useWorkspaceTabsStore.setState((state) => {
+        const bucket = readBucketForSpace(state, spaceId);
+        const nextBucket: SpaceTabsBucket = {
+          ...bucket,
+          tabs: [...bucket.tabs, blankTab],
+        };
+        return {
+          bySpaceId: { ...state.bySpaceId, [spaceId]: nextBucket },
+          tabs: nextBucket.tabs,
+          activeTabId: nextBucket.activeTabId,
+        };
+      });
+    } else {
+      upsertAndActivateWorkspaceTab(blankTab);
+    }
+    return blankTab;
+  }
   const normalizedUrl = /^https?:\/\//i.test(trimmedUrl) ? trimmedUrl : `https://${trimmedUrl}`;
-  const id = input.tabId ? `browser:${input.tabId}` : `browser:${normalizedUrl}`;
+  const id = input?.tabId ? `browser:${input.tabId}` : `browser:${normalizedUrl}`;
   const tab: WorkspaceTab = {
     id,
     kind: "browser",
-    title: input.title?.trim() || deriveBrowserTabTitle(normalizedUrl),
+    title: input?.title?.trim() || deriveBrowserTabTitle(normalizedUrl),
     route: "/",
     workspaceMode: "code",
     url: normalizedUrl,
     sleeping: false,
     lastActiveAt: Date.now(),
-    ...(input.tabId ? { previewTabId: input.tabId } : {}),
+    ...(input?.tabId ? { previewTabId: input.tabId } : {}),
   };
-  upsertAndActivateWorkspaceTab(tab);
+  if (input?.activate === false) {
+    const spaceId = useSpacesStore.getState().activeSpaceId;
+    useWorkspaceTabsStore.setState((state) => {
+      const bucket = readBucketForSpace(state, spaceId);
+      const existingIndex = bucket.tabs.findIndex((entry) => entry.id === tab.id);
+      const nextTabs =
+        existingIndex === -1
+          ? [...bucket.tabs, tab]
+          : bucket.tabs.map((entry, idx) => (idx === existingIndex ? { ...entry, ...tab } : entry));
+      const nextBucket: SpaceTabsBucket = { ...bucket, tabs: nextTabs };
+      return {
+        bySpaceId: { ...state.bySpaceId, [spaceId]: nextBucket },
+        tabs: nextBucket.tabs,
+        activeTabId: nextBucket.activeTabId,
+      };
+    });
+  } else {
+    upsertAndActivateWorkspaceTab(tab);
+  }
+  return tab;
+}
+
+export function rememberNonBrowserWorkspace(target: NonBrowserWorkspaceTarget): void {
+  useWorkspaceTabsStore.setState((state) => {
+    if (
+      state.lastNonBrowserWorkspace?.route === target.route &&
+      state.lastNonBrowserWorkspace?.workspaceMode === target.workspaceMode
+    ) {
+      return state;
+    }
+    return { lastNonBrowserWorkspace: target };
+  });
+}
+
+export function openBrowserTabInSplit(tabId: string): void {
+  const spaceId = useSpacesStore.getState().activeSpaceId;
+  useWorkspaceTabsStore.setState((state) => {
+    const bucket = readBucketForSpace(state, spaceId);
+    const index = bucket.tabs.findIndex((entry) => entry.id === tabId && entry.kind === "browser");
+    if (index === -1) return state;
+    const existing = bucket.tabs[index]!;
+    const nextTabs = existing.sleeping
+      ? bucket.tabs.map((entry, idx) =>
+          idx === index ? { ...entry, sleeping: false, lastActiveAt: Date.now() } : entry,
+        )
+      : bucket.tabs;
+    const nextBucket: SpaceTabsBucket = { ...bucket, tabs: nextTabs };
+    return {
+      bySpaceId: { ...state.bySpaceId, [spaceId]: nextBucket },
+      tabs: nextBucket.tabs,
+      activeTabId: nextBucket.activeTabId,
+      splitBrowserTabId: tabId,
+    };
+  });
+}
+
+export function closeSplitBrowser(): void {
+  useWorkspaceTabsStore.setState((state) =>
+    state.splitBrowserTabId === null ? state : { splitBrowserTabId: null },
+  );
+}
+
+export function compactBrowserTabToSplit(tabId: string): NonBrowserWorkspaceTarget {
+  const state = useWorkspaceTabsStore.getState();
+  const fallbackTarget: NonBrowserWorkspaceTarget = state.lastNonBrowserWorkspace ?? {
+    route: "/",
+    workspaceMode: "code",
+  };
+  const spaceId = useSpacesStore.getState().activeSpaceId;
+  useWorkspaceTabsStore.setState((current) => {
+    const bucket = readBucketForSpace(current, spaceId);
+    const index = bucket.tabs.findIndex((entry) => entry.id === tabId && entry.kind === "browser");
+    if (index === -1) return current;
+    const nextTabs = bucket.tabs.map((entry, idx) =>
+      idx === index ? { ...entry, sleeping: false, lastActiveAt: Date.now() } : entry,
+    );
+    const fallbackAppTab =
+      fallbackTarget.workspaceMode !== "code"
+        ? nextTabs.find(
+            (entry) => entry.kind === "app" && entry.workspaceMode === fallbackTarget.workspaceMode,
+          )
+        : undefined;
+    const nextActiveTabId =
+      bucket.activeTabId === tabId ? (fallbackAppTab?.id ?? HOME_TAB.id) : bucket.activeTabId;
+    const nextBucket: SpaceTabsBucket = { tabs: nextTabs, activeTabId: nextActiveTabId };
+    return {
+      bySpaceId: { ...current.bySpaceId, [spaceId]: nextBucket },
+      tabs: nextBucket.tabs,
+      activeTabId: nextBucket.activeTabId,
+      splitBrowserTabId: tabId,
+    };
+  });
+  return fallbackTarget;
+}
+
+export function expandSplitBrowserTab(): WorkspaceTab | null {
+  const state = useWorkspaceTabsStore.getState();
+  const splitId = state.splitBrowserTabId;
+  if (!splitId) return null;
+  const tab = state.tabs.find((entry) => entry.id === splitId && entry.kind === "browser") ?? null;
+  if (!tab) {
+    closeSplitBrowser();
+    return null;
+  }
+  activateWorkspaceTab(tab.id);
+  closeSplitBrowser();
   return tab;
 }
 
@@ -471,6 +626,7 @@ export function closeWorkspaceTab(tabId: string): WorkspaceTab | null {
       bySpaceId: { ...state.bySpaceId, [spaceId]: nextBucket },
       tabs: nextBucket.tabs,
       activeTabId: nextBucket.activeTabId,
+      ...(state.splitBrowserTabId === tabId ? { splitBrowserTabId: null } : {}),
     };
   });
   return fallbackTab;
