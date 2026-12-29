@@ -1,6 +1,7 @@
-import { useGT } from "gt-react";
+import { T, useGT } from "gt-react";
 import { HistoryIcon, SearchIcon, SquarePenIcon, XIcon } from "lucide-react";
 import {
+  useState,
   type ComponentProps,
   type KeyboardEvent as ReactKeyboardEvent,
   type MouseEvent as ReactMouseEvent,
@@ -53,6 +54,8 @@ export function SidebarThreadHeader({
 }: SidebarThreadHeaderProps) {
   const gt = useGT();
   const history = useSearchQueryHistoryStore();
+  const [filterOpen, setFilterOpen] = useState(false);
+  const showFilterInput = filterOpen || isSearching || searchQuery.length > 0;
   const resultsVisible = isSearching && searchResultCount > 0;
   // Shrinking results can remove the active option; never leave aria-activedescendant pointing at it.
   const activeResultExists = resultsVisible && activeSearchResultIndex < searchResultCount;
@@ -61,57 +64,112 @@ export function SidebarThreadHeader({
     : gt`New thread`;
 
   return (
-    <div className="isolate flex items-center gap-0.5 pt-0.5">
-      <div className="flex h-6 min-w-0 flex-1 items-center gap-1.5 rounded-md px-2 text-xs text-sidebar-muted-foreground transition-colors hover:bg-sidebar-row-hover hover:text-sidebar-foreground focus-within:bg-sidebar-row-hover focus-within:text-sidebar-foreground focus-within:ring-1 focus-within:ring-inset focus-within:ring-ring/50">
-        <SearchIcon className="size-3 shrink-0 text-sidebar-muted-foreground/65" />
-        <input
-          ref={searchInputRef}
-          type="search"
-          dir={textDirection(searchQuery) ?? "auto"}
-          value={searchQuery}
-          onChange={(event) => onSearchQueryChange(event.currentTarget.value)}
-          onKeyDown={onSearchKeyDown}
-          placeholder={gt({ context: "search field placeholder" })`Filter threads…`}
-          aria-label={gt`Search threads`}
-          role="combobox"
-          aria-autocomplete="list"
-          aria-expanded={resultsVisible}
-          aria-controls={resultsVisible ? "sidebar-thread-search-results" : undefined}
-          aria-activedescendant={
-            activeResultExists
-              ? `sidebar-thread-search-result-${activeSearchResultIndex}`
-              : undefined
-          }
-          className="min-w-0 flex-1 bg-transparent text-xs font-normal text-sidebar-foreground outline-none placeholder:text-sidebar-muted-foreground/60"
-        />
-        {history.queries.length > 0 ? (
-          <Menu>
-            <MenuTrigger
-              render={
-                <Button size="icon-micro" variant="ghost-muted" aria-label={gt`Recent searches`} />
+    <div className="isolate flex flex-col gap-1 pt-0.5">
+      <div className="flex items-center justify-between gap-1 px-1">
+        <span className="px-1 text-3xs font-medium uppercase tracking-wider text-sidebar-muted-foreground/60">
+          <T>Threads</T>
+        </span>
+        <div className="flex shrink-0 items-center">
+          <SidebarHeaderIconButton
+            label={gt`Filter threads`}
+            onClick={() => {
+              if (showFilterInput) {
+                if (isSearching || searchQuery.length > 0) {
+                  onClearSearch();
+                }
+                setFilterOpen(false);
+              } else {
+                setFilterOpen(true);
+                requestAnimationFrame(() => searchInputRef.current?.focus());
               }
-            >
-              <HistoryIcon className="size-3" />
-            </MenuTrigger>
-            <MenuPopup align="end" finalFocus={searchInputRef}>
-              {history.queries.map((query) => (
-                <MenuItem key={query} onClick={() => onSearchQueryChange(query)}>
-                  <MenuItemLabel dir={textDirection(query)}>{query}</MenuItemLabel>
-                </MenuItem>
-              ))}
-              <MenuSeparator />
-              <MenuItem
-                onClick={() => {
-                  onSearchQueryChange("");
-                  history.clear();
-                }}
+            }}
+          >
+            <SearchIcon />
+          </SidebarHeaderIconButton>
+          {hasProjects ? projectScope : null}
+          <SidebarHeaderIconButton
+            label={gt`New thread`}
+            tooltip={
+              showNewThreadInProjectHint ? (
+                <span className="flex flex-col gap-0.5">
+                  <span>{newThreadLabel}</span>
+                  <span className="text-muted-foreground">
+                    {newThreadInProjectShortcutLabel
+                      ? gt`New thread in current project: Shift+click (${{ shortcut: newThreadInProjectShortcutLabel }})`
+                      : gt`New thread in current project: Shift+click`}
+                  </span>
+                </span>
+              ) : (
+                newThreadLabel
+              )
+            }
+            disabled={newThreadDisabled}
+            onClick={onNewThread}
+          >
+            <SquarePenIcon />
+          </SidebarHeaderIconButton>
+        </div>
+      </div>
+
+      {showFilterInput ? (
+        <div className="flex h-7 min-w-0 items-center gap-1.5 rounded-md border border-sidebar-border/60 bg-accent/35 px-2 text-xs text-sidebar-muted-foreground transition-colors focus-within:border-ring/50 focus-within:bg-accent/55 focus-within:text-sidebar-foreground">
+          <SearchIcon className="size-3 shrink-0 text-sidebar-muted-foreground/65" />
+          <input
+            ref={searchInputRef}
+            type="search"
+            dir={textDirection(searchQuery) ?? "auto"}
+            value={searchQuery}
+            onChange={(event) => onSearchQueryChange(event.currentTarget.value)}
+            onKeyDown={(event) => {
+              if (event.key === "Escape" && !searchQuery) {
+                setFilterOpen(false);
+              }
+              onSearchKeyDown(event);
+            }}
+            placeholder={gt({ context: "search field placeholder" })`Filter threads…`}
+            aria-label={gt`Search threads`}
+            role="combobox"
+            aria-autocomplete="list"
+            aria-expanded={resultsVisible}
+            aria-controls={resultsVisible ? "sidebar-thread-search-results" : undefined}
+            aria-activedescendant={
+              activeResultExists
+                ? `sidebar-thread-search-result-${activeSearchResultIndex}`
+                : undefined
+            }
+            className="min-w-0 flex-1 bg-transparent text-xs font-normal text-sidebar-foreground outline-none placeholder:text-sidebar-muted-foreground/60"
+          />
+          {history.queries.length > 0 ? (
+            <Menu>
+              <MenuTrigger
+                render={
+                  <Button
+                    size="icon-micro"
+                    variant="ghost-muted"
+                    aria-label={gt`Recent searches`}
+                  />
+                }
               >
-                <MenuItemLabel>{gt`Clear search history`}</MenuItemLabel>
-              </MenuItem>
-            </MenuPopup>
-          </Menu>
-        ) : null}
-        {isSearching ? (
+                <HistoryIcon className="size-3" />
+              </MenuTrigger>
+              <MenuPopup align="end" finalFocus={searchInputRef}>
+                {history.queries.map((query) => (
+                  <MenuItem key={query} onClick={() => onSearchQueryChange(query)}>
+                    <MenuItemLabel dir={textDirection(query)}>{query}</MenuItemLabel>
+                  </MenuItem>
+                ))}
+                <MenuSeparator />
+                <MenuItem
+                  onClick={() => {
+                    onSearchQueryChange("");
+                    history.clear();
+                  }}
+                >
+                  <MenuItemLabel>{gt`Clear search history`}</MenuItemLabel>
+                </MenuItem>
+              </MenuPopup>
+            </Menu>
+          ) : null}
           <Button
             type="button"
             size="icon-micro"
@@ -120,37 +178,13 @@ export function SidebarThreadHeader({
             aria-label={gt`Clear thread search`}
             onClick={() => {
               onClearSearch();
-              searchInputRef.current?.focus();
+              setFilterOpen(false);
             }}
           >
             <XIcon className="size-3" />
           </Button>
-        ) : null}
-      </div>
-      <div className="flex shrink-0 items-center">
-        {hasProjects ? projectScope : null}
-        <SidebarHeaderIconButton
-          label={gt`New thread`}
-          tooltip={
-            showNewThreadInProjectHint ? (
-              <span className="flex flex-col gap-0.5">
-                <span>{newThreadLabel}</span>
-                <span className="text-muted-foreground">
-                  {newThreadInProjectShortcutLabel
-                    ? gt`New thread in current project: Shift+click (${{ shortcut: newThreadInProjectShortcutLabel }})`
-                    : gt`New thread in current project: Shift+click`}
-                </span>
-              </span>
-            ) : (
-              newThreadLabel
-            )
-          }
-          disabled={newThreadDisabled}
-          onClick={onNewThread}
-        >
-          <SquarePenIcon />
-        </SidebarHeaderIconButton>
-      </div>
+        </div>
+      ) : null}
     </div>
   );
 }

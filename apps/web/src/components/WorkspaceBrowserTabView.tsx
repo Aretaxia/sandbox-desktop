@@ -324,7 +324,7 @@ function WorkspaceBrowserTabSurface({
       {!tab.url ? (
         <NewBrowserTabStartView onOpenUrl={handleOpenNewTabUrl} />
       ) : (
-        <div className="min-h-0 flex-1 overflow-hidden">
+        <div className="flex min-h-0 flex-1 flex-col overflow-hidden">
           <PreviewView threadRef={threadRef} tabId={tab.previewTabId ?? null} visible />
         </div>
       )}

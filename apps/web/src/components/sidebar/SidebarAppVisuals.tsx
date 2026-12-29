@@ -1,4 +1,12 @@
-import { AppWindowIcon, GlobeIcon, MoonIcon, NotebookPenIcon, PaletteIcon } from "lucide-react";
+import {
+  AppWindowIcon,
+  GlobeIcon,
+  LayersIcon,
+  MoonIcon,
+  NotebookPenIcon,
+  PaletteIcon,
+  PenToolIcon,
+} from "lucide-react";
 import { useState } from "react";
 
 import { cn } from "../../lib/utils";
@@ -16,6 +24,13 @@ const CURATED_APP_PALETTES: ReadonlyArray<{
     match: (key) => key.includes("freewrite") || key.includes("writing"),
     palette: {
       background: "bg-gradient-to-br from-amber-500 to-orange-600 text-white",
+      ring: "ring-1 ring-inset ring-white/25",
+    },
+  },
+  {
+    match: (key) => key.includes("designer"),
+    palette: {
+      background: "bg-gradient-to-br from-rose-500 to-pink-600 text-white",
       ring: "ring-1 ring-inset ring-white/25",
     },
   },
@@ -85,11 +100,23 @@ export function resolveAppIconPalette(key: string): AppIconPalette {
   return FALLBACK_PALETTES[stableHash(normalized) % FALLBACK_PALETTES.length]!;
 }
 
-function renderAppGlyph(category: string | undefined, slotId: string, iconClassName: string) {
-  if (category === "design" || slotId === "design") {
+function renderAppGlyph(
+  category: string | undefined,
+  slotId: string,
+  extensionId: string,
+  iconClassName: string,
+) {
+  const key = `${extensionId}:${slotId}`.toLowerCase();
+  if (key.includes("designer")) {
+    return <PenToolIcon className={iconClassName} strokeWidth={2.2} />;
+  }
+  if (extensionId === "sandbox.design" || slotId === "design") {
+    return <LayersIcon className={iconClassName} strokeWidth={2.2} />;
+  }
+  if (category === "design") {
     return <PaletteIcon className={iconClassName} strokeWidth={2.2} />;
   }
-  if (category === "writing" || slotId.includes("freewrite")) {
+  if (category === "writing" || key.includes("freewrite")) {
     return <NotebookPenIcon className={iconClassName} strokeWidth={2.2} />;
   }
   return <AppWindowIcon className={iconClassName} strokeWidth={2.2} />;
@@ -122,7 +149,7 @@ export function AppSquircleIcon({
         className,
       )}
     >
-      {renderAppGlyph(category, slotId, iconClassName)}
+      {renderAppGlyph(category, slotId, extensionId, iconClassName)}
     </span>
   );
 }
@@ -180,7 +207,8 @@ export function SiteFaviconBadge({
     : null;
   const [failedUrl, setFailedUrl] = useState<string | null>(null);
   const showImage = Boolean(faviconUrl && failedUrl !== faviconUrl);
-  const monogram = deriveMonogram(url, title);
+  // Blank New Tab has no URL yet; show a quiet globe instead of a loud "N" monogram.
+  const monogram = url ? deriveMonogram(url, title) : "";
   const palette = resolveAppIconPalette(hostname ?? title ?? "browser");
 
   if (sleeping && size === "row") {

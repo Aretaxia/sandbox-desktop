@@ -584,6 +584,32 @@ export function AppSidebarLayout({
         }
       }
 
+      const hasSpaceCycleMod = isMac
+        ? event.ctrlKey && event.altKey && !event.metaKey && !event.shiftKey
+        : event.altKey && event.shiftKey && !event.ctrlKey && !event.metaKey;
+      if (
+        hasSpaceCycleMod &&
+        (event.code === "ArrowLeft" || event.code === "ArrowRight") &&
+        !isEditableFocused()
+      ) {
+        const { spaces, activeSpaceId } = useSpacesStore.getState();
+        if (spaces.length >= 2) {
+          const currentIndex = spaces.findIndex((space) => space.id === activeSpaceId);
+          const baseIndex = currentIndex === -1 ? 0 : currentIndex;
+          const delta = event.code === "ArrowRight" ? 1 : -1;
+          const nextSpace = spaces[(baseIndex + delta + spaces.length) % spaces.length];
+          if (nextSpace && nextSpace.id !== activeSpaceId) {
+            event.preventDefault();
+            event.stopPropagation();
+            switchSpace(nextSpace.id, {
+              navigate: (options) => router.navigate(options),
+              setWorkspaceMode,
+            });
+            return;
+          }
+        }
+      }
+
       const hasPrimaryMod = isMac
         ? event.metaKey && !event.ctrlKey
         : event.ctrlKey && !event.metaKey;
@@ -685,7 +711,7 @@ export function AppSidebarLayout({
   return (
     <PanelAnimationSuppressionProvider value={panelAnimationsSuppressed}>
       <SidebarProvider
-        autoHide={designMode}
+        autoHide={designMode || hasExtensionSidebar}
         className="h-dvh! min-h-0!"
         data-panel-animations={routePanelAnimationsActive ? "true" : "false"}
         storageKey="chat_thread_sidebar_open"
@@ -792,7 +818,7 @@ export function AppSidebarLayout({
             <WorkspaceTabBar />
             <div className="flex min-h-0 flex-1 flex-row overflow-hidden">
               {activeBrowserTab ? (
-                <div className="min-h-0 min-w-0 flex-1 overflow-hidden">
+                <div className="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden">
                   <WorkspaceBrowserTabView
                     tab={activeBrowserTab}
                     mode="full"

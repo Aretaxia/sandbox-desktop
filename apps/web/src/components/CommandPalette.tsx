@@ -72,13 +72,16 @@ import {
   CornerLeftUpIcon,
   FileSearchIcon,
   FolderGit2Icon,
+  CompassIcon,
   FolderIcon,
   FolderPlusIcon,
+  GlobeIcon,
   LayersIcon,
   MessageSquareDashedIcon,
   LinkIcon,
   MessageSquareIcon,
   PaletteIcon,
+  PanelRightIcon,
   RotateCcwIcon,
   SettingsIcon,
   MonitorIcon,
@@ -145,9 +148,23 @@ import { useStartTriage } from "../hooks/useStartTriage";
 import { pickTriageEnvironment } from "../lib/triageTarget";
 import { useNewProject } from "../hooks/useNewProject";
 import { useSetEnvironmentPinned } from "../hooks/useEnvironmentPin";
-import { setWorkspaceMode } from "../extensions/extensionRuntime";
+import { setWorkspaceMode, useExtensionsRegistryState } from "../extensions/extensionRuntime";
+import { useExtensionSlotEntries } from "../extensions/ExtensionSlot";
 import { openNewSpaceDialog, useSpacesStore } from "../spacesStore";
-import { switchSpace } from "../workspaceTabsStore";
+import {
+  activateWorkspaceTab,
+  openBrowserTab,
+  openBrowserTabInSplit,
+  switchSpace,
+  upsertAndActivateWorkspaceTab,
+  useWorkspaceTabsStore,
+} from "../workspaceTabsStore";
+import {
+  AppSquircleIcon,
+  normalizeBrowserInputUrl,
+  resolveBrowserAddressInput,
+  SiteFaviconBadge,
+} from "./sidebar/SidebarAppVisuals";
 import { SpaceIconGlyph } from "./sidebar/SidebarSpaceSwitcher";
 import { useOrderWhileOpen } from "../hooks/useOrderWhileOpen";
 import { reportProjectFailure, useProjectPin } from "../hooks/useProjectGroupUpdate";
@@ -1985,6 +2002,35 @@ function OpenCommandPaletteDialog(props: {
 
   const spaces = useSpacesStore((state) => state.spaces);
   const activeSpaceId = useSpacesStore((state) => state.activeSpaceId);
+  const workspaceModeSlots = useExtensionSlotEntries("workspace-mode");
+  const { installed: installedExtensions } = useExtensionsRegistryState();
+  const workspaceTabs = useWorkspaceTabsStore((state) => state.tabs);
+  const openBrowserTabs = workspaceTabs.filter((tab) => tab.kind === "browser");
+
+  actionItems.push({
+    kind: "action",
+    value: "action:new-browser-tab",
+    searchTerms: ["browser", "tab", "new tab", "web", "url", "site"],
+    title: gt`New Browser Tab`,
+    icon: <GlobeIcon className={ITEM_ICON_CLASS} />,
+    run: async () => {
+      openBrowserTab();
+      setWorkspaceMode("code");
+      await navigate({ to: "/" });
+    },
+  });
+
+  actionItems.push({
+    kind: "action",
+    value: "action:open-discover",
+    searchTerms: ["discover", "apps", "extensions", "skills", "templates", "themes", "store"],
+    title: gt`Open Discover`,
+    icon: <CompassIcon className={ITEM_ICON_CLASS} />,
+    run: async () => {
+      setWorkspaceMode("code");
+      await navigate({ to: "/discover" });
+    },
+  });
 
   actionItems.push({
     kind: "action",
@@ -2232,7 +2278,62 @@ function OpenCommandPaletteDialog(props: {
     });
   }
 
-  const rootGroups = buildRootGroups({ actionItems, recentThreadItems }, messages);
+  const launcherAppItems: Array<CommandPaletteActionItem> = workspaceModeSlots.map((slot) => {
+    const ext = installedExtensions.find((entry) => entry.manifest.id === slot.extensionId);
+    const label = slot.label ?? ext?.manifest.name ?? slot.id;
+    return {
+      kind: "action",
+      value: `app:${slot.extensionId}:${slot.id}`,
+      searchTerms: ["app", label.toLowerCase(), slot.id.toLowerCase(), slot.extensionId],
+      title: label,
+      description: ext?.manifest.description,
+      icon: (
+        <AppSquircleIcon
+          extensionId={slot.extensionId}
+          slotId={slot.id}
+          category={ext?.manifest.category}
+          size="row"
+        />
+      ),
+      run: async () => {
+        upsertAndActivateWorkspaceTab({
+          id: `app:${slot.id}`,
+          kind: "app",
+          title: label,
+          route: "/",
+          workspaceMode: slot.id,
+          extensionId: slot.extensionId,
+        });
+        setWorkspaceMode(slot.id);
+        await navigate({ to: "/" });
+      },
+    };
+  });
+
+  const launcherBrowserTabItems: Array<CommandPaletteActionItem> = openBrowserTabs.map((tab) => ({
+    kind: "action",
+    value: `browser-tab:${tab.id}`,
+    searchTerms: ["tab", "browser", tab.title.toLowerCase(), ...(tab.url ? [tab.url] : [])],
+    title: tab.title,
+    ...(tab.url ? { description: tab.url } : {}),
+    icon: <SiteFaviconBadge url={tab.url} title={tab.title} size="row" sleeping={tab.sleeping} />,
+    run: async () => {
+      activateWorkspaceTab(tab.id);
+      setWorkspaceMode("code");
+      await navigate({ to: "/" });
+    },
+  }));
+
+  const baseRootGroups = buildRootGroups({ actionItems, recentThreadItems }, messages);
+  const rootGroups: ReadonlyArray<CommandPaletteGroup> = [
+    ...(launcherAppItems.length > 0
+      ? [{ value: "launcher-apps", label: gt`Apps`, items: launcherAppItems }]
+      : []),
+    ...(launcherBrowserTabItems.length > 0
+      ? [{ value: "launcher-tabs", label: gt`Open Tabs`, items: launcherBrowserTabItems }]
+      : []),
+    ...baseRootGroups,
+  ];
   const sourceSelectionViewValue =
     addProjectEnvironmentId === null ? null : `sources:${addProjectEnvironmentId}`;
   const activeGroups =
@@ -3100,23 +3201,80 @@ function OpenCommandPaletteDialog(props: {
     workspaceFolder === null
       ? deferredQuery.trim()
       : "";
+  const detectedUrl = askQuery ? normalizeBrowserInputUrl(askQuery) : null;
   const askSandboxGroup: CommandPaletteGroup | null = askQuery
-    ? {
-        value: "ask-sandbox",
-        label: gt`Ask Sandbox`,
-        items: [
-          {
-            kind: "action",
-            value: "action:ask-sandbox",
-            searchTerms: ["ask", "sandbox", askQuery],
-            title: gt`Ask Sandbox: ${{ query: askQuery }}`,
-            icon: <BotIcon className={ITEM_ICON_CLASS} />,
-            run: async () => {
-              await startGeneralChat({ prompt: askQuery });
+    ? detectedUrl
+      ? {
+          value: "smart-browser",
+          label: gt`Browser`,
+          items: [
+            {
+              kind: "action",
+              value: "action:open-url-tab",
+              searchTerms: ["open", "url", "browser", askQuery],
+              title: gt`Open ${{ url: askQuery }} in Browser Tab`,
+              description: detectedUrl,
+              icon: <SiteFaviconBadge url={detectedUrl} title={askQuery} size="row" />,
+              run: async () => {
+                openBrowserTab({ url: detectedUrl });
+                setWorkspaceMode("code");
+                await navigate({ to: "/" });
+              },
             },
-          },
-        ],
-      }
+            {
+              kind: "action",
+              value: "action:open-url-split",
+              searchTerms: ["split", "side", "browser", askQuery],
+              title: gt`Open ${{ url: askQuery }} in Split Pane`,
+              description: detectedUrl,
+              icon: <PanelRightIcon className={ITEM_ICON_CLASS} />,
+              run: async () => {
+                const tab = openBrowserTab({ url: detectedUrl, activate: false });
+                openBrowserTabInSplit(tab.id);
+              },
+            },
+            {
+              kind: "action",
+              value: "action:ask-sandbox",
+              searchTerms: ["ask", "sandbox", askQuery],
+              title: gt`Ask Sandbox: ${{ query: askQuery }}`,
+              icon: <BotIcon className={ITEM_ICON_CLASS} />,
+              run: async () => {
+                await startGeneralChat({ prompt: askQuery });
+              },
+            },
+          ],
+        }
+      : {
+          value: "ask-sandbox",
+          label: gt`Ask & Search`,
+          items: [
+            {
+              kind: "action",
+              value: "action:ask-sandbox",
+              searchTerms: ["ask", "sandbox", askQuery],
+              title: gt`Ask Sandbox: ${{ query: askQuery }}`,
+              icon: <BotIcon className={ITEM_ICON_CLASS} />,
+              run: async () => {
+                await startGeneralChat({ prompt: askQuery });
+              },
+            },
+            {
+              kind: "action",
+              value: "action:search-web-tab",
+              searchTerms: ["search", "web", "google", "browser", askQuery],
+              title: gt`Search web for "${{ query: askQuery }}"`,
+              icon: <GlobeIcon className={ITEM_ICON_CLASS} />,
+              run: async () => {
+                const searchUrl = resolveBrowserAddressInput(askQuery);
+                if (!searchUrl) return;
+                openBrowserTab({ url: searchUrl, title: askQuery });
+                setWorkspaceMode("code");
+                await navigate({ to: "/" });
+              },
+            },
+          ],
+        }
     : null;
 
   let displayedGroups: CommandPaletteView["groups"] = askSandboxGroup

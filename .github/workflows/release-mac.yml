@@ -28,7 +28,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        arch: ${{ github.event_name == 'workflow_dispatch' && inputs.arch != 'both' && fromJSON(format('["{0}"]', inputs.arch)) || fromJSON('["x64", "arm64"]') }}
+        arch: ${{ github.event_name == 'workflow_dispatch' && inputs.arch != 'both' && fromJSON(format('["{0}"]', inputs.arch)) || (contains(github.ref_name, '-sandbox.') && fromJSON('["x64"]') || fromJSON('["x64", "arm64"]')) }}
     runs-on: ${{ matrix.arch == 'arm64' && 'macos-26' || 'macos-26-intel' }}
     steps:
       - name: Checkout repository

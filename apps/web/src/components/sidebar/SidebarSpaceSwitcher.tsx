@@ -59,6 +59,7 @@ import { readPullRequestListPreferences } from "../pullRequest/pullRequestListPr
 import { closeWorkspaceBrowserPreviewTabs } from "../WorkspaceBrowserTabView";
 import { PullRequestGlyph } from "~/components/pullRequest/pullRequestIcons";
 import { isSidebarUtilityPage, useNavigateToMainApp } from "./mainAppLocation";
+import { SidebarUpdatePill } from "./SidebarUpdatePill";
 import { Button } from "../ui/button";
 import { Checkbox } from "../ui/checkbox";
 import {
@@ -1131,104 +1132,7 @@ export function SidebarSpaceSwitcher() {
           </div>
         ) : null}
 
-        <div className="flex shrink-0 items-center">
-          {isOnUtilityPage ? (
-            <SharedTooltipTrigger
-              label={gt`Back`}
-              side="top"
-              render={
-                <button
-                  type="button"
-                  aria-label={gt`Back`}
-                  onClick={() => void navigateToMainApp()}
-                  className="inline-flex size-7 shrink-0 cursor-pointer items-center justify-center rounded-md text-sidebar-muted-foreground transition-colors hover:bg-accent/60 hover:text-sidebar-foreground"
-                >
-                  <ArrowLeftIcon className="size-3.5" />
-                </button>
-              }
-            />
-          ) : (
-            <Menu>
-              <SharedTooltipTrigger
-                label={gt`Settings & menu`}
-                side="top"
-                render={
-                  <MenuTrigger
-                    render={
-                      <button
-                        type="button"
-                        aria-label={gt`Settings & menu`}
-                        className="relative inline-flex size-7 shrink-0 cursor-pointer items-center justify-center rounded-md text-sidebar-muted-foreground/80 transition-colors hover:bg-accent/60 hover:text-sidebar-foreground"
-                      >
-                        <SettingsIcon className="size-3.5" />
-                        {hasMcpFailures ? (
-                          <span
-                            aria-hidden
-                            className="absolute top-1 right-1 size-1.5 rounded-full bg-warning ring-2 ring-sidebar"
-                          />
-                        ) : null}
-                      </button>
-                    }
-                  />
-                }
-              />
-              <MenuPopup side="top" align="start">
-                <MenuItem onClick={() => void router.navigate({ to: "/settings" })}>
-                  <SettingsIcon />
-                  <span>
-                    <T>Settings</T>
-                  </span>
-                </MenuItem>
-                <MenuItem onClick={() => void router.navigate({ to: "/discover" })}>
-                  <CompassIcon />
-                  <span>
-                    <T>Discover</T>
-                  </span>
-                </MenuItem>
-                {!hiddenEntries.includes("usage") ? (
-                  <MenuItem onClick={() => void router.navigate({ to: "/usage" })}>
-                    <ChartNoAxesColumnIcon />
-                    <span>
-                      <T>Usage</T>
-                    </span>
-                  </MenuItem>
-                ) : null}
-                {pullRequestsSupported && !hiddenEntries.includes("pullRequests") ? (
-                  <MenuItem
-                    onClick={() =>
-                      void router.navigate({
-                        to: "/pull-requests",
-                        search: readPullRequestListPreferences(),
-                      })
-                    }
-                  >
-                    <PullRequestGlyph.pullRequest />
-                    <span>
-                      <T>Pull requests</T>
-                    </span>
-                  </MenuItem>
-                ) : null}
-                {issuesSupported && !hiddenEntries.includes("issues") ? (
-                  <MenuItem
-                    onClick={() =>
-                      void router.navigate({
-                        to: "/issues",
-                        search: readIssueListPreferences(),
-                      })
-                    }
-                  >
-                    <IssueGlyph.issue />
-                    <span>
-                      <T>Issues</T>
-                    </span>
-                  </MenuItem>
-                ) : null}
-              </MenuPopup>
-            </Menu>
-          )}
-        </div>
-
-        <div className="flex min-w-0 flex-1 items-center justify-center gap-1 overflow-x-auto [scrollbar-width:none] [&::-webkit-scrollbar]:hidden">
+        <div className="flex min-w-0 flex-1 items-center justify-start gap-1 overflow-x-auto [scrollbar-width:none] [&::-webkit-scrollbar]:hidden">
           {spaces.map((space, index) => {
             const isActive = space.id === activeSpaceId;
             const status = !isActive
@@ -1289,20 +1193,121 @@ export function SidebarSpaceSwitcher() {
           })}
         </div>
 
-        <SharedTooltipTrigger
-          label={gt`New Space`}
-          side="top"
-          render={
-            <button
-              type="button"
-              aria-label={gt`New Space`}
-              onClick={openNewSpaceDialog}
-              className="inline-flex size-7 shrink-0 cursor-pointer items-center justify-center rounded-md text-sidebar-muted-foreground/80 transition-colors hover:bg-accent/60 hover:text-sidebar-foreground"
-            >
-              <PlusIcon className="size-3.5" />
-            </button>
-          }
-        />
+        <div className="flex shrink-0 items-center gap-0.5">
+          <div className="flex items-center empty:hidden [&_button]:size-7!">
+            <SidebarUpdatePill />
+          </div>
+
+          <SharedTooltipTrigger
+            label={gt`New Space`}
+            side="top"
+            render={
+              <button
+                type="button"
+                aria-label={gt`New Space`}
+                onClick={openNewSpaceDialog}
+                className="inline-flex size-7 shrink-0 cursor-pointer items-center justify-center rounded-md text-sidebar-muted-foreground/80 transition-colors hover:bg-accent/60 hover:text-sidebar-foreground"
+              >
+                <PlusIcon className="size-3.5" />
+              </button>
+            }
+          />
+
+          {isOnUtilityPage ? (
+            <SharedTooltipTrigger
+              label={gt`Back`}
+              side="top"
+              render={
+                <button
+                  type="button"
+                  aria-label={gt`Back`}
+                  onClick={() => void navigateToMainApp()}
+                  className="inline-flex size-7 shrink-0 cursor-pointer items-center justify-center rounded-md text-sidebar-muted-foreground transition-colors hover:bg-accent/60 hover:text-sidebar-foreground"
+                >
+                  <ArrowLeftIcon className="size-3.5" />
+                </button>
+              }
+            />
+          ) : (
+            <Menu>
+              <SharedTooltipTrigger
+                label={gt`Settings & menu`}
+                side="top"
+                render={
+                  <MenuTrigger
+                    render={
+                      <button
+                        type="button"
+                        aria-label={gt`Settings & menu`}
+                        className="relative inline-flex size-7 shrink-0 cursor-pointer items-center justify-center rounded-md text-sidebar-muted-foreground/80 transition-colors hover:bg-accent/60 hover:text-sidebar-foreground"
+                      >
+                        <SettingsIcon className="size-3.5" />
+                        {hasMcpFailures ? (
+                          <span
+                            aria-hidden
+                            className="absolute top-1 right-1 size-1.5 rounded-full bg-warning ring-2 ring-sidebar"
+                          />
+                        ) : null}
+                      </button>
+                    }
+                  />
+                }
+              />
+              <MenuPopup side="top" align="end">
+                <MenuItem onClick={() => void router.navigate({ to: "/settings" })}>
+                  <SettingsIcon />
+                  <span>
+                    <T>Settings</T>
+                  </span>
+                </MenuItem>
+                <MenuItem onClick={() => void router.navigate({ to: "/discover" })}>
+                  <CompassIcon />
+                  <span>
+                    <T>Discover</T>
+                  </span>
+                </MenuItem>
+                {!hiddenEntries.includes("usage") ? (
+                  <MenuItem onClick={() => void router.navigate({ to: "/usage" })}>
+                    <ChartNoAxesColumnIcon />
+                    <span>
+                      <T>Usage</T>
+                    </span>
+                  </MenuItem>
+                ) : null}
+                {pullRequestsSupported && !hiddenEntries.includes("pullRequests") ? (
+                  <MenuItem
+                    onClick={() =>
+                      void router.navigate({
+                        to: "/pull-requests",
+                        search: readPullRequestListPreferences(),
+                      })
+                    }
+                  >
+                    <PullRequestGlyph.pullRequest />
+                    <span>
+                      <T>Pull requests</T>
+                    </span>
+                  </MenuItem>
+                ) : null}
+                {issuesSupported && !hiddenEntries.includes("issues") ? (
+                  <MenuItem
+                    onClick={() =>
+                      void router.navigate({
+                        to: "/issues",
+                        search: readIssueListPreferences(),
+                      })
+                    }
+                  >
+                    <IssueGlyph.issue />
+                    <span>
+                      <T>Issues</T>
+                    </span>
+                  </MenuItem>
+                ) : null}
+              </MenuPopup>
+            </Menu>
+          )}
+        </div>
       </div>
 
       <Menu
