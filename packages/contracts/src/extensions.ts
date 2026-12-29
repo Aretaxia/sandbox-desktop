@@ -420,6 +420,12 @@ export const AppActionsStreamEvent = Schema.Union([
       Schema.Int.check(Schema.isGreaterThan(0), Schema.isLessThanOrEqualTo(60_000)),
     ),
   }),
+  Schema.Struct({
+    type: Schema.Literal("wake"),
+    connectionId: TrimmedNonEmptyString,
+    extensionId: ExtensionId,
+    qualifiedId: TrimmedNonEmptyString,
+  }),
 ]);
 export type AppActionsStreamEvent = typeof AppActionsStreamEvent.Type;
 

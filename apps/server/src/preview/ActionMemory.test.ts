@@ -192,4 +192,22 @@ describe("ActionMemory", () => {
     );
     expect(deriveActionTargetLabel("click", { selector: "#pay" })).toBe("click:#pay");
   });
+
+  it("resolves learned targets by normalized label within the URL scope", () => {
+    const memory = new ActionMemory();
+    memory.recordOutcome(
+      "https://app.example.com/orders/42",
+      'click button "Save"',
+      { locator: "role=button[name='Save']" },
+      true,
+    );
+    expect(
+      memory.resolveTarget("https://app.example.com/orders/99", '  click   button "save" '),
+    ).toEqual({
+      locator: "role=button[name='Save']",
+    });
+    expect(
+      memory.resolveTarget("https://app.example.com/settings", 'click button "Save"'),
+    ).toBeNull();
+  });
 });

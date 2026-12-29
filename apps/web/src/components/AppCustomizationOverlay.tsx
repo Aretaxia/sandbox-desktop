@@ -86,7 +86,15 @@ function deriveCustomizationProgress(
     })
     .join(" ");
 
-  if (serialized.includes("sandbox_app_rebuild")) {
+  const hasCompletedAppEdit = runItems.some(
+    (item) =>
+      "toolName" in item &&
+      (item.toolName === "sandbox_app_edit" || item.toolName === "sandbox_app_rollback") &&
+      "status" in item &&
+      item.status === "completed",
+  );
+
+  if (hasCompletedAppEdit || serialized.includes("sandbox_app_rebuild")) {
     return {
       phase: "active",
       percent: 88,
@@ -94,7 +102,8 @@ function deriveCustomizationProgress(
     };
   }
   if (
-    serialized.includes("sandbox_app_edit_file") ||
+    serialized.includes("sandbox_app_edit") ||
+    serialized.includes("sandbox_app_rollback") ||
     serialized.includes("edit_file") ||
     serialized.includes("write_file")
   ) {
@@ -105,8 +114,8 @@ function deriveCustomizationProgress(
     };
   }
   if (
-    serialized.includes("sandbox_app_read_file") ||
-    serialized.includes("sandbox_app_list_files") ||
+    serialized.includes("sandbox_app_read") ||
+    serialized.includes("sandbox_app_list") ||
     runItems.length > 1
   ) {
     return {

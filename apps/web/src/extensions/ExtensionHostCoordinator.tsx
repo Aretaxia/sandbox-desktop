@@ -35,6 +35,7 @@ import {
   configureExtensionHostCallbacks,
   getAppCustomization,
   invokeAppAction,
+  isWorkspaceModeEnabled,
   listRegisteredAppActions,
   setAppCustomizationSession,
   setExtensionActivationError,
@@ -465,6 +466,20 @@ export function ExtensionHostCoordinator() {
       if (event.type === "connected") {
         activeConnectionId = event.connectionId;
         syncIfChanged(false);
+        return;
+      }
+      if (event.type === "wake") {
+        const alreadyRegistered = listRegisteredAppActions().some(
+          (action) => action.qualifiedId === event.qualifiedId,
+        );
+        if (alreadyRegistered) {
+          syncIfChanged(true);
+          return;
+        }
+        const appMode = `app:${event.extensionId}` as const;
+        if (isWorkspaceModeEnabled(appMode)) {
+          setWorkspaceMode(appMode);
+        }
         return;
       }
       if (event.type === "invoke") {

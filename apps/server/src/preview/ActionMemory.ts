@@ -220,6 +220,14 @@ export class ActionMemory {
     return updated;
   }
 
+  resolveTarget(url: string, label: string): ActionMemoryTarget | null {
+    const scope = normalizeScopeUrl(url);
+    const labelKey = normalizeLabelKey(label);
+    if (!scope || !labelKey) return null;
+    const entry = this.scopes.get(scope)?.entries.get(labelKey);
+    return entry ? { ...entry.target } : null;
+  }
+
   listForUrl(
     url: string,
     limit = ACTION_MEMORY_DEFAULT_LIST_LIMIT,

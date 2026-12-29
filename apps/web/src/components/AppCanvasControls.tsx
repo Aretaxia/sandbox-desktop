@@ -98,7 +98,7 @@ export function AppCanvasControls({
         extensionId: extension.manifest.id,
         appLabel,
         request: trimmed,
-        prompt: `${trimmed}\n\n(Customize "${extension.manifest.name}" / ${extension.manifest.id} safely, rebuild, and verify it compiles cleanly.)`,
+        prompt: `${trimmed}\n\n(Customize "${extension.manifest.name}" / ${extension.manifest.id} using sandbox_app_read and sandbox_app_edit with targeted edits. sandbox_app_edit saves a restore point, rebuilds, and hot-reloads automatically.)`,
       });
       setRequestText("");
       setPopoverOpen(false);

@@ -314,6 +314,7 @@ const handlers = {
             ...(input.tabId === undefined ? {} : { tabId: input.tabId }),
             steps: decodedSteps,
             ...(input.stopOnError === undefined ? {} : { stopOnError: input.stopOnError }),
+            ...(input.returnSnapshot === undefined ? {} : { returnSnapshot: input.returnSnapshot }),
           },
           input.timeoutMs ?? Math.min(60_000, Math.max(15_000, decodedSteps.length * 5_000)),
         ),

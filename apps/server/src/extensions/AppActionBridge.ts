@@ -6,6 +6,7 @@ import type {
   AppActionsStreamEvent,
   AppActionsSyncInput,
   AppActionSummary,
+  ExtensionId,
 } from "@t3tools/contracts";
 import type * as Cause from "effect/Cause";
 import * as Clock from "effect/Clock";
@@ -21,6 +22,7 @@ import * as SynchronizedRef from "effect/SynchronizedRef";
 
 const DEFAULT_APP_ACTION_TIMEOUT_MS = 15_000;
 const MAX_APP_ACTION_TIMEOUT_MS = 60_000;
+const DEFAULT_WAKE_TIMEOUT_MS = 4_000;
 const MAX_APP_ACTION_RESULT_BYTES = 64 * 1024;
 
 function validateResultPayload(
@@ -59,6 +61,11 @@ export class AppActionBridge extends Context.Service<
     readonly respond: (input: AppActionInvokeResponseInput) => Effect.Effect<void>;
     readonly listActions: () => Effect.Effect<ReadonlyArray<AppActionSummary>>;
     readonly invoke: (input: AppActionInvokeInput) => Effect.Effect<AppActionInvokeResult>;
+    readonly wakeAndWait: (input: {
+      readonly extensionId: ExtensionId;
+      readonly qualifiedId: string;
+      readonly timeoutMs?: number | undefined;
+    }) => Effect.Effect<boolean>;
   }
 >()("t3/extensions/AppActionBridge") {}
 
@@ -89,6 +96,7 @@ interface PendingInvocation {
 interface BridgeState {
   readonly clients: ReadonlyMap<string, ConnectedClient>;
   readonly pending: ReadonlyMap<string, PendingInvocation>;
+  readonly waiters: ReadonlyMap<string, ReadonlyArray<Deferred.Deferred<void>>>;
   readonly sequence: number;
 }
 
@@ -122,8 +130,31 @@ export const make = Effect.gen(function* AppActionBridgeMake() {
   const state = yield* SynchronizedRef.make<BridgeState>({
     clients: new Map(),
     pending: new Map(),
+    waiters: new Map(),
     sequence: 0,
   });
+
+  const notifyWaiters = (
+    waiters: ReadonlyMap<string, ReadonlyArray<Deferred.Deferred<void>>>,
+    actions: ReadonlyArray<AppActionSummary>,
+  ): readonly [
+    ReadonlyArray<Deferred.Deferred<void>>,
+    ReadonlyMap<string, ReadonlyArray<Deferred.Deferred<void>>>,
+  ] => {
+    if (waiters.size === 0 || actions.length === 0) {
+      return [[], waiters];
+    }
+    const matched: Deferred.Deferred<void>[] = [];
+    let nextWaiters: Map<string, ReadonlyArray<Deferred.Deferred<void>>> | null = null;
+    for (const action of actions) {
+      const list = waiters.get(action.qualifiedId);
+      if (!list || list.length === 0) continue;
+      if (!nextWaiters) nextWaiters = new Map(waiters);
+      nextWaiters.delete(action.qualifiedId);
+      matched.push(...list);
+    }
+    return [matched, nextWaiters ?? waiters];
+  };
 
   const closeConnection = Effect.fn("AppActionBridge.closeConnection")(function* (
     queue: ConnectedClient["queue"],
@@ -184,12 +215,20 @@ export const make = Effect.gen(function* AppActionBridgeMake() {
         queue,
       };
       clients.set(input.clientId, client);
+      const [resolvedWaiters, nextWaiters] = notifyWaiters(removed.state.waiters, client.actions);
       return [
-        { previous, disconnected: removed.disconnected, client },
-        { ...removed.state, clients, sequence: nextSequence },
+        { previous, disconnected: removed.disconnected, client, resolvedWaiters },
+        { ...removed.state, clients, waiters: nextWaiters, sequence: nextSequence },
       ] as const;
     });
 
+    if (registration.resolvedWaiters.length > 0) {
+      yield* Effect.forEach(
+        registration.resolvedWaiters,
+        (waiter) => Deferred.succeed(waiter, undefined),
+        { discard: true },
+      );
+    }
     if (registration.previous) {
       yield* closeConnection(registration.previous.queue, registration.disconnected);
     }
@@ -210,25 +249,35 @@ export const make = Effect.gen(function* AppActionBridgeMake() {
   const sync: AppActionBridge["Service"]["sync"] = Effect.fn("AppActionBridge.sync")(
     function* (input) {
       const now = yield* Clock.currentTimeMillis;
-      yield* SynchronizedRef.update(state, (current) => {
+      const resolvedWaiters = yield* SynchronizedRef.modify(state, (current) => {
         const existing = current.clients.get(input.clientId);
         if (!existing || existing.connectionId !== input.connectionId) {
-          return current;
+          return [[] as ReadonlyArray<Deferred.Deferred<void>>, current] as const;
         }
         const nextSequence = current.sequence + 1;
         const focused = input.focused ?? existing.focused;
         const lastActiveAt =
           input.lastActiveAt ?? (input.focused === true ? now : existing.lastActiveAt);
         const clients = new Map(current.clients);
+        const nextActions = [...input.actions];
         clients.set(input.clientId, {
           ...existing,
           updatedOrder: nextSequence,
           focused,
           lastActiveAt,
-          actions: [...input.actions],
+          actions: nextActions,
         });
-        return { ...current, clients, sequence: nextSequence };
+        const [matched, nextWaiters] = notifyWaiters(current.waiters, nextActions);
+        return [
+          matched,
+          { ...current, clients, waiters: nextWaiters, sequence: nextSequence },
+        ] as const;
       });
+      if (resolvedWaiters.length > 0) {
+        yield* Effect.forEach(resolvedWaiters, (waiter) => Deferred.succeed(waiter, undefined), {
+          discard: true,
+        });
+      }
     },
   );
 
@@ -406,12 +455,79 @@ export const make = Effect.gen(function* AppActionBridgeMake() {
     },
   );
 
+  const wakeAndWait: AppActionBridge["Service"]["wakeAndWait"] = Effect.fn(
+    "AppActionBridge.wakeAndWait",
+  )(function* (input) {
+    const waiter = yield* Deferred.make<void>();
+    type WakeRoute =
+      | { readonly _tag: "no_client" }
+      | { readonly _tag: "already_live" }
+      | { readonly _tag: "wake"; readonly client: ConnectedClient };
+    const targetClient = yield* SynchronizedRef.modify(
+      state,
+      (current): readonly [WakeRoute, BridgeState] => {
+        const clients = Array.from(current.clients.values()).toSorted(compareClientsByPriority);
+        if (clients.length === 0) {
+          return [{ _tag: "no_client" }, current];
+        }
+        if (
+          clients.some((client) =>
+            client.actions.some((action) => action.qualifiedId === input.qualifiedId),
+          )
+        ) {
+          return [{ _tag: "already_live" }, current];
+        }
+        const nextWaiters = new Map(current.waiters);
+        const existing = nextWaiters.get(input.qualifiedId) ?? [];
+        nextWaiters.set(input.qualifiedId, [...existing, waiter]);
+        return [
+          { _tag: "wake", client: clients[0]! },
+          { ...current, waiters: nextWaiters },
+        ];
+      },
+    );
+
+    if (targetClient._tag === "no_client") return false;
+    if (targetClient._tag === "already_live") return true;
+
+    const cleanupWaiter = SynchronizedRef.update(state, (current) => {
+      const list = current.waiters.get(input.qualifiedId);
+      if (!list) return current;
+      const remaining = list.filter((entry) => entry !== waiter);
+      const nextWaiters = new Map(current.waiters);
+      if (remaining.length === 0) {
+        nextWaiters.delete(input.qualifiedId);
+      } else {
+        nextWaiters.set(input.qualifiedId, remaining);
+      }
+      return { ...current, waiters: nextWaiters };
+    });
+
+    const timeoutMs = Math.min(
+      Math.max(100, Math.floor(input.timeoutMs ?? DEFAULT_WAKE_TIMEOUT_MS)),
+      MAX_APP_ACTION_TIMEOUT_MS,
+    );
+
+    return yield* Effect.gen(function* () {
+      const offered = yield* Queue.offer(targetClient.client.queue, {
+        type: "wake",
+        connectionId: targetClient.client.connectionId,
+        extensionId: input.extensionId,
+        qualifiedId: input.qualifiedId,
+      }).pipe(Effect.orElseSucceed(() => false));
+      if (!offered) return false;
+      const awaited = yield* Deferred.await(waiter).pipe(Effect.timeoutOption(timeoutMs));
+      return Option.isSome(awaited);
+    }).pipe(Effect.ensuring(cleanupWaiter));
+  });
+
   return AppActionBridge.of({
     connect,
     sync,
     respond,
     listActions,
     invoke,
+    wakeAndWait,
   });
 }).pipe(Effect.withSpan("AppActionBridge.make"));
 

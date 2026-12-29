@@ -893,13 +893,28 @@ const make = Effect.gen(function* () {
   });
 });
 
+const LEGACY_APP_TOOL_NAME_REPLACEMENTS: ReadonlyArray<readonly [RegExp, string]> = [
+  [/\bsandbox_app_list_files\b/g, "sandbox_app_read"],
+  [/\bsandbox_app_read_file\b/g, "sandbox_app_read"],
+  [/\bsandbox_app_edit_file\b/g, "sandbox_app_edit"],
+  [/\bsandbox_app_rebuild\b/g, "sandbox_app_edit (auto-rebuilds)"],
+];
+
+export function normalizeExtensionAgentInstructions(instructions: string): string {
+  let normalized = instructions;
+  for (const [pattern, replacement] of LEGACY_APP_TOOL_NAME_REPLACEMENTS) {
+    normalized = normalized.replace(pattern, replacement);
+  }
+  return normalized;
+}
+
 export function toProviderAppContext(
   host: ExtensionServerHost["Service"] | undefined,
 ): ReadonlyArray<{ readonly key: string; readonly text: string }> {
   if (!host) return [];
   return host.getActiveAgentInstructions().map((entry) => ({
     key: `extension_${entry.extensionId.replace(/[^\w.-]/g, "_")}`,
-    text: `## Extension: ${entry.name}\n\n${entry.instructions}`,
+    text: `## Extension: ${entry.name}\n\n${normalizeExtensionAgentInstructions(entry.instructions)}`,
   }));
 }
 

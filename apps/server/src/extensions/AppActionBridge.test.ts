@@ -51,6 +51,7 @@ it.effect("lists synced actions and round-trips invoke/respond", () =>
             yield* Deferred.succeed(connectedDeferred, event.connectionId);
             return;
           }
+          if (event.type !== "invoke") return;
           yield* bridge.respond({
             clientId: "client-1",
             connectionId: event.connectionId,
@@ -189,14 +190,16 @@ it.effect("routes invocations to the focused or most-recently active client", ()
       Stream.runForEach((event: AppActionsStreamEvent) =>
         event.type === "connected"
           ? Deferred.succeed(aConnected, event.connectionId).pipe(Effect.asVoid)
-          : bridge.respond({
-              clientId: "client-a",
-              connectionId: event.connectionId,
-              requestId: event.requestId,
-              ok: true,
-              result: { handledBy: "client-a", timeoutMs: event.timeoutMs },
-              durationMs: 5,
-            }),
+          : event.type === "invoke"
+            ? bridge.respond({
+                clientId: "client-a",
+                connectionId: event.connectionId,
+                requestId: event.requestId,
+                ok: true,
+                result: { handledBy: "client-a", timeoutMs: event.timeoutMs },
+                durationMs: 5,
+              })
+            : Effect.void,
       ),
       Effect.forkScoped,
     );
@@ -204,14 +207,16 @@ it.effect("routes invocations to the focused or most-recently active client", ()
       Stream.runForEach((event: AppActionsStreamEvent) =>
         event.type === "connected"
           ? Deferred.succeed(bConnected, event.connectionId).pipe(Effect.asVoid)
-          : bridge.respond({
-              clientId: "client-b",
-              connectionId: event.connectionId,
-              requestId: event.requestId,
-              ok: true,
-              result: { handledBy: "client-b", timeoutMs: event.timeoutMs },
-              durationMs: 5,
-            }),
+          : event.type === "invoke"
+            ? bridge.respond({
+                clientId: "client-b",
+                connectionId: event.connectionId,
+                requestId: event.requestId,
+                ok: true,
+                result: { handledBy: "client-b", timeoutMs: event.timeoutMs },
+                durationMs: 5,
+              })
+            : Effect.void,
       ),
       Effect.forkScoped,
     );
@@ -276,14 +281,16 @@ it.effect("rejects oversized action results above the 64 KB cap", () =>
       Stream.runForEach((event: AppActionsStreamEvent) =>
         event.type === "connected"
           ? Deferred.succeed(connectedDeferred, event.connectionId).pipe(Effect.asVoid)
-          : bridge.respond({
-              clientId: "client-huge",
-              connectionId: event.connectionId,
-              requestId: event.requestId,
-              ok: true,
-              result: { blob: "x".repeat(70_000) },
-              durationMs: 4,
-            }),
+          : event.type === "invoke"
+            ? bridge.respond({
+                clientId: "client-huge",
+                connectionId: event.connectionId,
+                requestId: event.requestId,
+                ok: true,
+                result: { blob: "x".repeat(70_000) },
+                durationMs: 4,
+              })
+            : Effect.void,
       ),
       Effect.forkScoped,
     );
@@ -292,6 +299,59 @@ it.effect("rejects oversized action results above the 64 KB cap", () =>
     const outcome = yield* bridge.invoke({ qualifiedId: sampleAction.qualifiedId });
     expect(outcome.ok).toBe(false);
     expect(outcome.error).toContain("exceeds 65536 byte limit");
+
+    yield* Fiber.interrupt(consumerFiber);
+  }),
+);
+
+it.effect("wakes an inactive extension on the client and resolves once the action syncs", () =>
+  Effect.gen(function* () {
+    const bridge = yield* makeBridge;
+    const connectedDeferred = yield* Deferred.make<string>();
+    const events = yield* bridge.connect({
+      clientId: "client-wake",
+      actions: [],
+      focused: true,
+    });
+
+    const consumerFiber = yield* events.pipe(
+      Stream.runForEach((event: AppActionsStreamEvent) => {
+        if (event.type === "connected") {
+          return Deferred.succeed(connectedDeferred, event.connectionId).pipe(Effect.asVoid);
+        }
+        if (event.type === "wake") {
+          return bridge.sync({
+            clientId: "client-wake",
+            connectionId: event.connectionId,
+            actions: [sampleAction],
+          });
+        }
+        return bridge.respond({
+          clientId: "client-wake",
+          connectionId: event.connectionId,
+          requestId: event.requestId,
+          ok: true,
+          result: { woken: true },
+          durationMs: 3,
+        });
+      }),
+      Effect.forkScoped,
+    );
+
+    yield* Deferred.await(connectedDeferred);
+    const woke = yield* bridge.wakeAndWait({
+      extensionId: sampleAction.extensionId,
+      qualifiedId: sampleAction.qualifiedId,
+      timeoutMs: 1_000,
+    });
+    expect(woke).toBe(true);
+
+    const outcome = yield* bridge.invoke({ qualifiedId: sampleAction.qualifiedId });
+    expect(outcome).toEqual({
+      ok: true,
+      result: { woken: true },
+      durationMs: 3,
+    });
 
     yield* Fiber.interrupt(consumerFiber);
   }),

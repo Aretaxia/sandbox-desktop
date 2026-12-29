@@ -55,6 +55,63 @@ const HIGH_RISK_PERMISSIONS = new Set<ExtensionPermission>([
   "preview.bridge",
 ]);
 
+export interface ExtensionFilePatch {
+  readonly target: string;
+  readonly replacement: string;
+  readonly replaceAll?: boolean | undefined;
+}
+
+export interface ExtensionFileChange {
+  readonly relativePath: string;
+  readonly content?: string | undefined;
+  readonly edits?: ReadonlyArray<ExtensionFilePatch> | undefined;
+}
+
+export function applyExtensionFilePatches(
+  original: string,
+  edits: ReadonlyArray<ExtensionFilePatch>,
+  relativePath: string,
+):
+  | { readonly ok: true; readonly content: string }
+  | { readonly ok: false; readonly error: string } {
+  if (edits.length === 0) {
+    return { ok: false, error: `No edits provided for "${relativePath}".` };
+  }
+  let content = original;
+  for (let index = 0; index < edits.length; index += 1) {
+    const patch = edits[index]!;
+    if (!patch.target) {
+      return {
+        ok: false,
+        error: `Edit #${index + 1} for "${relativePath}" has an empty target string.`,
+      };
+    }
+    const firstIndex = content.indexOf(patch.target);
+    if (firstIndex === -1) {
+      return {
+        ok: false,
+        error: `Edit #${index + 1} target not found in "${relativePath}". Re-read the file and provide an exact target snippet.`,
+      };
+    }
+    if (patch.replaceAll) {
+      content = content.split(patch.target).join(patch.replacement);
+    } else {
+      const secondIndex = content.indexOf(patch.target, firstIndex + patch.target.length);
+      if (secondIndex !== -1) {
+        return {
+          ok: false,
+          error: `Edit #${index + 1} target matched multiple times in "${relativePath}". Include more surrounding lines or set replaceAll: true.`,
+        };
+      }
+      content =
+        content.slice(0, firstIndex) +
+        patch.replacement +
+        content.slice(firstIndex + patch.target.length);
+    }
+  }
+  return { ok: true, content };
+}
+
 export const SANDBOX_DESIGN_EXTENSION_ID = "sandbox.design" as ExtensionId;
 
 const InstalledExtensionsRecord = Schema.Struct({
@@ -232,12 +289,28 @@ export class ExtensionManagerService extends Context.Service<
     readonly editFile: (input: {
       readonly id: ExtensionId;
       readonly relativePath: string;
-      readonly content: string;
+      readonly content?: string | undefined;
+      readonly edits?: ReadonlyArray<ExtensionFilePatch> | undefined;
       readonly reason?: string | undefined;
     }) => Effect.Effect<
       {
         readonly extension: InstalledExtension;
         readonly snapshotId: string;
+        readonly filesEdited: ReadonlyArray<string>;
+        readonly compiledPath?: string | undefined;
+        readonly durationMs?: number | undefined;
+      },
+      ExtensionOperationError
+    >;
+    readonly editFiles: (input: {
+      readonly id: ExtensionId;
+      readonly files: ReadonlyArray<ExtensionFileChange>;
+      readonly reason?: string | undefined;
+    }) => Effect.Effect<
+      {
+        readonly extension: InstalledExtension;
+        readonly snapshotId: string;
+        readonly filesEdited: ReadonlyArray<string>;
         readonly compiledPath?: string | undefined;
         readonly durationMs?: number | undefined;
       },
@@ -280,6 +353,7 @@ const make = Effect.gen(function* () {
   const fs = yield* FileSystem.FileSystem;
   const path = yield* Path.Path;
   const platform = yield* HostProcess.Platform;
+  const architecture = yield* HostProcess.Architecture;
   const homeDirectory = yield* HostProcess.HomeDirectory;
   const env = yield* HostProcess.Environment;
   const random = yield* SecureRandom.SecureRandom;
@@ -1042,7 +1116,11 @@ const make = Effect.gen(function* () {
         packageDir,
         sourceRelativePath: sourceEntry,
         outRelativePath: outEntry,
-      });
+      }).pipe(
+        Effect.provideService(FileSystem.FileSystem, fs),
+        Effect.provideService(HostProcess.Platform, platform),
+        Effect.provideService(HostProcess.Architecture, architecture),
+      );
       const updatedManifest: ExtensionManifest = {
         ...manifest,
         entry: {
@@ -1691,17 +1769,113 @@ const make = Effect.gen(function* () {
     );
   });
 
-  const editFile = Effect.fn("ExtensionManagerService.editFile")(function* (input: {
-    readonly id: ExtensionId;
-    readonly relativePath: string;
-    readonly content: string;
-    readonly reason?: string | undefined;
-  }) {
-    if (!validateSafeRelativeEntry(input.relativePath) || !input.relativePath.trim()) {
+  const validateAndNormalizeEditPath = Effect.fnUntraced(function* (
+    realBase: string,
+    relativePath: string,
+  ) {
+    if (!validateSafeRelativeEntry(relativePath) || !relativePath.trim()) {
       return yield* new ExtensionOperationError({
         reason: "invalid_source",
-        message: `Invalid relative path: ${input.relativePath}`,
+        message: `Invalid relative path: ${relativePath}`,
       });
+    }
+    const target = path.resolve(realBase, relativePath);
+    if (!isWithinRoot(path, target, realBase)) {
+      return yield* new ExtensionOperationError({
+        reason: "invalid_source",
+        message: `Path escapes extension directory: ${relativePath}`,
+      });
+    }
+    let ancestor = target;
+    while (true) {
+      const exists = yield* fs.exists(ancestor).pipe(Effect.orElseSucceed(() => false));
+      if (exists) {
+        const realAncestor = yield* fs.realPath(ancestor).pipe(
+          Effect.mapError(
+            (cause) =>
+              new ExtensionOperationError({
+                reason: "invalid_source",
+                message: `Could not resolve path "${relativePath}".`,
+                cause,
+              }),
+          ),
+        );
+        if (!isWithinRoot(path, realAncestor, realBase)) {
+          return yield* new ExtensionOperationError({
+            reason: "invalid_source",
+            message: `Path escapes extension directory: ${relativePath}`,
+          });
+        }
+        break;
+      }
+      const parent = path.dirname(ancestor);
+      if (parent === ancestor) {
+        return yield* new ExtensionOperationError({
+          reason: "invalid_source",
+          message: `Path escapes extension directory: ${relativePath}`,
+        });
+      }
+      ancestor = parent;
+    }
+    return path.relative(realBase, target).replace(/\\/g, "/");
+  });
+
+  const validateManifestEdit = Effect.fnUntraced(function* (
+    existing: InstalledExtension,
+    nextContent: string,
+  ) {
+    const proposedManifest = yield* decodeManifestJson(nextContent).pipe(
+      Effect.mapError(
+        (cause) =>
+          new ExtensionOperationError({
+            reason: "invalid_manifest",
+            message: `Invalid ${MANIFEST_FILENAME}: ${cause instanceof Error ? cause.message : String(cause)}`,
+            cause,
+          }),
+      ),
+    );
+    if (proposedManifest.id !== existing.manifest.id) {
+      return yield* new ExtensionOperationError({
+        reason: "invalid_manifest",
+        message: "Cannot change extension id via editFile.",
+      });
+    }
+    const existingPerms = new Set(existing.manifest.permissions);
+    const addedPerms = proposedManifest.permissions.filter((perm) => !existingPerms.has(perm));
+    if (addedPerms.length > 0) {
+      return yield* new ExtensionOperationError({
+        reason: "permission_mismatch",
+        message: `Cannot add permissions without re-approval: ${addedPerms.join(", ")}`,
+      });
+    }
+    if (proposedManifest.entry.server !== existing.manifest.entry.server) {
+      return yield* new ExtensionOperationError({
+        reason: "permission_mismatch",
+        message: "Cannot modify extension server entry without re-approval.",
+      });
+    }
+  });
+
+  const editFiles = Effect.fn("ExtensionManagerService.editFiles")(function* (input: {
+    readonly id: ExtensionId;
+    readonly files: ReadonlyArray<ExtensionFileChange>;
+    readonly reason?: string | undefined;
+  }) {
+    if (input.files.length === 0) {
+      return yield* new ExtensionOperationError({
+        reason: "invalid_source",
+        message: "At least one file change is required.",
+      });
+    }
+    for (const file of input.files) {
+      const hasContent = file.content !== undefined;
+      const hasEdits = file.edits !== undefined && file.edits.length > 0;
+      if (hasContent === hasEdits) {
+        return yield* new ExtensionOperationError({
+          reason: "invalid_source",
+          message: `File "${file.relativePath}" must specify either "content" or non-empty "edits" (not both).`,
+        });
+      }
     }
     return yield* writeSemaphore.withPermits(1)(
       Effect.gen(function* () {
@@ -1717,112 +1891,111 @@ const make = Effect.gen(function* () {
               }),
           ),
         );
-        const target = path.resolve(realBase, input.relativePath);
-        if (!isWithinRoot(path, target, realBase)) {
-          return yield* new ExtensionOperationError({
-            reason: "invalid_source",
-            message: `Path escapes extension directory: ${input.relativePath}`,
+        const prepared: Array<{
+          readonly normalizedRelPath: string;
+          readonly relativePath: string;
+          readonly content?: string | undefined;
+          readonly edits?: ReadonlyArray<ExtensionFilePatch> | undefined;
+        }> = [];
+        for (const file of input.files) {
+          const normalizedRelPath = yield* validateAndNormalizeEditPath(
+            realBase,
+            file.relativePath,
+          );
+          prepared.push({
+            normalizedRelPath,
+            relativePath: file.relativePath,
+            content: file.content,
+            edits: file.edits,
           });
         }
-        let ancestor = target;
-        while (true) {
-          const exists = yield* fs.exists(ancestor).pipe(Effect.orElseSucceed(() => false));
-          if (exists) {
-            const realAncestor = yield* fs.realPath(ancestor).pipe(
+        const stagingEdit = path.join(
+          extensionsRootDir,
+          `.edit-${(yield* random.uuidV4()).slice(0, 8)}`,
+        );
+        const compiled = yield* Effect.gen(function* () {
+          yield* copyDirectoryFiltered(extDir, stagingEdit);
+          for (const change of prepared) {
+            const stagedTarget = path.resolve(stagingEdit, change.normalizedRelPath);
+            let nextContent: string;
+            if (change.edits !== undefined) {
+              const existingContent = yield* fs.readFileString(stagedTarget).pipe(
+                Effect.mapError(
+                  (cause) =>
+                    new ExtensionOperationError({
+                      reason: "not_found",
+                      message: `Could not read "${change.relativePath}" to apply edits.`,
+                      cause,
+                    }),
+                ),
+              );
+              const patched = applyExtensionFilePatches(
+                existingContent,
+                change.edits,
+                change.relativePath,
+              );
+              if (!patched.ok) {
+                return yield* new ExtensionOperationError({
+                  reason: "invalid_source",
+                  message: patched.error,
+                });
+              }
+              nextContent = patched.content;
+            } else {
+              nextContent = change.content!;
+            }
+            if (change.normalizedRelPath === MANIFEST_FILENAME) {
+              yield* validateManifestEdit(existing, nextContent);
+            }
+            yield* fs.makeDirectory(path.dirname(stagedTarget), { recursive: true }).pipe(
               Effect.mapError(
                 (cause) =>
                   new ExtensionOperationError({
-                    reason: "invalid_source",
-                    message: `Could not resolve path "${input.relativePath}".`,
+                    reason: "install_failed",
+                    message: `Could not prepare directory for "${change.relativePath}".`,
                     cause,
                   }),
               ),
             );
-            if (!isWithinRoot(path, realAncestor, realBase)) {
-              return yield* new ExtensionOperationError({
-                reason: "invalid_source",
-                message: `Path escapes extension directory: ${input.relativePath}`,
-              });
-            }
-            break;
+            yield* writeFileStringAtomically({
+              filePath: stagedTarget,
+              contents: nextContent,
+            }).pipe(
+              Effect.provideService(FileSystem.FileSystem, fs),
+              Effect.provideService(Path.Path, path),
+              Effect.provideService(HostProcess.Platform, platform),
+              Effect.mapError(
+                (cause) =>
+                  new ExtensionOperationError({
+                    reason: "install_failed",
+                    message: `Could not write "${change.relativePath}".`,
+                    cause,
+                  }),
+              ),
+            );
           }
-          const parent = path.dirname(ancestor);
-          if (parent === ancestor) {
-            return yield* new ExtensionOperationError({
-              reason: "invalid_source",
-              message: `Path escapes extension directory: ${input.relativePath}`,
-            });
-          }
-          ancestor = parent;
-        }
-        const normalizedRelPath = path.relative(realBase, target).replace(/\\/g, "/");
-        if (normalizedRelPath === MANIFEST_FILENAME) {
-          const proposedManifest = yield* decodeManifestJson(input.content).pipe(
-            Effect.mapError(
-              (cause) =>
-                new ExtensionOperationError({
-                  reason: "invalid_manifest",
-                  message: `Invalid ${MANIFEST_FILENAME}: ${cause instanceof Error ? cause.message : String(cause)}`,
-                  cause,
-                }),
-            ),
-          );
-          if (proposedManifest.id !== existing.manifest.id) {
-            return yield* new ExtensionOperationError({
-              reason: "invalid_manifest",
-              message: "Cannot change extension id via editFile.",
-            });
-          }
-          const existingPerms = new Set(existing.manifest.permissions);
-          const addedPerms = proposedManifest.permissions.filter(
-            (perm) => !existingPerms.has(perm),
-          );
-          if (addedPerms.length > 0) {
-            return yield* new ExtensionOperationError({
-              reason: "permission_mismatch",
-              message: `Cannot add permissions without re-approval: ${addedPerms.join(", ")}`,
-            });
-          }
-          if (proposedManifest.entry.server !== existing.manifest.entry.server) {
-            return yield* new ExtensionOperationError({
-              reason: "permission_mismatch",
-              message: "Cannot modify extension server entry without re-approval.",
-            });
-          }
-        }
+          const manifest = yield* readManifestFromDir(stagingEdit);
+          return yield* compilePackageIfNeeded(stagingEdit, manifest, true);
+        }).pipe(
+          Effect.onError(() =>
+            fs.remove(stagingEdit, { recursive: true }).pipe(Effect.orElseSucceed(() => undefined)),
+          ),
+        );
+        const filesEdited = Array.from(new Set(prepared.map((entry) => entry.normalizedRelPath)));
+        const defaultReason =
+          filesEdited.length === 1
+            ? `Edit ${filesEdited[0]}`
+            : `Edit ${filesEdited.length} files (${filesEdited.slice(0, 3).join(", ")}${filesEdited.length > 3 ? ", …" : ""})`;
         const snapshotId = yield* saveSnapshotInternal(
           existing,
           extDir,
-          input.reason?.trim() || `Edit ${input.relativePath}`,
+          input.reason?.trim() || defaultReason,
         );
-        yield* fs.makeDirectory(path.dirname(target), { recursive: true }).pipe(
-          Effect.mapError(
-            (cause) =>
-              new ExtensionOperationError({
-                reason: "install_failed",
-                message: `Could not prepare directory for "${input.relativePath}".`,
-                cause,
-              }),
+        yield* swapDirectoryAtomically(stagingEdit, extDir, "install_failed").pipe(
+          Effect.onError(() =>
+            fs.remove(stagingEdit, { recursive: true }).pipe(Effect.orElseSucceed(() => undefined)),
           ),
         );
-        yield* writeFileStringAtomically({
-          filePath: target,
-          contents: input.content,
-        }).pipe(
-          Effect.provideService(FileSystem.FileSystem, fs),
-          Effect.provideService(Path.Path, path),
-          Effect.provideService(HostProcess.Platform, platform),
-          Effect.mapError(
-            (cause) =>
-              new ExtensionOperationError({
-                reason: "install_failed",
-                message: `Could not write "${input.relativePath}".`,
-                cause,
-              }),
-          ),
-        );
-        const manifest = yield* readManifestFromDir(extDir);
-        const compiled = yield* compilePackageIfNeeded(extDir, manifest, true);
         const now = DateTime.formatIso(yield* DateTime.now);
         const updated: InstalledExtension = {
           ...existing,
@@ -1835,12 +2008,33 @@ const make = Effect.gen(function* () {
         return {
           extension: updated,
           snapshotId,
+          filesEdited,
           ...(compiled.malleable
             ? { compiledPath: compiled.compiledPath, durationMs: compiled.durationMs }
             : {}),
         };
       }),
     );
+  });
+
+  const editFile = Effect.fn("ExtensionManagerService.editFile")(function* (input: {
+    readonly id: ExtensionId;
+    readonly relativePath: string;
+    readonly content?: string | undefined;
+    readonly edits?: ReadonlyArray<ExtensionFilePatch> | undefined;
+    readonly reason?: string | undefined;
+  }) {
+    return yield* editFiles({
+      id: input.id,
+      files: [
+        {
+          relativePath: input.relativePath,
+          ...(input.content !== undefined ? { content: input.content } : {}),
+          ...(input.edits !== undefined ? { edits: input.edits } : {}),
+        },
+      ],
+      ...(input.reason !== undefined ? { reason: input.reason } : {}),
+    });
   });
 
   const readStorageFile = Effect.fnUntraced(function* (id: ExtensionId) {
@@ -1942,6 +2136,7 @@ const make = Effect.gen(function* () {
     listFiles,
     readFile,
     editFile,
+    editFiles,
     getStorage,
     setStorage,
     resolveAsset,

@@ -2958,6 +2958,39 @@ const make = Effect.gen(function* () {
       await sleepUntil(Date.now() + AGENT_CURSOR_CLICK_LEAD_MS);
     };
 
+  const resolveLearnedTargetInput = <
+    T extends {
+      readonly locator?: string | undefined;
+      readonly selector?: string | undefined;
+      readonly learnedTarget?: string | undefined;
+    },
+  >(
+    tab: ServerTab,
+    input: T,
+  ): T & { readonly label?: string | undefined } => {
+    if (!input.learnedTarget || input.locator !== undefined || input.selector !== undefined) {
+      return input;
+    }
+    let url = "";
+    try {
+      url = tab.page.url();
+    } catch {
+      url = "";
+    }
+    const resolved = url ? actionMemory.resolveTarget(url, input.learnedTarget) : null;
+    if (!resolved) {
+      throw new Error(
+        `No learned target "${input.learnedTarget}" for current URL; take a compact snapshot.`,
+      );
+    }
+    return {
+      ...input,
+      ...(resolved.locator !== undefined ? { locator: resolved.locator } : {}),
+      ...(resolved.selector !== undefined ? { selector: resolved.selector } : {}),
+      label: input.learnedTarget,
+    };
+  };
+
   const rememberActionTarget = <A>(
     tab: ServerTab,
     action: string,
@@ -3433,10 +3466,10 @@ const make = Effect.gen(function* () {
       }
       case "click": {
         // Time spent queued behind other work on this tab counts against the broker's deadline.
-        const clickInput = {
+        const clickInput = resolveLearnedTargetInput(tab, {
           ...(input as PreviewAutomationClickInput),
           timeoutMs: Math.max(1, Math.floor(deadlineMs - performance.now())),
-        };
+        });
         await recordAction(tab, "click", () =>
           rememberActionTarget(tab, "click", clickInput, () =>
             ServerBrowserPage.click(tab.page, clickInput, pointerFor(tab)),
@@ -3445,7 +3478,7 @@ const make = Effect.gen(function* () {
         return { pageUrl: statusUrlOf(tab) };
       }
       case "hover": {
-        const hoverInput = input as PreviewAutomationHoverInput;
+        const hoverInput = resolveLearnedTargetInput(tab, input as PreviewAutomationHoverInput);
         await recordAction(tab, "hover", () =>
           rememberActionTarget(tab, "hover", hoverInput, () =>
             ServerBrowserPage.hover(tab.page, hoverInput, pointerFor(tab)),
@@ -3454,7 +3487,7 @@ const make = Effect.gen(function* () {
         return { pageUrl: statusUrlOf(tab) };
       }
       case "select": {
-        const selectInput = input as PreviewAutomationSelectInput;
+        const selectInput = resolveLearnedTargetInput(tab, input as PreviewAutomationSelectInput);
         const selected = await recordAction(tab, "select", () =>
           rememberActionTarget(tab, "select", selectInput, () =>
             ServerBrowserPage.select(tab.page, selectInput),
@@ -3474,10 +3507,10 @@ const make = Effect.gen(function* () {
         return { pageUrl: statusUrlOf(tab) };
       case "type": {
         // As for click: typing stops at the broker's deadline instead of running on after the reply.
-        const typeInput = {
+        const typeInput = resolveLearnedTargetInput(tab, {
           ...(input as PreviewAutomationTypeInput),
           timeoutMs: Math.max(1, Math.floor(deadlineMs - performance.now())),
-        };
+        });
         await recordAction(tab, "type", () =>
           rememberActionTarget(tab, "type", typeInput, () =>
             ServerBrowserPage.type(tab.page, typeInput),
@@ -3486,10 +3519,10 @@ const make = Effect.gen(function* () {
         return { pageUrl: statusUrlOf(tab) };
       }
       case "paste": {
-        const pasteInput = {
+        const pasteInput = resolveLearnedTargetInput(tab, {
           ...(input as PreviewAutomationPasteInput),
           timeoutMs: Math.max(1, Math.floor(deadlineMs - performance.now())),
-        };
+        });
         await recordAction(tab, "paste", () =>
           rememberActionTarget(tab, "paste", pasteInput, () =>
             ServerBrowserPage.paste(tab.page, tab.cdp, pasteInput),
@@ -3501,8 +3534,9 @@ const make = Effect.gen(function* () {
         const batchInput = input as PreviewAutomationBatchInput;
         return recordAction(tab, "batch", async () => {
           const batchResult = await ServerBrowserPage.runBatchSteps(batchInput, deadlineMs, {
-            runStep: (step, stepTimeoutMs) =>
-              rememberActionTarget(tab, step.action, step, async () => {
+            runStep: (rawStep, stepTimeoutMs) => {
+              const step = resolveLearnedTargetInput(tab, rawStep);
+              return rememberActionTarget(tab, step.action, step, async () => {
                 switch (step.action) {
                   case "click":
                     await ServerBrowserPage.click(
@@ -3570,7 +3604,8 @@ const make = Effect.gen(function* () {
                     return;
                   }
                 }
-              }),
+              });
+            },
           });
           const loadError = loadErrorOf(tab);
           const url = statusUrlOf(tab, loadError);
@@ -3581,11 +3616,39 @@ const make = Effect.gen(function* () {
                   tab.page.title().catch(() => ""),
                   () => "",
                 ).then((value) => value || null);
+          const learnedTargets = url ? actionMemory.listForUrl(url) : [];
+          let snapshot: { visibleText: string; accessibilityTree?: string } | undefined;
+          if (batchInput.returnSnapshot === true && url !== null && !tab.dialog) {
+            const meta = await withScreencastsPaused(tab, () =>
+              ServerBrowserPage.snapshotMetadata({
+                ...tab,
+                renderScale: tab.desktop ? "display" : RENDER_SCALE,
+              }),
+            ).catch(() => null);
+            if (meta) {
+              const visibleText =
+                meta.visibleText.length > 6_000
+                  ? `${meta.visibleText.slice(0, 6_000)}…`
+                  : meta.visibleText;
+              const ariaTree =
+                typeof meta.accessibilityTree === "string"
+                  ? meta.accessibilityTree.length > 12_000
+                    ? `${meta.accessibilityTree.slice(0, 12_000)}…`
+                    : meta.accessibilityTree
+                  : undefined;
+              snapshot = {
+                visibleText,
+                ...(ariaTree !== undefined ? { accessibilityTree: ariaTree } : {}),
+              };
+            }
+          }
           return {
             ...batchResult,
             url,
             title,
             dialog: dialogStatus(tab),
+            ...(learnedTargets.length > 0 ? { learnedTargets } : {}),
+            ...(snapshot !== undefined ? { snapshot } : {}),
           };
         });
       }

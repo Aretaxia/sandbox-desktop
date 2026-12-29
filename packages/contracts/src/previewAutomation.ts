@@ -303,11 +303,13 @@ export type PreviewAutomationSetColorSchemeResult =
 
 const Locator = TrimmedNonEmptyString;
 const LegacySelector = TrimmedNonEmptyString;
+const LearnedTargetLabel = TrimmedNonEmptyString;
 
 const PointerTargetFields = {
   ...PreviewAutomationTabTargetFields,
   selector: Schema.optional(LegacySelector),
   locator: Schema.optional(Locator),
+  learnedTarget: Schema.optional(LearnedTargetLabel),
   x: Schema.optional(Schema.Finite),
   y: Schema.optional(Schema.Finite),
   timeoutMs: OptionalTimeoutMs,
@@ -317,11 +319,14 @@ const singlePointerTarget = Schema.makeFilter(
   (input: {
     readonly selector?: string | undefined;
     readonly locator?: string | undefined;
+    readonly learnedTarget?: string | undefined;
     readonly x?: number | undefined;
     readonly y?: number | undefined;
   }) => {
     const selectorModes =
-      Number(input.selector !== undefined) + Number(input.locator !== undefined);
+      Number(input.selector !== undefined) +
+      Number(input.locator !== undefined) +
+      Number(input.learnedTarget !== undefined);
     const hasX = input.x !== undefined;
     const hasY = input.y !== undefined;
     if (hasX !== hasY) return "Coordinates require both x and y.";
@@ -353,6 +358,7 @@ export const PreviewAutomationSelectInput = Schema.Struct({
   ...PreviewAutomationTabTargetFields,
   selector: Schema.optional(LegacySelector),
   locator: Schema.optional(Locator),
+  learnedTarget: Schema.optional(LearnedTargetLabel),
   values: Schema.Array(Schema.String).check(Schema.isMaxLength(100)).annotate({
     description: "Empty clears it.",
   }),
@@ -360,8 +366,10 @@ export const PreviewAutomationSelectInput = Schema.Struct({
 }).check(
   Schema.makeFilter(
     (input) =>
-      Number(input.selector !== undefined) + Number(input.locator !== undefined) === 1 ||
-      "Provide exactly one of selector or locator.",
+      Number(input.selector !== undefined) +
+        Number(input.locator !== undefined) +
+        Number(input.learnedTarget !== undefined) ===
+        1 || "Provide exactly one of selector, locator, or learnedTarget.",
   ),
 );
 export type PreviewAutomationSelectInput = typeof PreviewAutomationSelectInput.Type;
@@ -403,6 +411,7 @@ export const PreviewAutomationTypeInput = Schema.Struct({
   text: Schema.String,
   selector: Schema.optional(LegacySelector),
   locator: Schema.optional(Locator),
+  learnedTarget: Schema.optional(LearnedTargetLabel),
   clear: Schema.optional(
     Schema.Boolean.annotate({
       description: "Clear the input first. Default false.",
@@ -412,8 +421,10 @@ export const PreviewAutomationTypeInput = Schema.Struct({
 }).check(
   Schema.makeFilter(
     (input) =>
-      !(input.selector !== undefined && input.locator !== undefined) ||
-      "Provide at most one of selector or locator.",
+      Number(input.selector !== undefined) +
+        Number(input.locator !== undefined) +
+        Number(input.learnedTarget !== undefined) <=
+        1 || "Provide at most one of selector, locator, or learnedTarget.",
   ),
 );
 export type PreviewAutomationTypeInput = typeof PreviewAutomationTypeInput.Type;
@@ -423,6 +434,7 @@ export const PreviewAutomationPasteInput = Schema.Struct({
   text: Schema.String,
   selector: Schema.optional(LegacySelector),
   locator: Schema.optional(Locator),
+  learnedTarget: Schema.optional(LearnedTargetLabel),
   clear: Schema.optional(
     Schema.Boolean.annotate({
       description: "Clear the target before pasting. Default false.",
@@ -432,8 +444,10 @@ export const PreviewAutomationPasteInput = Schema.Struct({
 }).check(
   Schema.makeFilter(
     (input) =>
-      !(input.selector !== undefined && input.locator !== undefined) ||
-      "Provide at most one of selector or locator.",
+      Number(input.selector !== undefined) +
+        Number(input.locator !== undefined) +
+        Number(input.learnedTarget !== undefined) <=
+        1 || "Provide at most one of selector, locator, or learnedTarget.",
   ),
 );
 export type PreviewAutomationPasteInput = typeof PreviewAutomationPasteInput.Type;
@@ -454,10 +468,16 @@ export const PreviewAutomationScrollInput = Schema.Struct({
   deltaY: Schema.optional(Schema.Finite),
   selector: Schema.optional(LegacySelector),
   locator: Schema.optional(Locator),
+  learnedTarget: Schema.optional(LearnedTargetLabel),
 }).check(
   Schema.makeFilter((input) => {
-    if (input.selector !== undefined && input.locator !== undefined) {
-      return "Provide at most one of selector or locator.";
+    if (
+      Number(input.selector !== undefined) +
+        Number(input.locator !== undefined) +
+        Number(input.learnedTarget !== undefined) >
+      1
+    ) {
+      return "Provide at most one of selector, locator, or learnedTarget.";
     }
     return input.deltaX !== undefined || input.deltaY !== undefined || "Provide deltaX or deltaY.";
   }),
@@ -494,6 +514,7 @@ export const PreviewAutomationActInput = Schema.Struct({
   ...PreviewAutomationTabTargetFields,
   locator: Schema.optional(Locator),
   selector: Schema.optional(LegacySelector),
+  learnedTarget: Schema.optional(LearnedTargetLabel),
   x: Schema.optional(Schema.Finite),
   y: Schema.optional(Schema.Finite),
   button: Schema.optional(Schema.Literals(["left", "right", "middle"])),
@@ -523,6 +544,7 @@ export const PreviewAutomationWaitForInput = Schema.Struct({
   ...PreviewAutomationTabTargetFields,
   selector: Schema.optional(LegacySelector),
   locator: Schema.optional(Locator),
+  learnedTarget: Schema.optional(LearnedTargetLabel),
   text: Schema.optional(NonBlankString).annotate({
     description: "Case counts.",
   }),
@@ -530,12 +552,18 @@ export const PreviewAutomationWaitForInput = Schema.Struct({
   timeoutMs: OptionalTimeoutMs,
 }).check(
   Schema.makeFilter((input) => {
-    if (input.selector !== undefined && input.locator !== undefined) {
-      return "Provide at most one of selector or locator.";
+    if (
+      Number(input.selector !== undefined) +
+        Number(input.locator !== undefined) +
+        Number(input.learnedTarget !== undefined) >
+      1
+    ) {
+      return "Provide at most one of selector, locator, or learnedTarget.";
     }
     return (
       input.selector !== undefined ||
       input.locator !== undefined ||
+      input.learnedTarget !== undefined ||
       input.text !== undefined ||
       input.urlIncludes !== undefined ||
       "Provide at least one wait condition."
@@ -574,6 +602,7 @@ export const PreviewAutomationBatchStep = Schema.Struct({
   ]),
   locator: Schema.optional(Locator),
   selector: Schema.optional(LegacySelector),
+  learnedTarget: Schema.optional(LearnedTargetLabel),
   x: Schema.optional(Schema.Finite),
   y: Schema.optional(Schema.Finite),
   button: Schema.optional(Schema.Literals(["left", "right", "middle"])),
@@ -606,6 +635,12 @@ export const PreviewAutomationBatchInput = Schema.Struct({
       description: "Stop executing remaining steps when a step fails. Default true.",
     }),
   ),
+  returnSnapshot: Schema.optional(
+    Schema.Boolean.annotate({
+      description:
+        "Include a compact text + accessibility snapshot of the resulting page in the same response. Default false.",
+    }),
+  ),
   timeoutMs: OptionalTimeoutMs,
 });
 export type PreviewAutomationBatchInput = typeof PreviewAutomationBatchInput.Type;
@@ -620,6 +655,12 @@ export const PreviewAutomationBatchStepResult = Schema.Struct({
 });
 export type PreviewAutomationBatchStepResult = typeof PreviewAutomationBatchStepResult.Type;
 
+export const PreviewAutomationBatchSnapshot = Schema.Struct({
+  visibleText: Schema.String,
+  accessibilityTree: Schema.optional(Schema.String),
+});
+export type PreviewAutomationBatchSnapshot = typeof PreviewAutomationBatchSnapshot.Type;
+
 export const PreviewAutomationBatchResult = Schema.Struct({
   completed: Schema.Int,
   total: Schema.Int,
@@ -630,6 +671,8 @@ export const PreviewAutomationBatchResult = Schema.Struct({
   url: Schema.optional(Schema.NullOr(Schema.String)),
   title: Schema.optional(Schema.NullOr(Schema.String)),
   dialog: Schema.optional(Schema.NullOr(PreviewAutomationDialogStatus)),
+  learnedTargets: Schema.optional(Schema.Array(PreviewAutomationLearnedTarget)),
+  snapshot: Schema.optional(PreviewAutomationBatchSnapshot),
 });
 export type PreviewAutomationBatchResult = typeof PreviewAutomationBatchResult.Type;
 

@@ -69,19 +69,34 @@ const AppReadTool = Tool.make("sandbox_app_read", {
   .annotate(Tool.Readonly, true)
   .annotate(Tool.Destructive, false);
 
+const AppFilePatchSchema = Schema.Struct({
+  target: Schema.String,
+  replacement: Schema.String,
+  replaceAll: Schema.optionalKey(Schema.Boolean),
+});
+
+const AppFileChangeSchema = Schema.Struct({
+  relativePath: Schema.String,
+  content: Schema.optionalKey(Schema.String),
+  edits: Schema.optionalKey(Schema.Array(AppFilePatchSchema)),
+});
+
 const AppEditTool = Tool.make("sandbox_app_edit", {
   ...shared,
   description:
-    "Edit a source file in an installed Sandbox app, automatically save a restore point, recompile, and hot-reload the live UI. Live full-access or default caller thread only.",
+    "Edit one or more source files in an installed Sandbox app, save one restore point, recompile once, and hot-reload the live UI. Prefer targeted `edits` (search/replace) over full-file `content`, and use `files` to update multiple files in a single rebuild. Live full-access or default caller thread only.",
   parameters: Schema.Struct({
     id: ExtensionId,
-    relativePath: Schema.String,
-    content: Schema.String,
+    relativePath: Schema.optionalKey(Schema.String),
+    content: Schema.optionalKey(Schema.String),
+    edits: Schema.optionalKey(Schema.Array(AppFilePatchSchema)),
+    files: Schema.optionalKey(Schema.Array(AppFileChangeSchema)),
     reason: Schema.optionalKey(Schema.String),
   }),
   success: Schema.Struct({
     id: ExtensionId,
     snapshotId: Schema.String,
+    filesEdited: Schema.Array(Schema.String),
     rebuilt: Schema.Boolean,
     durationMs: Schema.optionalKey(Schema.Number),
   }),
