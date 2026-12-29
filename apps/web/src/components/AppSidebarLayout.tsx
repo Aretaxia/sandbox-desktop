@@ -5,6 +5,7 @@ import {
   startTransition,
   useEffect,
   useEffectEvent,
+  useRef,
   useState,
   useSyncExternalStore,
   type CSSProperties,
@@ -64,7 +65,9 @@ import type { SidebarRouteReveal } from "./sidebar/routeReveal";
 import { useSidebarStageBackdropVariant } from "./SidebarStageBackdrop";
 import { WorkspaceBrowserTabView } from "./WorkspaceBrowserTabView";
 import { WorkspaceTabBar } from "./WorkspaceTabBar";
-import { useSpacesStore } from "../spacesStore";
+import { ensureDiscoverThemeById } from "./discover/discoverCatalogData";
+import { useTheme } from "../hooks/useTheme";
+import { getActiveSpace, useSpacesStore } from "../spacesStore";
 import {
   closeSplitBrowser,
   compactBrowserTabToSplit,
@@ -464,6 +467,27 @@ export function AppSidebarLayout({
   const router = useRouter();
   const navigateToMainApp = useNavigateToMainApp();
   const workspaceMode = useWorkspaceMode();
+  const activeSpaceThemeId = useSpacesStore((state) => getActiveSpace(state).themeId);
+  const { setTheme } = useTheme();
+  const lastGlobalThemeRef = useRef<string | null>(null);
+
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- applies per-Space theme override when switching Spaces and restores the global theme otherwise
+  useEffect(() => {
+    if (typeof window === "undefined") return;
+    if (activeSpaceThemeId) {
+      if (lastGlobalThemeRef.current === null) {
+        lastGlobalThemeRef.current = window.localStorage.getItem("t3code:theme") ?? "system";
+      }
+      const resolvedId = ensureDiscoverThemeById(activeSpaceThemeId);
+      setTheme(resolvedId);
+      return;
+    }
+    if (lastGlobalThemeRef.current !== null) {
+      const restore = lastGlobalThemeRef.current;
+      lastGlobalThemeRef.current = null;
+      setTheme(restore);
+    }
+  }, [activeSpaceThemeId, setTheme]);
   const activeBrowserTab = useWorkspaceTabsStore((state) => {
     const active = state.tabs.find((tab) => tab.id === state.activeTabId);
     return active?.kind === "browser" ? active : null;

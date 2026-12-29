@@ -45,6 +45,9 @@ export const ExtensionCategory = Schema.Literals([
 ]);
 export type ExtensionCategory = typeof ExtensionCategory.Type;
 
+export const ExtensionKind = Schema.Literals(["app", "extension", "skill"]);
+export type ExtensionKind = typeof ExtensionKind.Type;
+
 export const ExtensionStarterPreset = Schema.Literals(["build", "design", "personal", "blank"]);
 export type ExtensionStarterPreset = typeof ExtensionStarterPreset.Type;
 
@@ -134,6 +137,11 @@ export const ExtensionManifest = Schema.Struct({
   author: Schema.optionalKey(TrimmedNonEmptyString),
   homepage: Schema.optionalKey(TrimmedNonEmptyString),
   category: Schema.optionalKey(ExtensionCategory),
+  kind: Schema.optionalKey(ExtensionKind),
+  worksWith: Schema.optionalKey(
+    Schema.Array(TrimmedNonEmptyString.check(Schema.isMaxLength(64))).check(Schema.isMaxLength(8)),
+  ),
+  requiresExtensions: Schema.optionalKey(Schema.Array(ExtensionId).check(Schema.isMaxLength(8))),
   badge: Schema.optionalKey(TrimmedNonEmptyString),
   starterPreset: Schema.optionalKey(ExtensionStarterPreset),
   permissions: Schema.Array(ExtensionPermission).check(Schema.isMaxLength(16)),
@@ -192,6 +200,11 @@ export const ExtensionCatalogDocumentEntry = Schema.Struct({
   author: Schema.optionalKey(ExtensionCatalogAuthor),
   icon: Schema.optionalKey(TrimmedNonEmptyString.check(Schema.isMaxLength(512))),
   category: Schema.optionalKey(ExtensionCategory),
+  kind: Schema.optionalKey(ExtensionKind),
+  worksWith: Schema.optionalKey(
+    Schema.Array(TrimmedNonEmptyString.check(Schema.isMaxLength(64))).check(Schema.isMaxLength(8)),
+  ),
+  requiresExtensions: Schema.optionalKey(Schema.Array(ExtensionId).check(Schema.isMaxLength(8))),
   badge: Schema.optionalKey(TrimmedNonEmptyString),
   starterPreset: Schema.optionalKey(ExtensionStarterPreset),
   tags: Schema.optionalKey(Schema.Array(TrimmedNonEmptyString).check(Schema.isMaxLength(16))),
@@ -560,4 +573,27 @@ export function getExtensionUpdateState(
     installed.sourceRepo && nextRepo && installed.sourceRepo !== nextRepo,
   );
   return { hasUpdate, addedPermissions, repoChanged };
+}
+
+export function resolveExtensionKind(
+  manifest: Pick<ExtensionManifest, "id" | "kind" | "slots">,
+): ExtensionKind {
+  if (manifest.kind) return manifest.kind;
+  if (manifest.id === "sandbox.design") return "extension";
+  const hasAppCanvas = manifest.slots.some(
+    (slot) => slot.kind === "main-canvas" || slot.kind === "workspace-mode",
+  );
+  return hasAppCanvas ? "app" : "extension";
+}
+
+export function resolveExtensionWorksWith(
+  manifest: Pick<ExtensionManifest, "id" | "worksWith">,
+): ReadonlyArray<string> {
+  if (manifest.worksWith && manifest.worksWith.length > 0) {
+    return manifest.worksWith;
+  }
+  if (manifest.id === "sandbox.design") {
+    return ["Build Mode", "Browser Preview"];
+  }
+  return [];
 }

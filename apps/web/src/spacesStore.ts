@@ -34,6 +34,8 @@ export interface Space {
   readonly name: string;
   readonly icon: string;
   readonly accentColor?: string;
+  readonly themeId?: string;
+  readonly showCodeProjects?: boolean;
   readonly projectScope: SpaceProjectScope;
   readonly appScope: SpaceAppScope;
   readonly threadScope: SpaceThreadScope;
@@ -53,16 +55,20 @@ export interface CreateSpaceInput {
   readonly name: string;
   readonly icon?: string;
   readonly accentColor?: string | undefined;
+  readonly themeId?: string | undefined;
+  readonly showCodeProjects?: boolean | undefined;
   readonly projectScope?: SpaceProjectScope;
   readonly appScope?: SpaceAppScope;
   readonly threadScope?: SpaceThreadScope;
   readonly browserProfileId?: string | null;
   readonly homeView?: SpaceHomeView;
   readonly pinnedItems?: readonly string[];
+  readonly pinnedWebApps?: readonly PinnedWebApp[];
 }
 
-export type UpdateSpacePatch = Omit<Partial<Omit<Space, "id">>, "accentColor"> & {
+export type UpdateSpacePatch = Omit<Partial<Omit<Space, "id">>, "accentColor" | "themeId"> & {
   readonly accentColor?: string | undefined;
+  readonly themeId?: string | undefined;
 };
 
 export const DEFAULT_SPACE: Space = {
@@ -159,6 +165,10 @@ function parseSpace(value: unknown): Space | null {
     typeof value.accentColor === "string" && value.accentColor.length > 0
       ? value.accentColor
       : undefined;
+  const themeId =
+    typeof value.themeId === "string" && value.themeId.length > 0 ? value.themeId : undefined;
+  const showCodeProjects =
+    typeof value.showCodeProjects === "boolean" ? value.showCodeProjects : undefined;
   const browserProfileId =
     typeof value.browserProfileId === "string" && value.browserProfileId.length > 0
       ? value.browserProfileId
@@ -170,6 +180,8 @@ function parseSpace(value: unknown): Space | null {
     name: value.name,
     icon,
     ...(accentColor !== undefined ? { accentColor } : {}),
+    ...(themeId !== undefined ? { themeId } : {}),
+    ...(showCodeProjects !== undefined ? { showCodeProjects } : {}),
     projectScope: parseProjectScope(value.projectScope),
     appScope: parseAppScope(value.appScope),
     threadScope: parseThreadScope(value.threadScope),
@@ -303,13 +315,15 @@ export function createSpace(input: CreateSpaceInput): Space {
       name: trimmedName,
       icon: input.icon && input.icon.length > 0 ? input.icon : "layers",
       ...(input.accentColor ? { accentColor: input.accentColor } : {}),
+      ...(input.themeId ? { themeId: input.themeId } : {}),
+      ...(input.showCodeProjects !== undefined ? { showCodeProjects: input.showCodeProjects } : {}),
       projectScope: input.projectScope ?? { kind: "selected", projectKeys: [] },
       appScope: input.appScope ?? { kind: "all" },
       threadScope: input.threadScope ?? { kind: "by-space" },
       browserProfileId: input.browserProfileId ?? null,
       homeView: input.homeView ?? { kind: "default" },
       pinnedItems: input.pinnedItems ?? [],
-      pinnedWebApps: [],
+      pinnedWebApps: input.pinnedWebApps ?? [],
     };
     created = space;
     return {
@@ -326,20 +340,31 @@ export function updateSpace(spaceId: SpaceId, patch: UpdateSpacePatch): void {
     if (index === -1) return state;
     const current = state.spaces[index]!;
     const nextName = patch.name !== undefined ? patch.name.trim() || current.name : current.name;
-    const { accentColor: patchAccentColor, ...restPatch } = patch;
+    const { accentColor: patchAccentColor, themeId: patchThemeId, ...restPatch } = patch;
     const nextAccentColor =
       "accentColor" in patch
         ? patchAccentColor && patchAccentColor.length > 0
           ? patchAccentColor
           : undefined
         : current.accentColor;
-    const { accentColor: _removedAccent, ...currentWithoutAccent } = current;
+    const nextThemeId =
+      "themeId" in patch
+        ? patchThemeId && patchThemeId.length > 0
+          ? patchThemeId
+          : undefined
+        : current.themeId;
+    const {
+      accentColor: _removedAccent,
+      themeId: _removedThemeId,
+      ...currentWithoutOptionals
+    } = current;
     const updated: Space = {
-      ...currentWithoutAccent,
+      ...currentWithoutOptionals,
       ...restPatch,
       id: current.id,
       name: nextName,
       ...(nextAccentColor !== undefined ? { accentColor: nextAccentColor } : {}),
+      ...(nextThemeId !== undefined ? { themeId: nextThemeId } : {}),
     };
     const nextSpaces = [...state.spaces];
     nextSpaces[index] = updated;
