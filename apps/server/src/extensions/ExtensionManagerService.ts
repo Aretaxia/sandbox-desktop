@@ -316,6 +316,14 @@ export class ExtensionManagerService extends Context.Service<
       },
       ExtensionOperationError
     >;
+    readonly exportSource: (input: { readonly id: ExtensionId }) => Effect.Effect<
+      {
+        readonly id: ExtensionId;
+        readonly files: ReadonlyArray<{ readonly relativePath: string; readonly content: string }>;
+        readonly totalBytes: number;
+      },
+      ExtensionOperationError
+    >;
     readonly getStorage: (input: {
       readonly id: ExtensionId;
       readonly key?: string | undefined;
@@ -2037,6 +2045,42 @@ const make = Effect.gen(function* () {
     });
   });
 
+  const exportSource = Effect.fn("ExtensionManagerService.exportSource")(function* (input: {
+    readonly id: ExtensionId;
+  }) {
+    const MAX_EXPORT_BYTES = 2 * 1024 * 1024;
+    const BINARY_EXT_PATTERN =
+      /\.(?:png|jpe?g|gif|webp|ico|woff2?|ttf|otf|eot|mp4|webm|mp3|wav|zip|tar|gz|wasm|exe|dll|so|dylib|node|asar)$/i;
+    const allFiles = yield* listFiles({ id: input.id });
+    const exported: Array<{ readonly relativePath: string; readonly content: string }> = [];
+    let totalBytes = 0;
+    for (const rel of allFiles) {
+      if (
+        rel.startsWith("dist/") ||
+        rel.startsWith("build/") ||
+        rel.startsWith(".git/") ||
+        BINARY_EXT_PATTERN.test(rel)
+      ) {
+        continue;
+      }
+      const content = yield* readFile({ id: input.id, relativePath: rel });
+      const size = Buffer.byteLength(content, "utf8");
+      if (totalBytes + size > MAX_EXPORT_BYTES) {
+        return yield* new ExtensionOperationError({
+          reason: "invalid_source",
+          message: `Extension "${input.id}" source exceeds ${MAX_EXPORT_BYTES} byte sync limit.`,
+        });
+      }
+      totalBytes += size;
+      exported.push({ relativePath: rel, content });
+    }
+    return {
+      id: input.id,
+      files: exported,
+      totalBytes,
+    };
+  });
+
   const readStorageFile = Effect.fnUntraced(function* (id: ExtensionId) {
     const filePath = path.join(storageRootDir, `${id}.json`);
     const exists = yield* fs.exists(filePath).pipe(Effect.orElseSucceed(() => false));
@@ -2137,6 +2181,7 @@ const make = Effect.gen(function* () {
     readFile,
     editFile,
     editFiles,
+    exportSource,
     getStorage,
     setStorage,
     resolveAsset,

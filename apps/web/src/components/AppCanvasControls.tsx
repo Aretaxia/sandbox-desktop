@@ -5,6 +5,7 @@ import {
   HomeIcon,
   MessageSquareIcon,
   PanelRightIcon,
+  RefreshCwIcon,
   RotateCcwIcon,
   SendIcon,
   SlidersHorizontalIcon,
@@ -21,6 +22,7 @@ import {
   setWorkspaceMode,
   useAppCustomization,
 } from "../extensions/extensionRuntime";
+import { useSyncExtensionToLinkedMachines } from "../extensions/useSyncExtensionToLinkedMachines";
 import { Button } from "./ui/button";
 import { Popover, PopoverPopup, PopoverTrigger } from "./ui/popover";
 import { SharedTooltipTrigger } from "./ui/shared-tooltip";
@@ -44,6 +46,8 @@ export function AppCanvasControls({
   const [reverting, setReverting] = useState(false);
   const [feedback, setFeedback] = useState<string | null>(null);
   const customizationSession = useAppCustomization(extension?.manifest.id);
+  const { linkedTargets, syncingExtensionId, syncExtension } = useSyncExtensionToLinkedMachines();
+  const isSyncing = extension !== undefined && syncingExtensionId === extension.manifest.id;
   const canAddToDock =
     isElectron &&
     window.desktopBridge?.getClientPlatform?.() === "darwin" &&
@@ -168,6 +172,24 @@ export function AppCanvasControls({
                       <RotateCcwIcon className="size-3" />
                       {reverting ? <T>Restoring...</T> : <T>Revert last change</T>}
                     </Button>
+                    {linkedTargets.length > 0 ? (
+                      <SharedTooltipTrigger
+                        render={
+                          <Button
+                            type="button"
+                            size="xs"
+                            variant="ghost"
+                            disabled={isSyncing}
+                            onClick={() => void syncExtension(extension.manifest.id, appLabel)}
+                          />
+                        }
+                        label={gt`Sync ${{ app: appLabel }} to ${{ targets: linkedTargets.map((env) => env.label).join(", ") }}`}
+                        side="bottom"
+                      >
+                        <RefreshCwIcon className={`size-3 ${isSyncing ? "animate-spin" : ""}`} />
+                        {isSyncing ? <T>Syncing...</T> : <T>Sync to linked</T>}
+                      </SharedTooltipTrigger>
+                    ) : null}
                     {customizationSession ? (
                       <Button
                         type="button"

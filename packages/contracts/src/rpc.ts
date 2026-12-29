@@ -523,6 +523,10 @@ import {
   AppActionsConnectInput,
   AppActionsStreamEvent,
   AppActionsSyncInput,
+  ExtensionApplySourceInput,
+  ExtensionApplySourceResult,
+  ExtensionExportSourceInput,
+  ExtensionExportSourceResult,
   ExtensionInstallInput,
   ExtensionInstallResult,
   ExtensionOperationError,
@@ -823,6 +827,8 @@ export const WS_METHODS = {
   extensionsSetEnabled: "extensions.setEnabled",
   extensionsRebuild: "extensions.rebuild",
   extensionsRollback: "extensions.rollback",
+  extensionsExportSource: "extensions.exportSource",
+  extensionsApplySource: "extensions.applySource",
   extensionsStorageGet: "extensions.storageGet",
   extensionsStorageSet: "extensions.storageSet",
   subscribeExtensions: "subscribeExtensions",
@@ -1263,6 +1269,18 @@ const WsExtensionsRebuildRpc = Rpc.make(WS_METHODS.extensionsRebuild, {
 const WsExtensionsRollbackRpc = Rpc.make(WS_METHODS.extensionsRollback, {
   payload: ExtensionRollbackInput,
   success: ExtensionRollbackResult,
+  error: Schema.Union([ExtensionOperationError, EnvironmentAuthorizationError]),
+});
+
+const WsExtensionsExportSourceRpc = Rpc.make(WS_METHODS.extensionsExportSource, {
+  payload: ExtensionExportSourceInput,
+  success: ExtensionExportSourceResult,
+  error: Schema.Union([ExtensionOperationError, EnvironmentAuthorizationError]),
+});
+
+const WsExtensionsApplySourceRpc = Rpc.make(WS_METHODS.extensionsApplySource, {
+  payload: ExtensionApplySourceInput,
+  success: ExtensionApplySourceResult,
   error: Schema.Union([ExtensionOperationError, EnvironmentAuthorizationError]),
 });
 
@@ -3083,6 +3101,8 @@ export const WsRpcGroup = RpcGroup.make(
   WsExtensionsSetEnabledRpc,
   WsExtensionsRebuildRpc,
   WsExtensionsRollbackRpc,
+  WsExtensionsExportSourceRpc,
+  WsExtensionsApplySourceRpc,
   WsExtensionsStorageGetRpc,
   WsExtensionsStorageSetRpc,
   WsSubscribeExtensionsRpc,

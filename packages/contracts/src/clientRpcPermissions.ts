@@ -35,6 +35,8 @@ export const CLIENT_GUARDED_RPC_SCOPES = {
   [WS_METHODS.extensionsSetEnabled]: AuthSettingsWriteScope,
   [WS_METHODS.extensionsRebuild]: AuthSettingsWriteScope,
   [WS_METHODS.extensionsRollback]: AuthSettingsWriteScope,
+  [WS_METHODS.extensionsExportSource]: AuthSettingsWriteScope,
+  [WS_METHODS.extensionsApplySource]: AuthSettingsWriteScope,
   [WS_METHODS.appActionsConnect]: AuthOrchestrationOperateScope,
   [WS_METHODS.appActionsSync]: AuthOrchestrationOperateScope,
   [WS_METHODS.appActionsRespond]: AuthOrchestrationOperateScope,

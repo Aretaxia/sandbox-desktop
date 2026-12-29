@@ -30,6 +30,7 @@ import { msg, T, useGT, useMessages, Var } from "gt-react";
 import { useState } from "react";
 
 import { openStandaloneAppWindow, setWorkspaceMode } from "../../extensions/extensionRuntime";
+import { useSyncExtensionToLinkedMachines } from "../../extensions/useSyncExtensionToLinkedMachines";
 import { usePrimaryEnvironmentId } from "../../state/environments";
 import { useEnvironmentQuery } from "../../state/query";
 import { serverEnvironment } from "../../state/server";
@@ -155,6 +156,7 @@ export function DiscoverPage() {
   const rollbackCommand = useAtomCommand(serverEnvironment.rollbackExtension, {
     reportFailure: false,
   });
+  const { linkedTargets, syncingExtensionId, syncExtension } = useSyncExtensionToLinkedMachines();
 
   const [pendingReview, setPendingReview] = useState<ExtensionCatalogEntry | null>(null);
   const [customSourceKind, setCustomSourceKind] = useState<"url" | "local">("url");
@@ -523,6 +525,30 @@ export function DiscoverPage() {
                               title={gt`Revert last AI customization`}
                             >
                               <T>Revert</T>
+                            </Button>
+                          ) : null}
+                          {installed.malleable && linkedTargets.length > 0 ? (
+                            <Button
+                              size="sm"
+                              variant="outline"
+                              disabled={
+                                !canManageExtensions ||
+                                isBusy ||
+                                syncingExtensionId === installed.manifest.id
+                              }
+                              onClick={() =>
+                                void syncExtension(installed.manifest.id, entry.manifest.name)
+                              }
+                              title={gt`Sync ${{ app: entry.manifest.name }} to ${{ targets: linkedTargets.map((env) => env.label).join(", ") }}`}
+                            >
+                              <RefreshCwIcon
+                                className={`size-3.5 ${syncingExtensionId === installed.manifest.id ? "animate-spin" : ""}`}
+                              />
+                              {syncingExtensionId === installed.manifest.id ? (
+                                <T>Syncing…</T>
+                              ) : (
+                                <T>Sync</T>
+                              )}
                             </Button>
                           ) : null}
                           {!updateState.hasUpdate ? (

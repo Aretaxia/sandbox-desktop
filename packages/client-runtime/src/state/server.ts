@@ -2731,6 +2731,22 @@ export function createServerEnvironmentAtoms<R, E>(
         key: ({ environmentId, input }) => JSON.stringify([environmentId, input.id]),
       },
     }),
+    exportExtensionSource: createEnvironmentRpcCommand(runtime, {
+      label: "environment-data:server:extensions-export-source",
+      tag: WS_METHODS.extensionsExportSource,
+      concurrency: {
+        mode: "singleFlight",
+        key: ({ environmentId, input }) => JSON.stringify([environmentId, input.id]),
+      },
+    }),
+    applyExtensionSource: createEnvironmentRpcCommand(runtime, {
+      label: "environment-data:server:extensions-apply-source",
+      tag: WS_METHODS.extensionsApplySource,
+      concurrency: {
+        mode: "singleFlight",
+        key: ({ environmentId, input }) => JSON.stringify([environmentId, input.id]),
+      },
+    }),
     extensionStorageGet: createEnvironmentRpcCommand(runtime, {
       label: "environment-data:server:extensions-storage-get",
       tag: WS_METHODS.extensionsStorageGet,

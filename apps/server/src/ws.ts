@@ -3676,6 +3676,17 @@ export const layerWsRpc = (
         [WS_METHODS.extensionsSetEnabled]: (input) => extensionManager.setEnabled(input),
         [WS_METHODS.extensionsRebuild]: (input) => extensionManager.rebuild(input),
         [WS_METHODS.extensionsRollback]: (input) => extensionManager.rollback(input),
+        [WS_METHODS.extensionsExportSource]: (input) => extensionManager.exportSource(input),
+        [WS_METHODS.extensionsApplySource]: (input) =>
+          extensionManager.editFiles(input).pipe(
+            Effect.map((result) => ({
+              extension: result.extension,
+              snapshotId: result.snapshotId,
+              filesEdited: [...result.filesEdited],
+              ...(result.compiledPath !== undefined ? { compiledPath: result.compiledPath } : {}),
+              ...(result.durationMs !== undefined ? { durationMs: result.durationMs } : {}),
+            })),
+          ),
         [WS_METHODS.extensionsStorageGet]: (input) => extensionManager.getStorage(input),
         [WS_METHODS.extensionsStorageSet]: (input) => extensionManager.setStorage(input),
         [WS_METHODS.appActionsSync]: (input) => appActionBridge.sync(input),

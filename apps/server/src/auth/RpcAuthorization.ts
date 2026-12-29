@@ -110,6 +110,8 @@ export const RPC_REQUIRED_SCOPES = {
   [WS_METHODS.extensionsSetEnabled]: AuthSettingsWriteScope,
   [WS_METHODS.extensionsRebuild]: AuthSettingsWriteScope,
   [WS_METHODS.extensionsRollback]: AuthSettingsWriteScope,
+  [WS_METHODS.extensionsExportSource]: AuthSettingsWriteScope,
+  [WS_METHODS.extensionsApplySource]: AuthSettingsWriteScope,
   [WS_METHODS.extensionsStorageGet]: AuthOrchestrationReadScope,
   [WS_METHODS.extensionsStorageSet]: AuthOrchestrationOperateScope,
   [WS_METHODS.subscribeExtensions]: AuthOrchestrationReadScope,

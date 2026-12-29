@@ -319,6 +319,40 @@ export const ExtensionRollbackResult = Schema.Struct({
 });
 export type ExtensionRollbackResult = typeof ExtensionRollbackResult.Type;
 
+export const ExtensionSourceFile = Schema.Struct({
+  relativePath: TrimmedNonEmptyString,
+  content: Schema.String,
+});
+export type ExtensionSourceFile = typeof ExtensionSourceFile.Type;
+
+export const ExtensionExportSourceInput = Schema.Struct({
+  id: ExtensionId,
+});
+export type ExtensionExportSourceInput = typeof ExtensionExportSourceInput.Type;
+
+export const ExtensionExportSourceResult = Schema.Struct({
+  id: ExtensionId,
+  files: Schema.Array(ExtensionSourceFile),
+  totalBytes: Schema.Int,
+});
+export type ExtensionExportSourceResult = typeof ExtensionExportSourceResult.Type;
+
+export const ExtensionApplySourceInput = Schema.Struct({
+  id: ExtensionId,
+  files: Schema.Array(ExtensionSourceFile).check(Schema.isMinLength(1)),
+  reason: Schema.optionalKey(TrimmedNonEmptyString),
+});
+export type ExtensionApplySourceInput = typeof ExtensionApplySourceInput.Type;
+
+export const ExtensionApplySourceResult = Schema.Struct({
+  extension: InstalledExtension,
+  snapshotId: TrimmedNonEmptyString,
+  filesEdited: Schema.Array(TrimmedNonEmptyString),
+  compiledPath: Schema.optionalKey(Schema.String),
+  durationMs: Schema.optionalKey(Schema.Number),
+});
+export type ExtensionApplySourceResult = typeof ExtensionApplySourceResult.Type;
+
 export const ExtensionStorageGetInput = Schema.Struct({
   id: ExtensionId,
   key: Schema.optionalKey(TrimmedNonEmptyString),
