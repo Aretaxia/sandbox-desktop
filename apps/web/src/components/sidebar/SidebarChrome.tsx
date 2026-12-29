@@ -17,7 +17,7 @@ import { T, useGT, Var } from "gt-react";
 import { memo, startTransition } from "react";
 import { useLocation, useNavigate } from "@tanstack/react-router";
 
-import { resolveExtensionKind } from "@t3tools/contracts";
+import { resolveExtensionKind } from "@t3tools/contracts/extensions";
 import { openCommandPalette } from "../../commandPaletteBus";
 import {
   activateWorkspaceTab,

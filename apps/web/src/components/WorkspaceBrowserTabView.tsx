@@ -1,5 +1,6 @@
 import { runAtomCommand } from "@t3tools/client-runtime/state/runtime";
-import { ThreadId, type ScopedThreadRef } from "@t3tools/contracts";
+import { ThreadId } from "@t3tools/contracts/baseSchemas";
+import type { ScopedThreadRef } from "@t3tools/contracts/environment";
 import { T, useGT } from "gt-react";
 import {
   ArrowRightIcon,
@@ -249,14 +250,14 @@ function WorkspaceBrowserTabSurface({
 
   return (
     <div className="flex h-full min-h-0 flex-1 flex-col overflow-hidden">
-      <div className="flex h-8 shrink-0 items-center justify-between gap-2 border-b border-border/60 bg-background/95 px-2.5">
+      <div className="drag-region flex h-[var(--workspace-topbar-height)] shrink-0 items-center justify-between gap-2 border-b border-border/60 bg-background/95 px-2.5 wco:pr-(--workspace-native-controls-inset)">
         <div className="flex min-w-0 items-center gap-2">
           <SiteFaviconBadge url={liveUrl ?? tab.url} title={liveTitle ?? tab.title} size="row" />
           <span className="truncate text-xs font-medium text-foreground">
             {liveTitle ?? tab.title}
           </span>
         </div>
-        <div className="flex shrink-0 items-center gap-1">
+        <div className="flex shrink-0 items-center gap-1 [-webkit-app-region:no-drag]">
           {(liveUrl ?? tab.url) ? (
             <SharedTooltipTrigger
               render={
