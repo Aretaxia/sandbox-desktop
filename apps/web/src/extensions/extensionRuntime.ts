@@ -171,6 +171,17 @@ export interface SandboxExtensionActions {
   readonly register: (action: ExtensionAppAction) => () => void;
 }
 
+export interface AppCustomizationSession {
+  readonly extensionId: string;
+  readonly appLabel: string;
+  readonly environmentId: string;
+  readonly threadId: string;
+  readonly request: string;
+  readonly startedAt: number;
+  readonly panelOpen: boolean;
+  readonly dismissedOverlay: boolean;
+}
+
 export interface SandboxExtensionSdk {
   readonly extensionId: string;
   readonly React: typeof React;
@@ -282,6 +293,8 @@ const listeners = new Set<() => void>();
 const modeListeners = new Set<() => void>();
 const slotListeners = new Set<() => void>();
 const scopeListeners = new Set<(scope: ExtensionWorkspaceScope) => void>();
+const customizationListeners = new Set<() => void>();
+let activeCustomizations: ReadonlyMap<string, AppCustomizationSession> = new Map();
 const modeHandoffs = new Map<WorkspaceModeId, unknown>();
 let cachedSlotsRef: ReadonlyArray<LoadedSlotEntry> = state.slots;
 const slotQueryCache = new Map<string, ReadonlyArray<LoadedSlotEntry>>();
@@ -315,6 +328,15 @@ let hostOpenAgentImpl:
     }) => Promise<void>)
   | null = null;
 let hostRollbackExtensionImpl: ((extensionId: string) => Promise<void>) | null = null;
+let hostCustomizeExtensionImpl:
+  | ((input: {
+      readonly extensionId: string;
+      readonly appLabel: string;
+      readonly request: string;
+      readonly prompt: string;
+      readonly context?: Record<string, unknown> | undefined;
+    }) => Promise<void>)
+  | null = null;
 
 function notifyAll() {
   for (const listener of listeners) {
@@ -354,6 +376,13 @@ export function configureExtensionHostCallbacks(callbacks: {
     readonly context?: Record<string, unknown> | undefined;
   }) => Promise<void>;
   readonly rollbackExtension?: (extensionId: string) => Promise<void>;
+  readonly customizeExtensionInPlace?: (input: {
+    readonly extensionId: string;
+    readonly appLabel: string;
+    readonly request: string;
+    readonly prompt: string;
+    readonly context?: Record<string, unknown> | undefined;
+  }) => Promise<void>;
 }) {
   hostFetchImpl = callbacks.fetchExtensionApi;
   hostNavigateImpl = callbacks.navigate;
@@ -362,6 +391,7 @@ export function configureExtensionHostCallbacks(callbacks: {
   hostStorageSetImpl = callbacks.storageSet ?? null;
   hostOpenAgentImpl = callbacks.openAgentWithContext ?? null;
   hostRollbackExtensionImpl = callbacks.rollbackExtension ?? null;
+  hostCustomizeExtensionImpl = callbacks.customizeExtensionInPlace ?? null;
 }
 
 export async function readExtensionAgentContext(
@@ -393,6 +423,92 @@ export async function openExtensionAgentFromHost(input: {
     prompt: input.prompt,
     context: liveContext || input.context ? { ...liveContext, ...input.context } : undefined,
   });
+}
+
+export async function customizeExtensionFromHost(input: {
+  readonly extensionId: string;
+  readonly appLabel: string;
+  readonly request: string;
+  readonly prompt: string;
+  readonly context?: Record<string, unknown>;
+}): Promise<void> {
+  if (!hostCustomizeExtensionImpl) {
+    return openExtensionAgentFromHost({
+      extensionId: input.extensionId,
+      prompt: input.prompt,
+      ...(input.context ? { context: input.context } : {}),
+    });
+  }
+  const liveContext = await readExtensionAgentContext(input.extensionId).catch(() => undefined);
+  await hostCustomizeExtensionImpl({
+    extensionId: input.extensionId,
+    appLabel: input.appLabel,
+    request: input.request,
+    prompt: input.prompt,
+    context: liveContext || input.context ? { ...liveContext, ...input.context } : undefined,
+  });
+}
+
+function notifyCustomizationListeners() {
+  for (const listener of customizationListeners) {
+    listener();
+  }
+}
+
+export function getAppCustomization(extensionId: string): AppCustomizationSession | null {
+  return activeCustomizations.get(extensionId) ?? null;
+}
+
+export function setAppCustomizationSession(session: AppCustomizationSession): void {
+  const next = new Map(activeCustomizations);
+  next.set(session.extensionId, session);
+  activeCustomizations = next;
+  notifyCustomizationListeners();
+}
+
+export function setAppCustomizationPanelOpen(extensionId: string, panelOpen: boolean): void {
+  const existing = activeCustomizations.get(extensionId);
+  if (!existing || existing.panelOpen === panelOpen) return;
+  const next = new Map(activeCustomizations);
+  next.set(extensionId, { ...existing, panelOpen });
+  activeCustomizations = next;
+  notifyCustomizationListeners();
+}
+
+export function dismissAppCustomizationOverlay(extensionId: string): void {
+  const existing = activeCustomizations.get(extensionId);
+  if (!existing || existing.dismissedOverlay) return;
+  const next = new Map(activeCustomizations);
+  next.set(extensionId, { ...existing, dismissedOverlay: true });
+  activeCustomizations = next;
+  notifyCustomizationListeners();
+}
+
+export function clearAppCustomization(extensionId: string): void {
+  if (!activeCustomizations.has(extensionId)) return;
+  const next = new Map(activeCustomizations);
+  next.delete(extensionId);
+  activeCustomizations = next;
+  notifyCustomizationListeners();
+}
+
+export function subscribeAppCustomizations(listener: () => void): () => void {
+  customizationListeners.add(listener);
+  return () => {
+    customizationListeners.delete(listener);
+  };
+}
+
+export function useAppCustomization(
+  extensionId: string | undefined,
+): AppCustomizationSession | null {
+  const all = useSyncExternalStore(
+    subscribeAppCustomizations,
+    () => activeCustomizations,
+    () => activeCustomizations,
+  );
+  if (!extensionId) return null;
+  return all.get(extensionId) ?? null;
 }
 
 export function openStandaloneAppWindow(extensionId: string, title?: string): void {

@@ -1,7 +1,14 @@
 import { thrownErrorMessage } from "@t3tools/client-runtime/errors";
-import { scopeProjectRef } from "@t3tools/client-runtime/environment";
+import { scopeProjectRef, scopeThreadRef } from "@t3tools/client-runtime/environment";
 import { squashAtomCommandFailure } from "@t3tools/client-runtime/state/runtime";
-import type { AppActionSummary, ExtensionId, InstalledExtension } from "@t3tools/contracts";
+import {
+  DEFAULT_SERVER_SETTINGS,
+  type AppActionSummary,
+  type EnvironmentId,
+  type ExtensionId,
+  type InstalledExtension,
+  type ThreadId,
+} from "@t3tools/contracts";
 import { useNavigate } from "@tanstack/react-router";
 import { AsyncResult } from "effect/reactivity";
 import { useGT, useMessages } from "gt-react";
@@ -11,19 +18,25 @@ import { extensionCredentials, extensionEndpointUrl } from "./extensionFetch";
 import { toastManager } from "../components/ui/toast";
 import { useNewThreadHandler } from "../hooks/useHandleNewThread";
 import { useScratchProject } from "../hooks/useScratchProject";
-import { randomUUID } from "../lib/utils";
+import { newMessageId, newThreadId, randomUUID } from "../lib/utils";
+import { resolveProjectDefaultProviderModelSelection } from "../providerInstances";
 import { appAtomRegistry } from "../rpc/atomRegistry";
-import { readProjects } from "../state/entities";
+import { readProjects, readThreadShell } from "../state/entities";
 import { readConnectedEnvironmentIds, usePrimaryEnvironmentId } from "../state/environments";
 import { useEnvironmentQuery } from "../state/query";
-import { serverEnvironment } from "../state/server";
+import { environmentServerConfigsAtom, serverEnvironment } from "../state/server";
 import { readPreparedConnection } from "../state/session";
+import { threadEnvironment } from "../state/threads";
 import { useAtomCommand } from "../state/use-atom-command";
+import { useOrchestrationCommand } from "../state/use-orchestration-command";
+import { DEFAULT_INTERACTION_MODE, DEFAULT_RUNTIME_MODE } from "../types";
 import { activateInstalledExtension } from "./extensionLoader";
 import {
   configureExtensionHostCallbacks,
+  getAppCustomization,
   invokeAppAction,
   listRegisteredAppActions,
+  setAppCustomizationSession,
   setExtensionActivationError,
   setInstalledExtensionsSnapshot,
   setWorkspaceMode,
@@ -81,6 +94,12 @@ export function ExtensionHostCoordinator() {
     reportFailure: false,
   });
   const appActionsRespondCmd = useAtomCommand(serverEnvironment.appActionsRespond, {
+    reportFailure: false,
+  });
+  const createThreadCmd = useOrchestrationCommand(threadEnvironment.create, {
+    reportFailure: false,
+  });
+  const startThreadTurnCmd = useOrchestrationCommand(threadEnvironment.startTurn, {
     reportFailure: false,
   });
   const [appActionsClientId] = useState(() => `web-${randomUUID()}`);
@@ -186,8 +205,117 @@ export function ExtensionHostCoordinator() {
           });
         }
       },
+      customizeExtensionInPlace: async ({ extensionId, appLabel, request, prompt, context }) => {
+        const contextBlock = context
+          ? `\n\n[Active Sandbox App Context (${extensionId})]\n${JSON.stringify(context, null, 2)}`
+          : `\n\n[Active Sandbox App: ${extensionId}]`;
+        const fullPrompt = `${prompt}${contextBlock}`;
+
+        const existing = getAppCustomization(extensionId);
+        let targetEnvironmentId: EnvironmentId | null = null;
+        let targetThreadId: ThreadId | null = null;
+
+        if (existing) {
+          const existingShell = readThreadShell(
+            scopeThreadRef(existing.environmentId as EnvironmentId, existing.threadId as ThreadId),
+          );
+          if (existingShell) {
+            targetEnvironmentId = existing.environmentId as EnvironmentId;
+            targetThreadId = existing.threadId as ThreadId;
+          }
+        }
+
+        if (!targetEnvironmentId || !targetThreadId) {
+          let targetProject = null as ReturnType<typeof readProjects>[number] | null;
+          const scratchEnvId = scratchEnvironmentId(primaryEnvironmentId);
+          if (scratchEnvId) {
+            const scratchProject = await openScratchProject(scratchEnvId);
+            if (scratchProject) {
+              targetProject = scratchProject;
+            }
+          }
+          if (!targetProject) {
+            const activeProjects = readProjects().filter((p) => p.archivedAt == null);
+            const connectedIds = readConnectedEnvironmentIds();
+            targetProject =
+              activeProjects.find((p) => connectedIds.includes(p.environmentId)) ??
+              activeProjects[0] ??
+              null;
+          }
+          if (!targetProject) {
+            throw new Error(gt`No project available to run customization.`);
+          }
+
+          const envConfigs = appAtomRegistry.get(environmentServerConfigsAtom);
+          const envConfig = envConfigs.get(targetProject.environmentId);
+          const modelSelection = resolveProjectDefaultProviderModelSelection(
+            envConfig?.providers ?? [],
+            envConfig?.settings ?? DEFAULT_SERVER_SETTINGS,
+            targetProject.id,
+          );
+          if (!modelSelection) {
+            throw new Error(gt`No AI provider is configured yet.`);
+          }
+          const threadId = newThreadId();
+          const createResult = await createThreadCmd({
+            environmentId: targetProject.environmentId,
+            input: {
+              threadId,
+              projectId: targetProject.id,
+              title: gt`Customize ${{ app: appLabel }}`,
+              modelSelection,
+              runtimeMode: DEFAULT_RUNTIME_MODE,
+              interactionMode: DEFAULT_INTERACTION_MODE,
+              branch: null,
+              worktreePath: null,
+            },
+          });
+          if (createResult._tag !== "Success") {
+            const failure = squashAtomCommandFailure(createResult);
+            throw new Error(
+              thrownErrorMessage(failure, formatMessage) ?? gt`Could not start customization.`,
+            );
+          }
+          targetEnvironmentId = targetProject.environmentId;
+          targetThreadId = threadId;
+        }
+
+        const turnResult = await startThreadTurnCmd({
+          environmentId: targetEnvironmentId,
+          input: {
+            threadId: targetThreadId,
+            message: {
+              messageId: newMessageId(),
+              role: "user",
+              text: fullPrompt,
+              attachments: [],
+            },
+            runtimeMode: DEFAULT_RUNTIME_MODE,
+            interactionMode: DEFAULT_INTERACTION_MODE,
+            dispatchMode: "queue",
+          },
+        });
+        if (turnResult._tag !== "Success") {
+          const failure = squashAtomCommandFailure(turnResult);
+          throw new Error(
+            thrownErrorMessage(failure, formatMessage) ?? gt`Could not send customization request.`,
+          );
+        }
+
+        setAppCustomizationSession({
+          extensionId,
+          appLabel,
+          environmentId: targetEnvironmentId,
+          threadId: targetThreadId,
+          request,
+          startedAt: Date.now(),
+          panelOpen: existing?.panelOpen ?? false,
+          dismissedOverlay: false,
+        });
+      },
     });
   }, [
+    createThreadCmd,
     formatMessage,
     gt,
     handleNewThread,
@@ -196,6 +324,7 @@ export function ExtensionHostCoordinator() {
     primaryEnvironmentId,
     rollbackCmd,
     scratchEnvironmentId,
+    startThreadTurnCmd,
     storageGetCmd,
     storageSetCmd,
   ]);

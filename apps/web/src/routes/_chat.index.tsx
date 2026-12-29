@@ -13,15 +13,21 @@ import { Button } from "../components/ui/button";
 import { HostedEmptyState } from "../components/HostedEmptyState";
 import { SandboxHome } from "../components/home/SandboxHome";
 import { AppCanvasControls } from "../components/AppCanvasControls";
+import { AppCustomizationOverlay } from "../components/AppCustomizationOverlay";
+import ChatView from "../components/ChatView";
 import { WorkspaceBrowserTabView } from "../components/WorkspaceBrowserTabView";
 import { useWorkspaceTabsStore, type WorkspaceTab } from "../workspaceTabsStore";
 import { ExtensionSlot, useExtensionSlotEntries } from "../extensions/ExtensionSlot";
 import { useStandaloneAppTarget } from "../extensions/standaloneApp";
 import {
+  setAppCustomizationPanelOpen,
   setWorkspaceMode,
+  useAppCustomization,
   useExtensionsRegistryState,
   useWorkspaceMode,
 } from "../extensions/extensionRuntime";
+import type { EnvironmentId, ThreadId } from "@t3tools/contracts";
+import { XIcon } from "lucide-react";
 import { usePrimarySettings } from "../hooks/useSettings";
 import { Empty, EmptyDescription, EmptyHeader, EmptyTitle } from "../components/ui/empty";
 import { SidebarInset } from "../components/ui/sidebar";
@@ -69,9 +75,13 @@ function ChatIndexRouteView() {
   }, [standaloneExtension, standaloneTarget?.standalone]);
   const mainCanvasSlots = useExtensionSlotEntries("main-canvas", workspaceMode);
   const sidebarSlots = useExtensionSlotEntries("sidebar", workspaceMode);
+  const activeCanvasExtensionId =
+    workspaceMode !== "code" ? mainCanvasSlots[0]?.extensionId : undefined;
+  const customizationSession = useAppCustomization(activeCanvasExtensionId);
   const gt = useGT();
   const router = useRouter();
   const [appBrowserSplitOpen, setAppBrowserSplitOpen] = useState(false);
+  const [chatPanelWidth, setChatPanelWidth] = useState(440);
   const workspaceTabs = useWorkspaceTabsStore((state) => state.tabs);
   const splitBrowserTab: WorkspaceTab = workspaceTabs.find(
     (tab) => tab.kind === "browser" && !tab.sleeping,
@@ -150,16 +160,73 @@ function ChatIndexRouteView() {
         <SidebarInset className="flex h-dvh min-h-0 flex-row overflow-hidden overscroll-y-none">
           <div className="relative min-h-0 min-w-0 flex-1 overflow-hidden">
             <ExtensionSlot kind="main-canvas" slotId={workspaceMode} />
+            {customizationSession ? (
+              <AppCustomizationOverlay session={customizationSession} />
+            ) : null}
             {sidebarSlots.length === 0 ? (
               <AppCanvasControls
                 extension={activeExt}
                 appLabel={appLabel}
-                browserOpen={appBrowserSplitOpen}
-                onToggleBrowser={() => setAppBrowserSplitOpen((open) => !open)}
+                browserOpen={appBrowserSplitOpen && !customizationSession?.panelOpen}
+                onToggleBrowser={() => {
+                  if (customizationSession?.panelOpen) {
+                    setAppCustomizationPanelOpen(customizationSession.extensionId, false);
+                  }
+                  setAppBrowserSplitOpen((open) => !open);
+                }}
               />
             ) : null}
           </div>
-          {appBrowserSplitOpen ? (
+          {customizationSession?.panelOpen ? (
+            <div
+              className="relative flex min-h-0 max-w-[55%] shrink-0 flex-col overflow-hidden border-l border-border/70 bg-background"
+              style={{ width: chatPanelWidth }}
+            >
+              <div
+                role="separator"
+                aria-orientation="vertical"
+                aria-label={gt`Resize chat panel`}
+                className="absolute inset-y-0 left-0 z-20 w-1.5 cursor-col-resize hover:bg-primary/25"
+                onPointerDown={(event) => {
+                  event.preventDefault();
+                  const startX = event.clientX;
+                  const startWidth = chatPanelWidth;
+                  const onMove = (moveEvent: PointerEvent) => {
+                    const nextWidth = Math.min(
+                      680,
+                      Math.max(320, startWidth + (startX - moveEvent.clientX)),
+                    );
+                    setChatPanelWidth(nextWidth);
+                  };
+                  const onUp = () => {
+                    window.removeEventListener("pointermove", onMove);
+                    window.removeEventListener("pointerup", onUp);
+                  };
+                  window.addEventListener("pointermove", onMove);
+                  window.addEventListener("pointerup", onUp);
+                }}
+              />
+              <Button
+                type="button"
+                size="icon-xs"
+                variant="ghost"
+                aria-label={gt`Close chat panel`}
+                className="absolute right-2.5 top-2 z-20"
+                onClick={() =>
+                  setAppCustomizationPanelOpen(customizationSession.extensionId, false)
+                }
+              >
+                <XIcon className="size-3.5" />
+              </Button>
+              <div className="min-h-0 flex-1 overflow-hidden">
+                <ChatView
+                  environmentId={customizationSession.environmentId as EnvironmentId}
+                  threadId={customizationSession.threadId as ThreadId}
+                  routeKind="server"
+                />
+              </div>
+            </div>
+          ) : appBrowserSplitOpen ? (
             <div className="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden border-l border-border/70">
               <WorkspaceBrowserTabView tab={splitBrowserTab} />
             </div>

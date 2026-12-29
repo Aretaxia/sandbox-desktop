@@ -3,6 +3,7 @@ import {
   AppWindowIcon,
   ExternalLinkIcon,
   HomeIcon,
+  MessageSquareIcon,
   PanelRightIcon,
   RotateCcwIcon,
   SendIcon,
@@ -13,10 +14,12 @@ import { type FormEvent, type KeyboardEvent, useState } from "react";
 
 import { isElectron } from "../env";
 import {
-  openExtensionAgentFromHost,
+  customizeExtensionFromHost,
   openStandaloneAppWindow,
   rollbackExtensionFromHost,
+  setAppCustomizationPanelOpen,
   setWorkspaceMode,
+  useAppCustomization,
 } from "../extensions/extensionRuntime";
 import { Button } from "./ui/button";
 import { Popover, PopoverPopup, PopoverTrigger } from "./ui/popover";
@@ -40,6 +43,7 @@ export function AppCanvasControls({
   const [submitting, setSubmitting] = useState(false);
   const [reverting, setReverting] = useState(false);
   const [feedback, setFeedback] = useState<string | null>(null);
+  const customizationSession = useAppCustomization(extension?.manifest.id);
   const canAddToDock =
     isElectron &&
     window.desktopBridge?.getClientPlatform?.() === "darwin" &&
@@ -90,12 +94,16 @@ export function AppCanvasControls({
     setSubmitting(true);
     setFeedback(null);
     try {
-      await openExtensionAgentFromHost({
+      await customizeExtensionFromHost({
         extensionId: extension.manifest.id,
-        prompt: `Customize the installed "${extension.manifest.name}" (${extension.manifest.id}) Sandbox app safely so it can be reverted if needed. Register core user-facing verbs (read/write/export) via top-level \`sdk.actions?.register(...)\` (set \`readOnly: true\` on safe queries and \`confirm\` on destructive actions). Rebuild and verify it compiles cleanly before finishing. Request: ${trimmed}`,
+        appLabel,
+        request: trimmed,
+        prompt: `${trimmed}\n\n(Customize "${extension.manifest.name}" / ${extension.manifest.id} safely, rebuild, and verify it compiles cleanly.)`,
       });
       setRequestText("");
       setPopoverOpen(false);
+    } catch (cause) {
+      setFeedback(cause instanceof Error ? cause.message : gt`Could not start customization.`);
     } finally {
       setSubmitting(false);
     }
@@ -149,16 +157,35 @@ export function AppCanvasControls({
                 />
                 {feedback ? <p className="text-2xs text-muted-foreground">{feedback}</p> : null}
                 <div className="flex items-center justify-between gap-1.5">
-                  <Button
-                    type="button"
-                    size="xs"
-                    variant="ghost"
-                    disabled={reverting}
-                    onClick={() => void handleRevert()}
-                  >
-                    <RotateCcwIcon className="size-3" />
-                    {reverting ? <T>Restoring...</T> : <T>Revert last change</T>}
-                  </Button>
+                  <div className="flex items-center gap-1">
+                    <Button
+                      type="button"
+                      size="xs"
+                      variant="ghost"
+                      disabled={reverting}
+                      onClick={() => void handleRevert()}
+                    >
+                      <RotateCcwIcon className="size-3" />
+                      {reverting ? <T>Restoring...</T> : <T>Revert last change</T>}
+                    </Button>
+                    {customizationSession ? (
+                      <Button
+                        type="button"
+                        size="xs"
+                        variant="ghost"
+                        onClick={() => {
+                          setAppCustomizationPanelOpen(
+                            extension.manifest.id,
+                            !customizationSession.panelOpen,
+                          );
+                          setPopoverOpen(false);
+                        }}
+                      >
+                        <MessageSquareIcon className="size-3" />
+                        <T>View in chat</T>
+                      </Button>
+                    ) : null}
+                  </div>
                   <Button type="submit" size="xs" disabled={!requestText.trim() || submitting}>
                     <SendIcon className="size-3" />
                     <T>Send</T>
@@ -167,6 +194,30 @@ export function AppCanvasControls({
               </form>
             </PopoverPopup>
           </Popover>
+        ) : null}
+
+        {extension && customizationSession ? (
+          <SharedTooltipTrigger
+            render={
+              <Button
+                type="button"
+                size="icon-xs"
+                variant={customizationSession.panelOpen ? "secondary" : "ghost"}
+                aria-label={customizationSession.panelOpen ? gt`Hide agent chat` : gt`View in chat`}
+                aria-pressed={customizationSession.panelOpen}
+                onClick={() =>
+                  setAppCustomizationPanelOpen(
+                    extension.manifest.id,
+                    !customizationSession.panelOpen,
+                  )
+                }
+              />
+            }
+            label={customizationSession.panelOpen ? gt`Hide chat` : gt`View in chat`}
+            side="bottom"
+          >
+            <MessageSquareIcon className="size-3.5" />
+          </SharedTooltipTrigger>
         ) : null}
 
         {extension && canAddToDock ? (
