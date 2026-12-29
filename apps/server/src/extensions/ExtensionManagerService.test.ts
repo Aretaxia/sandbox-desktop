@@ -11,6 +11,7 @@ import * as Scope from "effect/Scope";
 import { HttpClient, HttpClientResponse } from "effect/http";
 
 import * as ServerConfig from "../config.ts";
+import { resolveUnpackedEsbuildCandidates } from "./extensionBundler.ts";
 import { loadExtensionCatalog } from "./extensionCatalog.ts";
 import * as ExtensionManagerService from "./ExtensionManagerService.ts";
 
@@ -390,5 +391,102 @@ export default {
           }),
         );
       }).pipe(Effect.provide(NodeServices.layer)),
+  );
+
+  it.effect("resolves unpacked esbuild candidates for Windows server.asar and Unix app.asar", () =>
+    Effect.gen(function* () {
+      const path = yield* Path.Path;
+      const winCandidates = resolveUnpackedEsbuildCandidates({
+        path,
+        platform: "win32",
+        arch: "x64",
+        resourcesPath: "C:\\Apps\\t3code\\resources",
+        modulePath: "C:\\Apps\\t3code\\resources\\server.asar\\apps\\server\\dist\\bin.mjs",
+      }).map((candidate) => candidate.replaceAll("\\", "/"));
+
+      expect(winCandidates[0]).toContain(
+        "server.asar.unpacked/node_modules/@esbuild/win32-x64/esbuild.exe",
+      );
+
+      const macCandidates = resolveUnpackedEsbuildCandidates({
+        path,
+        platform: "darwin",
+        arch: "arm64",
+        resourcesPath: "/Applications/T3 Code.app/Contents/Resources",
+        modulePath:
+          "/Applications/T3 Code.app/Contents/Resources/app.asar/apps/server/dist/bin.mjs",
+      }).map((candidate) => candidate.replaceAll("\\", "/"));
+
+      expect(macCandidates).toContain(
+        "/Applications/T3 Code.app/Contents/Resources/app.asar.unpacked/node_modules/@esbuild/darwin-arm64/bin/esbuild",
+      );
+    }).pipe(Effect.provide(NodeServices.layer)),
+  );
+
+  it.effect(
+    "keeps the live extension intact when editFile fails to compile and supports full React shims",
+    () =>
+      withExtensionManager(
+        Effect.gen(function* () {
+          const fs = yield* FileSystem.FileSystem;
+          const path = yield* Path.Path;
+          const manager = yield* ExtensionManagerService.ExtensionManagerService;
+
+          const extSrc = yield* fs.makeTempDirectoryScoped({ prefix: "ext-safe-edit-" });
+          yield* fs.makeDirectory(path.join(extSrc, "src"), { recursive: true });
+          yield* fs.writeFileString(
+            path.join(extSrc, "sandbox-extension.json"),
+            JSON.stringify({
+              id: "community.safe-edit",
+              name: "Safe Edit",
+              version: "1.0.0",
+              description: "Tests atomic edit-compile-swap and React shims.",
+              permissions: ["ui.slots"],
+              slots: [{ kind: "workspace-mode", id: "safe-edit", label: "Safe Edit" }],
+              entry: { source: "src/ui.tsx", ui: "dist/ui.mjs" },
+            }),
+          );
+          yield* fs.writeFileString(
+            path.join(extSrc, "src", "ui.tsx"),
+            `import { createContext, memo, useContext, useId, useLayoutEffect, useReducer } from "react";
+const Ctx = createContext(0);
+export default {
+  id: "community.safe-edit",
+  activate() {
+    void [Ctx, memo, useContext, useId, useLayoutEffect, useReducer];
+  },
+};
+`,
+          );
+
+          yield* manager.install({ source: { kind: "local", path: extSrc } });
+
+          const failed = yield* manager
+            .editFile({
+              id: "community.safe-edit" as ExtensionId,
+              relativePath: "src/ui.tsx",
+              content: "export default {{{ broken syntax",
+              reason: "Broken edit",
+            })
+            .pipe(Effect.result);
+
+          expect(Result.isFailure(failed)).toBe(true);
+          if (Result.isFailure(failed)) {
+            expect(failed.failure.reason).toBe("build_failed");
+          }
+
+          const currentSource = yield* manager.readFile({
+            id: "community.safe-edit" as ExtensionId,
+            relativePath: "src/ui.tsx",
+          });
+          expect(currentSource).toContain("createContext");
+          expect(currentSource).not.toContain("broken syntax");
+
+          const snapshots = yield* manager.listSnapshots({
+            id: "community.safe-edit" as ExtensionId,
+          });
+          expect(snapshots).toHaveLength(0);
+        }),
+      ),
   );
 });

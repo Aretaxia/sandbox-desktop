@@ -627,6 +627,27 @@ if (!result.ok) throw new Error(result.error);
 result.value.destroy();
 `;
 
+const WINDOWS_PRIMARY_ESBUILD_PROBE_SOURCE = `
+const { writeFileSync } = await import("node:fs");
+const { join } = await import("node:path");
+const { pathToFileURL } = await import("node:url");
+const esbuildEntry = process.argv[1];
+const probeRoot = process.argv[2];
+const entryFile = join(probeRoot, "probe.tsx");
+const outFile = join(probeRoot, "probe.mjs");
+writeFileSync(entryFile, "export const Probe = () => <span>ok</span>;\\n");
+const esbuild = await import(pathToFileURL(esbuildEntry).href);
+await esbuild.build({
+  entryPoints: [entryFile],
+  outfile: outFile,
+  bundle: true,
+  format: "esm",
+  platform: "browser",
+  jsx: "automatic",
+  logLevel: "silent",
+});
+`;
+
 export class ExternalizedBundleError extends Schema.TaggedError<ExternalizedBundleError>()(
   "ExternalizedBundleError",
   { sentinel: Schema.String, inlinedPackageCount: Schema.Number },
@@ -3453,9 +3474,97 @@ export const verifyWindowsPrimaryFffNativeLoad = Effect.fn(
   );
 });
 
+export const verifyWindowsPrimaryEsbuildProbe = Effect.fn(
+  "desktopArtifact.verifyWindowsPrimaryEsbuildProbe",
+)(function* (input: {
+  readonly packagedAppDir: string;
+  readonly asarPath: string;
+  readonly appExecutableName: string;
+  readonly targetArch: typeof BuildArch.Type;
+  readonly verbose: boolean;
+}) {
+  const hostPlatform = yield* HostProcess.Platform;
+  const hostArchitecture = yield* HostProcess.Architecture;
+  const fs = yield* FileSystem.FileSystem;
+  const path = yield* Path.Path;
+  const executablePath = path.join(input.packagedAppDir, input.appExecutableName);
+  const unpackedEsbuildBinary = path.join(
+    `${input.asarPath}.unpacked`,
+    "node_modules",
+    `@esbuild/win32-${input.targetArch}`,
+    "esbuild.exe",
+  );
+  const binaryStat = yield* fs.stat(unpackedEsbuildBinary).pipe(Effect.orElseSucceed(() => null));
+  if (binaryStat?.type !== "File") {
+    return yield* new WindowsPrimaryNativeProbeError({
+      executablePath,
+      exitCode: -1,
+      output: `Missing unpacked esbuild binary at ${unpackedEsbuildBinary}.`,
+    });
+  }
+  if (hostPlatform !== "win32" || hostArchitecture !== input.targetArch) return;
+
+  const probeRoot = yield* fs.makeTempDirectoryScoped({
+    prefix: "t3code-windows-primary-esbuild-probe-",
+  });
+  const esbuildEntryPath = path.join(input.asarPath, "node_modules/esbuild/lib/main.js");
+  const probeEnv = { ...process.env };
+  delete probeEnv.ELECTRON_NO_ASAR;
+  delete probeEnv.NODE_OPTIONS;
+
+  yield* runCommand(
+    ChildProcess.make(
+      executablePath,
+      [
+        "--no-global-search-paths",
+        "--input-type=module",
+        "--eval",
+        WINDOWS_PRIMARY_ESBUILD_PROBE_SOURCE,
+        esbuildEntryPath,
+        probeRoot,
+      ],
+      {
+        cwd: input.packagedAppDir,
+        stdout: "pipe",
+        stderr: "pipe",
+        env: {
+          ...probeEnv,
+          ELECTRON_RUN_AS_NODE: "1",
+          ESBUILD_BINARY_PATH: unpackedEsbuildBinary,
+          NODE_PATH: "",
+        },
+      },
+    ),
+    {
+      label: "Windows primary esbuild compile probe",
+      verbose: input.verbose,
+    },
+  ).pipe(
+    Effect.timeout(WINDOWS_PRIMARY_NATIVE_PROBE_TIMEOUT),
+    Effect.catchTags({
+      TimeoutError: () =>
+        Effect.fail(
+          new WindowsPrimaryNativeProbeError({
+            executablePath,
+            exitCode: -1,
+            output: `The esbuild compile probe did not finish within ${Duration.toSeconds(WINDOWS_PRIMARY_NATIVE_PROBE_TIMEOUT)}s.`,
+          }),
+        ),
+      BuildCommandFailedError: (error) =>
+        Effect.fail(
+          new WindowsPrimaryNativeProbeError({
+            executablePath,
+            exitCode: error.exitCode,
+            output: `${error.stderrTail ?? ""}${error.stdoutTail ?? ""}`.trim(),
+          }),
+        ),
+    }),
+  );
+});
+
 /**
- * The fff probe needs a host of the target's platform and architecture; the
- * bundle self-check needs a Windows host. A cross build defers both to
+ * The fff and esbuild probes need a host of the target's platform and architecture;
+ * the bundle self-check needs a Windows host. A cross build defers them to
  * scripts/verify-windows-desktop-artifact.ts.
  */
 export const verifyWindowsPackagedRuntime = Effect.fn(
@@ -3469,6 +3578,7 @@ export const verifyWindowsPackagedRuntime = Effect.fn(
   const path = yield* Path.Path;
   const asarPath = path.join(input.packagedAppDir, "resources", WINDOWS_SERVER_ASAR_RESOURCE);
   yield* verifyWindowsPrimaryFffNativeLoad({ ...input, asarPath });
+  yield* verifyWindowsPrimaryEsbuildProbe({ ...input, asarPath });
   const hostPlatform = yield* HostProcess.Platform;
   if (hostPlatform !== "win32") {
     yield* Effect.log(
