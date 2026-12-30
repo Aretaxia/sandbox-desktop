@@ -97,9 +97,6 @@ export function ExtensionHostCoordinator() {
   const appActionsRespondCmd = useAtomCommand(serverEnvironment.appActionsRespond, {
     reportFailure: false,
   });
-  const createThreadCmd = useOrchestrationCommand(threadEnvironment.create, {
-    reportFailure: false,
-  });
   const startThreadTurnCmd = useOrchestrationCommand(threadEnvironment.startTurn, {
     reportFailure: false,
   });
@@ -215,6 +212,24 @@ export function ExtensionHostCoordinator() {
         const existing = getAppCustomization(extensionId);
         let targetEnvironmentId: EnvironmentId | null = null;
         let targetThreadId: ThreadId | null = null;
+        let bootstrap:
+          | {
+              readonly createThread: {
+                readonly projectId: ReturnType<typeof readProjects>[number]["id"];
+                readonly title: string;
+                readonly modelSelection: NonNullable<
+                  ReturnType<typeof resolveProjectDefaultProviderModelSelection>
+                >;
+                readonly runtimeMode: typeof DEFAULT_RUNTIME_MODE;
+                readonly interactionMode: typeof DEFAULT_INTERACTION_MODE;
+                readonly branch: null;
+                readonly worktreePath: null;
+                readonly createdAt: string;
+              };
+            }
+          | undefined;
+        let modelSelection: ReturnType<typeof resolveProjectDefaultProviderModelSelection> = null;
+        let createdAt: string | undefined;
 
         if (existing) {
           const existingShell = readThreadShell(
@@ -249,7 +264,7 @@ export function ExtensionHostCoordinator() {
 
           const envConfigs = appAtomRegistry.get(environmentServerConfigsAtom);
           const envConfig = envConfigs.get(targetProject.environmentId);
-          const modelSelection = resolveProjectDefaultProviderModelSelection(
+          modelSelection = resolveProjectDefaultProviderModelSelection(
             envConfig?.providers ?? [],
             envConfig?.settings ?? DEFAULT_SERVER_SETTINGS,
             targetProject.id,
@@ -257,11 +272,9 @@ export function ExtensionHostCoordinator() {
           if (!modelSelection) {
             throw new Error(gt`No AI provider is configured yet.`);
           }
-          const threadId = newThreadId();
-          const createResult = await createThreadCmd({
-            environmentId: targetProject.environmentId,
-            input: {
-              threadId,
+          createdAt = new Date().toISOString();
+          bootstrap = {
+            createThread: {
               projectId: targetProject.id,
               title: gt`Customize ${{ app: appLabel }}`,
               modelSelection,
@@ -269,16 +282,11 @@ export function ExtensionHostCoordinator() {
               interactionMode: DEFAULT_INTERACTION_MODE,
               branch: null,
               worktreePath: null,
+              createdAt,
             },
-          });
-          if (createResult._tag !== "Success") {
-            const failure = squashAtomCommandFailure(createResult);
-            throw new Error(
-              thrownErrorMessage(failure, formatMessage) ?? gt`Could not start customization.`,
-            );
-          }
+          };
           targetEnvironmentId = targetProject.environmentId;
-          targetThreadId = threadId;
+          targetThreadId = newThreadId();
         }
 
         const turnResult = await startThreadTurnCmd({
@@ -291,9 +299,10 @@ export function ExtensionHostCoordinator() {
               text: fullPrompt,
               attachments: [],
             },
+            ...(modelSelection ? { modelSelection } : {}),
             runtimeMode: DEFAULT_RUNTIME_MODE,
             interactionMode: DEFAULT_INTERACTION_MODE,
-            dispatchMode: "queue",
+            ...(bootstrap ? { bootstrap, createdAt } : { dispatchMode: "queue" }),
           },
         });
         if (turnResult._tag !== "Success") {
@@ -316,7 +325,6 @@ export function ExtensionHostCoordinator() {
       },
     });
   }, [
-    createThreadCmd,
     formatMessage,
     gt,
     handleNewThread,
