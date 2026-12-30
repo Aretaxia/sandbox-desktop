@@ -1,3 +1,4 @@
+import { formatExpiresInLabel } from "@t3tools/client-runtime/relative-time";
 import { thrownErrorMessage } from "@t3tools/client-runtime/errors";
 import { managedCapabilityDenial } from "@t3tools/client-runtime/contract-labels";
 import {
@@ -19,7 +20,6 @@ import { T, useGT, useMessages, Var } from "gt-react";
 import { useState } from "react";
 
 import { usePrimaryCloudLinkState } from "~/cloud/cloudLinkState";
-import { m as resolveMessage } from "~/i18n/messages";
 import { authEnvironment } from "~/state/auth";
 import { desktopNetworkAccessStateAtom } from "~/state/desktopNetworkAccess";
 import { usePrimaryEnvironment } from "~/state/environments";
@@ -29,7 +29,6 @@ import { useEnvironmentScope, useEnvironmentSessionState } from "~/state/session
 import { useAtomCommand } from "~/state/use-atom-command";
 import { useCopyToClipboard } from "../../hooks/useCopyToClipboard";
 import { useNowSecond } from "../../hooks/useNowSecond";
-import { formatExpiresInLabel } from "../../timestampFormat";
 import { ManagedControl } from "../ManagedPolicy";
 import { Button } from "../ui/button";
 import { QRCodeSvg } from "../ui/qr-code";
@@ -185,7 +184,7 @@ export function PairMobileCard() {
           title: gt`Could not create mobile pairing code`,
           description:
             error instanceof Error
-              ? (thrownErrorMessage(error, resolveMessage) ?? error.message)
+              ? (thrownErrorMessage(error, m) ?? error.message)
               : gt`An error occurred.`,
         }),
       );
@@ -210,7 +209,7 @@ export function PairMobileCard() {
           title: gt`Could not approve the device`,
           description:
             error instanceof Error
-              ? (thrownErrorMessage(error, resolveMessage) ?? error.message)
+              ? (thrownErrorMessage(error, m) ?? error.message)
               : gt`An error occurred.`,
         }),
       );
@@ -236,7 +235,7 @@ export function PairMobileCard() {
           title: gt`Could not deny the device`,
           description:
             error instanceof Error
-              ? (thrownErrorMessage(error, resolveMessage) ?? error.message)
+              ? (thrownErrorMessage(error, m) ?? error.message)
               : gt`An error occurred.`,
         }),
       );

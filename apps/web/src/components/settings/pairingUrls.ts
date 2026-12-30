@@ -1,7 +1,7 @@
 import type { AdvertisedEndpoint } from "@t3tools/contracts";
 import { setPairingTokenOnUrl } from "@t3tools/shared/remote";
 
-import { buildHostedPairingUrl } from "../../hostedPairing";
+import { configuredHostedAppUrl } from "../../hostedPairing";
 
 export const DEFAULT_SANDBOX_MOBILE_WEB_URL = "https://sandbox.aretaxia.com";
 const MAX_SANDBOX_MOBILE_ROUTES = 4;
@@ -129,13 +129,12 @@ export function resolveDesktopPairingUrl(endpointUrl: string, credential: string
 }
 
 export function resolveHostedPairingUrl(endpointUrl: string, credential: string): string | null {
-  const url = new URL(endpointUrl);
-  if (url.protocol !== "https:") {
+  const endpoint = new URL(endpointUrl);
+  if (endpoint.protocol !== "https:") {
     return null;
   }
 
-  return buildHostedPairingUrl({
-    host: endpointUrl,
-    token: credential,
-  });
+  const url = new URL("/pair", configuredHostedAppUrl());
+  url.searchParams.set("host", endpointUrl);
+  return setPairingTokenOnUrl(url, credential).toString();
 }
