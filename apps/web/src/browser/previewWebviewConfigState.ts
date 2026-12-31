@@ -1,6 +1,7 @@
-import { useAtomValue } from "@effect/atom-react";
+import { useAtomRefresh, useAtomValue } from "@effect/atom-react";
 import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
 import type { DesktopPreviewBridge, DesktopPreviewWebviewConfig } from "@t3tools/contracts/ipc";
+import * as Cause from "effect/Cause";
 import * as Effect from "effect/Effect";
 import * as Schema from "effect/Schema";
 import * as AsyncResult from "effect/reactivity/AsyncResult";
@@ -96,10 +97,33 @@ const previewWebviewConfigAtom = Atom.family((key: string) => {
   );
 });
 
+export type PreviewWebviewConfigState =
+  | { readonly status: "loading"; readonly retry: () => void }
+  | {
+      readonly status: "ready";
+      readonly config: DesktopPreviewWebviewConfig;
+      readonly retry: () => void;
+    }
+  | { readonly status: "error"; readonly message: string; readonly retry: () => void };
+
 export function usePreviewWebviewConfig(
   environmentId: EnvironmentId,
   profileId?: string,
-): DesktopPreviewWebviewConfig | null {
-  const result = useAtomValue(previewWebviewConfigAtom(configKey(environmentId, profileId)));
-  return AsyncResult.getOrElse(result, () => null);
+): PreviewWebviewConfigState {
+  const atom = previewWebviewConfigAtom(configKey(environmentId, profileId));
+  const result = useAtomValue(atom);
+  const retry = useAtomRefresh(atom);
+  if (AsyncResult.isSuccess(result)) {
+    return { status: "ready", config: result.value, retry };
+  }
+  if (AsyncResult.isFailure(result)) {
+    const previous = AsyncResult.getOrElse(result, () => null);
+    if (previous !== null) {
+      return { status: "ready", config: previous, retry };
+    }
+    const squashed = Cause.squash(result.cause);
+    const message = squashed instanceof Error ? squashed.message : String(squashed);
+    return { status: "error", message, retry };
+  }
+  return { status: "loading", retry };
 }

@@ -274,6 +274,7 @@ export function applyPreviewServerSnapshot(
     const existing = current.sessions[snapshot.tabId];
     if (existing && existing.updatedAt > snapshot.updatedAt) return current;
     const recentlySeenUrls = rememberSnapshotUrl(current.recentlySeenUrls, snapshot);
+    const serverEpoch = current.serverEpoch ?? snapshot.serverEpoch ?? null;
     return {
       ...current,
       snapshot,
@@ -281,6 +282,7 @@ export function applyPreviewServerSnapshot(
       activeTabId: snapshot.tabId,
       desktopOverlay: current.desktopByTabId[snapshot.tabId] ?? null,
       recentlySeenUrls,
+      serverEpoch,
     };
   });
 }
@@ -298,6 +300,7 @@ export function updatePreviewServerSnapshot(
     const activeTabId =
       current.activeTabId && sessions[current.activeTabId] ? current.activeTabId : snapshot.tabId;
     const activeSnapshot = sessions[activeTabId] ?? snapshot;
+    const serverEpoch = current.serverEpoch ?? snapshot.serverEpoch ?? null;
     return {
       ...current,
       sessions,
@@ -305,6 +308,7 @@ export function updatePreviewServerSnapshot(
       snapshot: activeSnapshot,
       desktopOverlay: current.desktopByTabId[activeTabId] ?? null,
       recentlySeenUrls: rememberSnapshotUrl(current.recentlySeenUrls, snapshot),
+      serverEpoch,
     };
   });
 }

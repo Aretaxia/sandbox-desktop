@@ -43,6 +43,7 @@ import {
   Files,
   Globe2,
   MessagesSquare,
+  PinIcon,
   Plus,
   TerminalSquare,
   Volume2Icon,
@@ -165,6 +166,11 @@ export interface RightPanelTabsProps {
   onMoveSurfaces?: (surfaceIds: readonly string[], targetId: string) => void;
   onCopyFilePath: (relativePath: string) => void;
   onDuplicateBrowser?: (surface: RightPanelSurface) => void;
+  onPinBrowserAcrossThreads?:
+    | ((surface: Extract<RightPanelSurface, { kind: "preview" }>) => void)
+    | undefined;
+  onExpandWorkspaceBrowser?: (() => void) | undefined;
+  onUnpinWorkspaceBrowser?: (() => void) | undefined;
   onAddBrowser: () => void;
   /** Keep separate from the DOM click handler so a MouseEvent cannot become a profile id. */
   onAddBrowserInProfile: (profileId: string) => void;
@@ -254,6 +260,9 @@ type TabContextMenuAction =
   | "rename"
   | "copy-path"
   | "duplicate"
+  | "pin-across-threads"
+  | "expand-workspace-browser"
+  | "unpin-workspace-browser"
   | "toggle-mute"
   | "close"
   | "close-selected"
@@ -685,6 +694,8 @@ function surfaceTitle(
       return resolve(msg("Thread"));
     case "workflow-run":
       return surface.title;
+    case "workspace-browser":
+      return surface.title || resolve(msg("Browser"));
     case "linked-thread":
       return linkedThreadTitle(surface, resolve(msg`Thread on ${{ label: surface.label }}`));
     case "preview": {
@@ -724,6 +735,9 @@ function previewFaviconOf(
   sessions: Readonly<Record<string, PreviewSessionSnapshot>>,
   desktopByTabId: Readonly<Record<string, DesktopPreviewOverlay>>,
 ): { url: string | null; capturedUrl: string | null } {
+  if (surface.kind === "workspace-browser") {
+    return { url: surface.url ?? null, capturedUrl: null };
+  }
   const snapshot =
     surface.kind === "preview" && surface.resourceId ? sessions[surface.resourceId] : null;
   const url = !snapshot || snapshot.navStatus._tag === "Idle" ? null : snapshot.navStatus.url;
@@ -800,6 +814,8 @@ function SurfaceIcon({
       return <MessagesSquare className="size-3 shrink-0" />;
     case "workflow-run":
       return <WorkflowIcon className="size-3 shrink-0" />;
+    case "workspace-browser":
+      return <PreviewFavicon capturedUrl={previewCapturedUrl} url={previewUrl} />;
     case "device":
       return surface.target?.platform === "ios" ? (
         <AppleIcon className="size-3 shrink-0" />
@@ -1241,6 +1257,12 @@ function RightPanelTab(
               >
                 {title}
               </span>
+              {surface.kind === "workspace-browser" ? (
+                <PinIcon
+                  className="ml-1 size-2.5 shrink-0 text-primary/80"
+                  aria-label={gt`Pinned across threads`}
+                />
+              ) : null}
             </button>
           }
           label={
@@ -1541,6 +1563,19 @@ export function RightPanelTabs({ ref, ...props }: RightPanelTabsProps) {
     const menuOverlay = menuPreviewTabId ? (props.desktopByTabId[menuPreviewTabId] ?? null) : null;
     const menuMuted = menuOverlay?.audioMuted ?? false;
     if (surface.kind === "preview") {
+      const previewSnapshot = surface.resourceId ? props.previewSessions[surface.resourceId] : null;
+      const hasPreviewUrl =
+        previewSnapshot !== null &&
+        previewSnapshot !== undefined &&
+        previewSnapshot.navStatus._tag !== "Idle" &&
+        previewSnapshot.navStatus.url.trim().length > 0;
+      if (props.onPinBrowserAcrossThreads) {
+        items.push({
+          id: "pin-across-threads",
+          label: gt`Pin across threads`,
+          disabled: !hasPreviewUrl,
+        });
+      }
       items.push({
         id: "duplicate",
         label: gt`Duplicate`,
@@ -1556,6 +1591,14 @@ export function RightPanelTabs({ ref, ...props }: RightPanelTabsProps) {
           messages,
         ),
       });
+    }
+    if (surface.kind === "workspace-browser") {
+      if (props.onExpandWorkspaceBrowser) {
+        items.push({ id: "expand-workspace-browser", label: gt`Expand to full tab` });
+      }
+      if (props.onUnpinWorkspaceBrowser) {
+        items.push({ id: "unpin-workspace-browser", label: gt`Unpin from all threads` });
+      }
     }
     items.push(
       selectedIds.includes(surface.id)
@@ -1604,6 +1647,17 @@ export function RightPanelTabs({ ref, ...props }: RightPanelTabsProps) {
         break;
       case "duplicate":
         props.onDuplicateBrowser?.(surface);
+        break;
+      case "pin-across-threads":
+        if (surface.kind === "preview") {
+          props.onPinBrowserAcrossThreads?.(surface);
+        }
+        break;
+      case "expand-workspace-browser":
+        props.onExpandWorkspaceBrowser?.();
+        break;
+      case "unpin-workspace-browser":
+        props.onUnpinWorkspaceBrowser?.();
         break;
       case "toggle-mute": {
         const runtimeTabId =
@@ -1799,7 +1853,11 @@ export function RightPanelTabs({ ref, ...props }: RightPanelTabsProps) {
                       <RightPanelTab
                         key={surface.id}
                         surface={surface}
-                        dragDisabled={!props.onMoveSurfaces || renamingDevice === surface.id}
+                        dragDisabled={
+                          !props.onMoveSurfaces ||
+                          renamingDevice === surface.id ||
+                          surface.kind === "workspace-browser"
+                        }
                         active={surface.id === props.activeSurfaceId}
                         selected={selectedIds.includes(surface.id)}
                         tabListRef={tabListRef}

@@ -782,6 +782,12 @@ export const make = Effect.gen(function* () {
         typeof params.partition !== "string" ||
         !previewManager.isBrowserPartition(params.partition)
       ) {
+        runFork(
+          logWindowWarning("Rejected webview attachment with unrecognized partition", {
+            partition: typeof params.partition === "string" ? params.partition : null,
+            src: typeof params.src === "string" ? params.src : null,
+          }),
+        );
         event.preventDefault();
         return;
       }

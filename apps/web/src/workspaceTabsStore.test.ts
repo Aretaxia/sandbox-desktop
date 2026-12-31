@@ -4,9 +4,13 @@ import { DEFAULT_SPACE_ID, setActiveSpaceId, useSpacesStore } from "./spacesStor
 import {
   WORKSPACE_TABS_STORAGE_KEY,
   activateWorkspaceTab,
+  closeSplitBrowser,
   closeWorkspaceTab,
   openBrowserTab,
+  pinPreviewUrlAcrossThreads,
+  registerSplitBrowserHost,
   setBrowserTabPreviewId,
+  setSplitBrowserFocused,
   useWorkspaceTabsStore,
 } from "./workspaceTabsStore";
 
@@ -28,6 +32,9 @@ describe("workspaceTabsStore browser tabs", () => {
       },
       tabs: [home],
       activeTabId: "home",
+      splitBrowserTabId: null,
+      splitBrowserFocused: false,
+      splitBrowserHostCount: 0,
     });
   });
 
@@ -71,6 +78,7 @@ describe("workspaceTabsStore browser tabs", () => {
           threadScope: { kind: "by-space" },
           browserProfileId: null,
           pinnedItems: [],
+          pinnedWebApps: [],
         },
       ],
     }));
@@ -79,5 +87,29 @@ describe("workspaceTabsStore browser tabs", () => {
     const spaceB = openBrowserTab({ url: "https://excel.office.com", title: "Excel" });
     expect(useWorkspaceTabsStore.getState().tabs.some((t) => t.id === spaceB.id)).toBe(true);
     expect(useWorkspaceTabsStore.getState().tabs.some((t) => t.id === spaceA.id)).toBe(false);
+  });
+
+  it("pins a preview URL across threads and tracks thread right-panel host registration", () => {
+    const tab = pinPreviewUrlAcrossThreads({
+      url: "http://localhost:5173",
+      title: "My App",
+    });
+    expect(tab.kind).toBe("browser");
+    expect(useWorkspaceTabsStore.getState().activeTabId).toBe("home");
+    expect(useWorkspaceTabsStore.getState().splitBrowserTabId).toBe(tab.id);
+    expect(useWorkspaceTabsStore.getState().splitBrowserFocused).toBe(true);
+
+    const unregister = registerSplitBrowserHost();
+    expect(useWorkspaceTabsStore.getState().splitBrowserHostCount).toBe(1);
+
+    setSplitBrowserFocused(false);
+    expect(useWorkspaceTabsStore.getState().splitBrowserFocused).toBe(false);
+
+    unregister();
+    expect(useWorkspaceTabsStore.getState().splitBrowserHostCount).toBe(0);
+
+    closeSplitBrowser();
+    expect(useWorkspaceTabsStore.getState().splitBrowserTabId).toBeNull();
+    expect(useWorkspaceTabsStore.getState().splitBrowserFocused).toBe(false);
   });
 });

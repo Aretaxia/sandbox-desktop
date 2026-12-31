@@ -1,3 +1,4 @@
+import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
 import { RefreshIcon } from "~/components/ui/refresh-icon";
 import {
   ArrowLeft,
@@ -23,6 +24,7 @@ import { Tooltip, TooltipTrigger } from "~/components/ui/tooltip";
 import { SharedTooltipTrigger } from "~/components/ui/shared-tooltip";
 import { cn } from "~/lib/utils";
 import { COLLAPSED_SIDEBAR_TITLEBAR_INSET_CLASS } from "~/workspaceTitlebar";
+import { DevServerSwitcherPopover } from "./DevServerSwitcherPopover";
 import { preloadThreadPreviewMiniPlayer } from "./ThreadPreviewMiniPlayerHost";
 
 interface Props {
@@ -39,6 +41,9 @@ interface Props {
   onRefresh: () => void;
   onStopLoading: () => void;
   onSubmit: (url: string) => void;
+  onOpenServerUrl?: ((url: string) => void) | undefined;
+  environmentId?: EnvironmentId | null | undefined;
+  configuredUrls?: ReadonlyArray<string> | undefined;
   onOpenInBrowser?: (() => void) | undefined;
   onCapture?: ((record: boolean) => void) | undefined;
   captureDisabled?: boolean | undefined;
@@ -91,6 +96,9 @@ export function PreviewChromeRow({
   onRefresh,
   onStopLoading,
   onSubmit,
+  onOpenServerUrl,
+  environmentId,
+  configuredUrls,
   onOpenInBrowser,
   onCapture,
   captureDisabled,
@@ -189,6 +197,14 @@ export function PreviewChromeRow({
         </div>
 
         {leadingActions}
+        {!artboardHeader && onOpenServerUrl ? (
+          <DevServerSwitcherPopover
+            currentUrl={url}
+            environmentId={environmentId}
+            configuredUrls={configuredUrls}
+            onOpenUrl={(next) => onOpenServerUrl(next)}
+          />
+        ) : null}
 
         {artboardHeader ? (
           <div

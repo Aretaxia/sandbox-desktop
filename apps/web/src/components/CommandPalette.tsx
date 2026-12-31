@@ -318,7 +318,8 @@ import { openUseInAnotherApp } from "./mcp/useInAnotherAppDialogStore";
 import { ProjectContentSearchDialog } from "./search/ProjectContentSearchDialog";
 import { primaryServerKeybindingsAtom } from "../state/server";
 import { resolveShortcutCommand, threadJumpIndexFromCommand } from "../keybindings";
-import { CommandDialogPopup, CommandFooterAction } from "./ui/command";
+import { getSearchEngineBrandLabel } from "../browser/searchEngineLabels";
+import { CommandDialogPopup, CommandFooterAction, CommandShortcut } from "./ui/command";
 import { Button } from "./ui/button";
 import { stackedThreadToast, toastManager } from "./ui/toast";
 import { suggestAppAccessForRemote } from "./sourceControlAppAccessToast";
@@ -520,6 +521,7 @@ function OpenCommandPaletteDialog(props: {
   }
   const clientSettings = useClientSettings(selectCommandPaletteClientSettings);
   const boringSidebarEnabled = useClientSettings((settings) => settings.boringSidebarEnabled);
+  const browserSearchEngine = useClientSettings((settings) => settings.browserSearchEngine);
   const moveWorkspace = useAtomCommand(projectEnvironment.moveThreadWorkspace, {
     reportFailure: false,
   });
@@ -3205,16 +3207,19 @@ function OpenCommandPaletteDialog(props: {
           },
         ];
 
-  const askQuery =
+  const useMetaForMod = isMacPlatform(navigator.platform);
+  const askShortcutHint = useMetaForMod ? "\u2318\u21b5" : "Ctrl+\u21b5";
+  const splitShortcutHint = useMetaForMod ? "\u21e7\u21b5" : "Shift+\u21b5";
+  const searchEngineBrandLabel = getSearchEngineBrandLabel(browserSearchEngine);
+  const isAskSearchEligible =
     currentView === null &&
     !isActionsOnly &&
     !isLinkedThreadSearch &&
     newProjectFlow === null &&
     addProjectCloneFlow === null &&
     !isBrowsing &&
-    workspaceFolder === null
-      ? deferredQuery.trim()
-      : "";
+    workspaceFolder === null;
+  const askQuery = isAskSearchEligible ? deferredQuery.trim() : "";
   const detectedUrl = askQuery ? normalizeBrowserInputUrl(askQuery) : null;
   const askSandboxGroup: CommandPaletteGroup | null = askQuery
     ? detectedUrl
@@ -3228,6 +3233,7 @@ function OpenCommandPaletteDialog(props: {
               searchTerms: ["open", "url", "browser", askQuery],
               title: gt`Open ${{ url: askQuery }} in Browser Tab`,
               description: detectedUrl,
+              titleTrailingContent: <CommandShortcut>{"\u21b5"}</CommandShortcut>,
               icon: <SiteFaviconBadge url={detectedUrl} title={askQuery} size="row" />,
               run: async () => {
                 openBrowserTab({ url: detectedUrl });
@@ -3241,6 +3247,7 @@ function OpenCommandPaletteDialog(props: {
               searchTerms: ["split", "side", "browser", askQuery],
               title: gt`Open ${{ url: askQuery }} in Split Pane`,
               description: detectedUrl,
+              titleTrailingContent: <CommandShortcut>{splitShortcutHint}</CommandShortcut>,
               icon: <PanelRightIcon className={ITEM_ICON_CLASS} />,
               run: async () => {
                 const tab = openBrowserTab({ url: detectedUrl, activate: false });
@@ -3252,6 +3259,7 @@ function OpenCommandPaletteDialog(props: {
               value: "action:ask-sandbox",
               searchTerms: ["ask", "sandbox", askQuery],
               title: gt`Ask Sandbox: ${{ query: askQuery }}`,
+              titleTrailingContent: <CommandShortcut>{askShortcutHint}</CommandShortcut>,
               icon: <BotIcon className={ITEM_ICON_CLASS} />,
               run: async () => {
                 await startGeneralChat({ prompt: askQuery });
@@ -3261,23 +3269,16 @@ function OpenCommandPaletteDialog(props: {
         }
       : {
           value: "ask-sandbox",
-          label: gt`Ask & Search`,
+          label: gt`Search & Ask`,
           items: [
-            {
-              kind: "action",
-              value: "action:ask-sandbox",
-              searchTerms: ["ask", "sandbox", askQuery],
-              title: gt`Ask Sandbox: ${{ query: askQuery }}`,
-              icon: <BotIcon className={ITEM_ICON_CLASS} />,
-              run: async () => {
-                await startGeneralChat({ prompt: askQuery });
-              },
-            },
             {
               kind: "action",
               value: "action:search-web-tab",
               searchTerms: ["search", "web", "google", "browser", askQuery],
-              title: gt`Search web for "${{ query: askQuery }}"`,
+              title: searchEngineBrandLabel
+                ? gt`Search ${{ engine: searchEngineBrandLabel }} for "${{ query: askQuery }}"`
+                : gt`Search the web for "${{ query: askQuery }}"`,
+              titleTrailingContent: <CommandShortcut>{"\u21b5"}</CommandShortcut>,
               icon: <GlobeIcon className={ITEM_ICON_CLASS} />,
               run: async () => {
                 const searchUrl = resolveBrowserAddressInput(askQuery);
@@ -3285,6 +3286,17 @@ function OpenCommandPaletteDialog(props: {
                 openBrowserTab({ url: searchUrl, title: askQuery });
                 setWorkspaceMode("code");
                 await navigate({ to: "/" });
+              },
+            },
+            {
+              kind: "action",
+              value: "action:ask-sandbox",
+              searchTerms: ["ask", "sandbox", askQuery],
+              title: gt`Ask Sandbox: ${{ query: askQuery }}`,
+              titleTrailingContent: <CommandShortcut>{askShortcutHint}</CommandShortcut>,
+              icon: <BotIcon className={ITEM_ICON_CLASS} />,
+              run: async () => {
+                await startGeneralChat({ prompt: askQuery });
               },
             },
           ],
@@ -3369,7 +3381,6 @@ function OpenCommandPaletteDialog(props: {
     query.trim().length > 0 &&
     !hasHighlightedBrowseItem &&
     (hasTrailingPathSeparator(query) ? !browseResult : exactBrowseEntry === null);
-  const useMetaForMod = isMacPlatform(navigator.platform);
   const submitModifierLabel = useMetaForMod ? "\u2318" : "Ctrl";
   const submitActionLabel =
     workspaceFolder !== null
@@ -3548,6 +3559,38 @@ function OpenCommandPaletteDialog(props: {
       // Base UI's list navigation would cancel these; they extend the text selection.
       (event as typeof event & { preventBaseUIHandler?: () => void }).preventBaseUIHandler?.();
       return;
+    }
+
+    if (
+      event.key === "Enter" &&
+      !event.altKey &&
+      !event.nativeEvent.isComposing &&
+      event.keyCode !== 229 &&
+      isAskSearchEligible
+    ) {
+      const isAskShortcut = isPrimaryModifierPressed(event) && !event.shiftKey;
+      const isSplitUrlShortcut = event.shiftKey && !event.ctrlKey && !event.metaKey;
+      const activeAskQuery = query.trim();
+      if ((isAskShortcut || isSplitUrlShortcut) && activeAskQuery) {
+        const targetValue = isAskShortcut
+          ? "action:ask-sandbox"
+          : normalizeBrowserInputUrl(activeAskQuery) !== null
+            ? "action:open-url-split"
+            : null;
+        if (targetValue !== null) {
+          if (deferredQuery !== query) flushSync(() => setEnteredSearch(searchState));
+          const targetItem = findActiveItem(targetValue);
+          if (targetItem) {
+            (
+              event as typeof event & { preventBaseUIHandler?: () => void }
+            ).preventBaseUIHandler?.();
+            event.preventDefault();
+            event.stopPropagation();
+            executeItem(targetItem);
+            return;
+          }
+        }
+      }
     }
 
     if (event.ctrlKey || event.shiftKey || event.altKey || event.metaKey) return;

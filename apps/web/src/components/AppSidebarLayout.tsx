@@ -66,18 +66,24 @@ import {
 } from "./sidebar/mainAppLocation";
 import type { SidebarRouteReveal } from "./sidebar/routeReveal";
 import { useSidebarStageBackdropVariant } from "./SidebarStageBackdrop";
-import { WorkspaceBrowserTabView } from "./WorkspaceBrowserTabView";
+import {
+  closeWorkspaceBrowserPreviewTabs,
+  WorkspaceBrowserTabView,
+} from "./WorkspaceBrowserTabView";
+import { PreviewPanelShell } from "./preview/PreviewPanelShell";
 import { WorkspaceTabBar } from "./WorkspaceTabBar";
 import { ensureDiscoverThemeById } from "./discover/discoverCatalogData";
 import { useTheme } from "../hooks/useTheme";
 import { getActiveSpace, useSpacesStore } from "../spacesStore";
 import {
   closeSplitBrowser,
+  closeWorkspaceTab,
   compactBrowserTabToSplit,
   expandSplitBrowserTab,
   rememberNonBrowserWorkspace,
   switchSpace,
   useWorkspaceTabsStore,
+  type WorkspaceTab,
 } from "../workspaceTabsStore";
 import {
   clampThreadSidebarWidth,
@@ -506,6 +512,10 @@ export function AppSidebarLayout({
       state.tabs.find((tab) => tab.id === state.splitBrowserTabId && tab.kind === "browser") ?? null
     );
   });
+  const splitBrowserHostedByThread = useWorkspaceTabsStore(
+    (state) => state.splitBrowserHostCount > 0,
+  );
+  const externalSplitBrowserTab = splitBrowserHostedByThread ? null : splitBrowserTab;
   const activeBrowserTabId = activeBrowserTab?.id ?? null;
 
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- navigates back to the root workspace route when a browser tab becomes active
@@ -540,6 +550,79 @@ export function AppSidebarLayout({
       }
     });
   };
+
+  const handleCloseBrowserTab = (targetTab: WorkspaceTab) => {
+    const wasActive = activeBrowserTab?.id === targetTab.id;
+    const fallback = closeWorkspaceTab(targetTab.id);
+    if (targetTab.previewTabId) {
+      closeWorkspaceBrowserPreviewTabs([targetTab.previewTabId]);
+    }
+    if (!wasActive || !fallback || fallback.kind === "browser") return;
+    const lastWorkspace = useWorkspaceTabsStore.getState().lastNonBrowserWorkspace;
+    const targetRoute =
+      fallback.kind === "home" && lastWorkspace ? lastWorkspace.route : fallback.route;
+    const targetMode =
+      fallback.kind === "home" && lastWorkspace
+        ? lastWorkspace.workspaceMode
+        : fallback.workspaceMode;
+    startTransition(() => {
+      setWorkspaceMode(targetMode);
+      if (router.state.location.pathname !== targetRoute) {
+        void router.navigate({ to: targetRoute });
+      }
+    });
+  };
+
+  const handleCloseActiveBrowserTab = useEffectEvent(() => {
+    if (!activeBrowserTab) return;
+    handleCloseBrowserTab(activeBrowserTab);
+  });
+
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- closes the active full-width workspace browser tab on Cmd/Ctrl+W or desktop forwarded rightPanel.close menu action
+  useEffect(() => {
+    if (!activeBrowserTabId) return;
+    const hasOpenDialog = () =>
+      document.querySelector(
+        '[role="dialog"], [role="alertdialog"], [data-slot="dialog-popup"]',
+      ) !== null;
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (
+        event.defaultPrevented ||
+        event.repeat ||
+        event.isComposing ||
+        isCommandPaletteOpen() ||
+        isModelPickerOpen() ||
+        isKeybindingCaptureTarget(event) ||
+        isTerminalFocused() ||
+        hasOpenDialog()
+      ) {
+        return;
+      }
+      const mod = isMacPlatform(navigator.platform)
+        ? event.metaKey && !event.ctrlKey
+        : event.ctrlKey && !event.metaKey;
+      if (!mod || event.altKey || event.shiftKey || event.code !== "KeyW") return;
+      if (isEditableFocused(event.target)) return;
+      event.preventDefault();
+      event.stopPropagation();
+      handleCloseActiveBrowserTab();
+    };
+    window.addEventListener("keydown", onKeyDown, true);
+    const unsubscribeMenu = window.desktopBridge?.onMenuAction((action) => {
+      if (
+        action === "rightPanel.close" &&
+        !isCommandPaletteOpen() &&
+        !isModelPickerOpen() &&
+        !hasOpenDialog()
+      ) {
+        handleCloseActiveBrowserTab();
+      }
+    });
+    return () => {
+      window.removeEventListener("keydown", onKeyDown, true);
+      unsubscribeMenu?.();
+    };
+  }, [activeBrowserTabId]);
   const [peekSidebarMode, setPeekSidebarMode] = useState<string | null>(null);
   const sidebarPeekNav = peekSidebarMode === workspaceMode;
   const standaloneTarget = useStandaloneAppTarget();
@@ -829,6 +912,7 @@ export function AppSidebarLayout({
                     tab={activeBrowserTab}
                     mode="full"
                     onCompactToSplit={handleCompactActiveBrowserTab}
+                    onCloseTab={handleCloseBrowserTab}
                   />
                 </div>
               ) : (
@@ -836,15 +920,18 @@ export function AppSidebarLayout({
                   <div className="min-h-0 min-w-0 flex-1 overflow-hidden [&>*]:h-full! [&>*]:min-h-0!">
                     {children}
                   </div>
-                  {splitBrowserTab ? (
-                    <div className="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden border-l border-border/70">
+                  {externalSplitBrowserTab ? (
+                    <PreviewPanelShell
+                      mode="inline"
+                      widthStorageKey="t3code:workspace-split-browser-width"
+                    >
                       <WorkspaceBrowserTabView
-                        tab={splitBrowserTab}
+                        tab={externalSplitBrowserTab}
                         mode="split"
                         onExpandToFull={handleExpandSplitBrowserTab}
                         onCloseSplit={closeSplitBrowser}
                       />
-                    </div>
+                    </PreviewPanelShell>
                   ) : null}
                 </>
               )}
@@ -855,10 +942,7 @@ export function AppSidebarLayout({
         )}
         <BackgroundThreadAnnouncer />
         <RecentThreadSwitcher />
-        <SidebarControl
-          showSidebar={effectiveShowSidebar}
-          compactTopbar={activeBrowserTab !== null}
-        />
+        <SidebarControl showSidebar={effectiveShowSidebar} />
         {isElectron ? <HistorySwipeNavigation /> : null}
       </SidebarProvider>
     </PanelAnimationSuppressionProvider>

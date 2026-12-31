@@ -52,6 +52,7 @@ import { getMessages, msg, T, useGT, useMessages, Var, type Msg } from "gt-react
 import { type MessageResolver } from "../../i18n/messages";
 
 import { ScreenRotationIcon } from "~/browser/ScreenRotationIcon";
+import { SEARCH_ENGINE_LABELS } from "~/browser/searchEngineLabels";
 import { resolveEnvironmentOptionLabel } from "~/components/BranchToolbar.logic";
 import { previewBridge } from "~/components/preview/previewBridge";
 import { cn, randomUUID } from "~/lib/utils";
@@ -749,16 +750,6 @@ function BrowserLinkTargetSetting({ disabled }: { readonly disabled: boolean }) 
     />
   );
 }
-
-const SEARCH_ENGINE_LABELS: Readonly<Record<BrowserSearchEngine, string | Msg>> = {
-  duckduckgo: "DuckDuckGo",
-  google: "Google",
-  bing: "Bing",
-  brave: "Brave Search",
-  kagi: "Kagi",
-  ecosia: "Ecosia",
-  custom: msg({ context: "custom search engine" })`Custom`,
-};
 
 function BrowserSearchEngineSetting() {
   const searchableSetting = useSearchableSetting();

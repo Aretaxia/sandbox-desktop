@@ -106,7 +106,7 @@ export function followPreviewSessions(
   state: ThreadPreviewState,
   previous?: ThreadPreviewState,
 ): void {
-  if (readEnvironmentSupportsServerBrowser(threadRef.environmentId) && !state.listLoaded) return;
+  if (!state.listLoaded) return;
   const sessions = Object.values(state.sessions);
   // A closed popup returns to the tab that opened it, while that tab is still open.
   const openerTabIds = new Map<string, string>();

@@ -111,11 +111,11 @@ function parseBucket(value: unknown): SpaceTabsBucket | null {
   const baseTabs = hasHome ? parsedTabs : [HOME_TAB, ...parsedTabs];
   const rawActiveId = typeof value.activeTabId === "string" ? value.activeTabId : HOME_TAB.id;
   const activeTabId = baseTabs.some((tab) => tab.id === rawActiveId) ? rawActiveId : HOME_TAB.id;
-  // Lazy-restore inactive browser tabs as sleeping on startup so they don't spawn webviews until clicked.
+  // Preview session IDs are process-local, so strip them on startup; sleep inactive tabs until clicked.
   const tabs = baseTabs.map((tab) => {
-    if (tab.kind !== "browser" || tab.id === activeTabId) return tab;
+    if (tab.kind !== "browser") return tab;
     const { previewTabId: _dropPreviewId, ...rest } = tab;
-    return { ...rest, sleeping: true };
+    return tab.id === activeTabId ? { ...rest, sleeping: false } : { ...rest, sleeping: true };
   });
   return { tabs, activeTabId };
 }
@@ -194,6 +194,8 @@ interface WorkspaceTabsState {
   readonly tabs: ReadonlyArray<WorkspaceTab>;
   readonly activeTabId: string;
   readonly splitBrowserTabId: string | null;
+  readonly splitBrowserFocused: boolean;
+  readonly splitBrowserHostCount: number;
   readonly lastNonBrowserWorkspace: NonBrowserWorkspaceTarget | null;
 }
 
@@ -209,6 +211,8 @@ function createInitialWorkspaceTabsState(): WorkspaceTabsState {
     tabs: activeBucket.tabs,
     activeTabId: activeBucket.activeTabId,
     splitBrowserTabId: null,
+    splitBrowserFocused: false,
+    splitBrowserHostCount: 0,
     lastNonBrowserWorkspace: null,
   };
 }
@@ -313,7 +317,9 @@ export function activateWorkspaceTab(tabId: string): void {
       bySpaceId: { ...state.bySpaceId, [spaceId]: nextBucket },
       tabs: nextBucket.tabs,
       activeTabId: nextBucket.activeTabId,
-      ...(state.splitBrowserTabId === tabId ? { splitBrowserTabId: null } : {}),
+      ...(state.splitBrowserTabId === tabId
+        ? { splitBrowserTabId: null, splitBrowserFocused: false }
+        : {}),
     };
   });
 }
@@ -463,6 +469,23 @@ export function rememberNonBrowserWorkspace(target: NonBrowserWorkspaceTarget): 
   });
 }
 
+export function registerSplitBrowserHost(): () => void {
+  useWorkspaceTabsStore.setState((state) => ({
+    splitBrowserHostCount: state.splitBrowserHostCount + 1,
+  }));
+  return () => {
+    useWorkspaceTabsStore.setState((state) => ({
+      splitBrowserHostCount: Math.max(0, state.splitBrowserHostCount - 1),
+    }));
+  };
+}
+
+export function setSplitBrowserFocused(focused: boolean): void {
+  useWorkspaceTabsStore.setState((state) =>
+    state.splitBrowserFocused === focused ? state : { splitBrowserFocused: focused },
+  );
+}
+
 export function openBrowserTabInSplit(tabId: string): void {
   const spaceId = useSpacesStore.getState().activeSpaceId;
   useWorkspaceTabsStore.setState((state) => {
@@ -481,13 +504,29 @@ export function openBrowserTabInSplit(tabId: string): void {
       tabs: nextBucket.tabs,
       activeTabId: nextBucket.activeTabId,
       splitBrowserTabId: tabId,
+      splitBrowserFocused: true,
     };
   });
 }
 
+export function pinPreviewUrlAcrossThreads(input: {
+  readonly url: string;
+  readonly title?: string | undefined;
+}): WorkspaceTab {
+  const tab = openBrowserTab({
+    url: input.url,
+    title: input.title,
+    activate: false,
+  });
+  openBrowserTabInSplit(tab.id);
+  return tab;
+}
+
 export function closeSplitBrowser(): void {
   useWorkspaceTabsStore.setState((state) =>
-    state.splitBrowserTabId === null ? state : { splitBrowserTabId: null },
+    state.splitBrowserTabId === null && !state.splitBrowserFocused
+      ? state
+      : { splitBrowserTabId: null, splitBrowserFocused: false },
   );
 }
 
@@ -519,6 +558,7 @@ export function compactBrowserTabToSplit(tabId: string): NonBrowserWorkspaceTarg
       tabs: nextBucket.tabs,
       activeTabId: nextBucket.activeTabId,
       splitBrowserTabId: tabId,
+      splitBrowserFocused: true,
     };
   });
   return fallbackTarget;
@@ -626,7 +666,9 @@ export function closeWorkspaceTab(tabId: string): WorkspaceTab | null {
       bySpaceId: { ...state.bySpaceId, [spaceId]: nextBucket },
       tabs: nextBucket.tabs,
       activeTabId: nextBucket.activeTabId,
-      ...(state.splitBrowserTabId === tabId ? { splitBrowserTabId: null } : {}),
+      ...(state.splitBrowserTabId === tabId
+        ? { splitBrowserTabId: null, splitBrowserFocused: false }
+        : {}),
     };
   });
   return fallbackTab;

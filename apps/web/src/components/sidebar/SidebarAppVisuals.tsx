@@ -1,3 +1,4 @@
+import { resolveAddressBarInput, resolveSearchUrlTemplate } from "@t3tools/shared/preview";
 import {
   AppWindowIcon,
   GlobeIcon,
@@ -9,6 +10,7 @@ import {
 } from "lucide-react";
 import { useState } from "react";
 
+import { getClientSettings } from "../../hooks/useSettings";
 import { cn } from "../../lib/utils";
 
 export interface AppIconPalette {
@@ -300,7 +302,10 @@ export function normalizeBrowserInputUrl(raw: string): string | null {
 export function resolveBrowserAddressInput(raw: string): string | null {
   const trimmed = raw.trim();
   if (!trimmed) return null;
-  const directUrl = normalizeBrowserInputUrl(trimmed);
-  if (directUrl) return directUrl;
-  return `https://www.google.com/search?q=${encodeURIComponent(trimmed)}`;
+  const searchUrlTemplate = resolveSearchUrlTemplate(getClientSettings());
+  try {
+    return resolveAddressBarInput(trimmed, searchUrlTemplate);
+  } catch {
+    return searchUrlTemplate.replaceAll("%s", encodeURIComponent(trimmed));
+  }
 }

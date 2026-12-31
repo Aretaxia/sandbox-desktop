@@ -30,7 +30,7 @@ import {
   useExtensionsRegistryState,
   useWorkspaceMode,
 } from "../extensions/extensionRuntime";
-import type { EnvironmentId, ThreadId } from "@t3tools/contracts";
+import type { EnvironmentId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import { XIcon } from "lucide-react";
 import { usePrimarySettings } from "../hooks/useSettings";
 import { Empty, EmptyDescription, EmptyHeader, EmptyTitle } from "../components/ui/empty";
@@ -152,6 +152,9 @@ function ChatIndexRouteView() {
       const activeSlot = mainCanvasSlots[0];
       const activeExt = installed.find((ext) => ext.manifest.id === activeSlot?.extensionId);
       const appLabel = activeSlot?.label ?? activeExt?.manifest.name ?? workspaceMode;
+      const showCustomizationPanel = Boolean(
+        customizationSession?.panelOpen && !isSplitBrowserOpen,
+      );
       return (
         <SidebarInset className="flex h-dvh min-h-0 flex-row overflow-hidden overscroll-y-none">
           <div className="relative min-h-0 min-w-0 flex-1 overflow-hidden">
@@ -163,7 +166,8 @@ function ChatIndexRouteView() {
               <AppCanvasControls
                 extension={activeExt}
                 appLabel={appLabel}
-                browserOpen={isSplitBrowserOpen && !customizationSession?.panelOpen}
+                browserOpen={isSplitBrowserOpen}
+                onCloseBrowser={closeSplitBrowser}
                 onToggleBrowser={() => {
                   if (customizationSession?.panelOpen) {
                     setAppCustomizationPanelOpen(customizationSession.extensionId, false);
@@ -181,7 +185,7 @@ function ChatIndexRouteView() {
               />
             ) : null}
           </div>
-          {customizationSession?.panelOpen ? (
+          {showCustomizationPanel && customizationSession ? (
             <div
               className="relative flex min-h-0 max-w-[55%] shrink-0 flex-col overflow-hidden border-l border-border/70 bg-background"
               style={{ width: chatPanelWidth }}

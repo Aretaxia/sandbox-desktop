@@ -35,7 +35,15 @@ import {
 } from "@t3tools/shared/preview";
 import { PaletteIcon } from "lucide-react";
 import { msg, T, useGT, useMessages, Var } from "gt-react";
-import { useEffect, useEffectEvent, useRef, useState } from "react";
+import {
+  type ComponentType,
+  type ReactNode,
+  type RefObject,
+  useEffect,
+  useEffectEvent,
+  useRef,
+  useState,
+} from "react";
 import { useExtensionPreviewToolbarActions } from "~/extensions/extensionRuntime";
 import {
   BROWSER_HISTORY_MAX_ENTRIES_PER_PROJECT,
@@ -149,11 +157,29 @@ type SavedCaptureArtifact = Pick<
 > &
   Pick<SavedBrowserRecording, "blob">;
 
+export interface PreviewChromeRenderProps {
+  readonly url: string;
+  readonly loading: boolean;
+  readonly canGoBack: boolean;
+  readonly canGoForward: boolean;
+  readonly refreshDisabled: boolean;
+  readonly inputDisabled: boolean;
+  readonly onBack: () => void;
+  readonly onForward: () => void;
+  readonly onRefresh: () => void;
+  readonly onStopLoading: () => void;
+  readonly onSubmit: (url: string) => void;
+  readonly moreMenu: ReactNode;
+}
+
 interface Props {
   threadRef: ScopedThreadRef;
   tabId?: string | null;
   configuredUrls?: ReadonlyArray<string> | undefined;
   visible: boolean;
+  hidePinAction?: boolean | undefined;
+  urlInputRef?: RefObject<HTMLInputElement | null> | undefined;
+  chromeComponent?: ComponentType<PreviewChromeRenderProps> | undefined;
   onSendAnnotation?: (
     annotation: PreviewAnnotationPayload,
     image: ComposerImageAttachment | null,
@@ -219,11 +245,15 @@ export function PreviewView({
   tabId: requestedTabId,
   configuredUrls,
   visible,
+  hidePinAction = false,
+  urlInputRef: externalUrlInputRef,
+  chromeComponent: ChromeComponent,
   onSendAnnotation,
 }: Props) {
   const gt = useGT();
   const messages = useMessages();
-  const urlInputRef = useRef<HTMLInputElement | null>(null);
+  const internalUrlInputRef = useRef<HTMLInputElement | null>(null);
+  const urlInputRef = externalUrlInputRef ?? internalUrlInputRef;
   const [find, setFind] = useState<{ tabId: string; requestId: number } | null>(null);
   const [pickActive, setPickActive] = useState(false);
   const previewToolbarActions = useExtensionPreviewToolbarActions();
@@ -257,7 +287,7 @@ export function PreviewView({
 
   usePreviewSession(threadRef);
 
-  const tabId = requestedTabId ?? previewState.activeTabId;
+  const tabId = requestedTabId === undefined ? previewState.activeTabId : requestedTabId;
   const runtimeTabId = tabId
     ? previewRuntimeTabId(threadRef, previewState.serverEpoch, tabId)
     : null;
@@ -370,7 +400,7 @@ export function PreviewView({
   /** Resolves to the profile of the tab that loaded the URL, or null when nothing opened. */
   const navigateToResolvedUrl = async (resolvedUrl: string, keepEditableFocus = false) => {
     if (isServerTab && serverSurfaceRef.current) {
-      if (serverInputDisabled) return null;
+      if (serverInputDisabled && !showEmptyState) return null;
       serverSurfaceRef.current.navigate(resolvedUrl);
       rememberPreviewUrl(threadRef, resolvedUrl);
       return activeProfileId;
@@ -636,7 +666,9 @@ export function PreviewView({
     if (op && runtimeTabId) void op(runtimeTabId).catch(() => undefined);
   };
   const sharedMenuActions = {
-    ...(url.trim() ? { togglePinApp: handleTogglePinApp, pinnedAsApp: isPinnedAsApp } : {}),
+    ...(url.trim() && !hidePinAction
+      ? { togglePinApp: handleTogglePinApp, pinnedAsApp: isPinnedAsApp }
+      : {}),
     ...(tabId ? { openInBrowser: handleOpenInBrowser } : {}),
     ...(tabId && (isServerTab || previewBridge)
       ? { pictureInPicture: handlePictureInPicture }
@@ -1104,6 +1136,39 @@ export function PreviewView({
     </>
   );
 
+  const moreMenu = moreMenuActions ? (
+    <PreviewMoreMenu
+      enabled={
+        runtimeTabId !== null && (serverOwnsRendering || (desktopOverlay?.hasWebContents ?? false))
+      }
+      actions={{
+        ...moreMenuActions,
+        ...(previewBridge && tabId && !isServerTab
+          ? {
+              pickElement: handlePickElement,
+              pickActive,
+              capture: handleCapture,
+              recording: recordingRuntimeTabId !== null,
+            }
+          : {}),
+      }}
+      {...(moveTarget ? { move: { label: moveLabel, onMove: () => void handleMoveTab() } } : {})}
+      profileLabel={profileLabel}
+      findShortcutLabel={shortcutLabelForCommand(keybindings, "preview.find", {
+        context: { previewFocus: true },
+      })}
+      zoomFactor={serverOwnsRendering ? serverZoomFactor : (desktopOverlay?.zoomFactor ?? 1)}
+      colorScheme={
+        serverOwnsRendering
+          ? (snapshot?.colorScheme ?? "system")
+          : (desktopOverlay?.colorScheme ?? "system")
+      }
+      deviceToolbarVisible={viewport._tag !== "fill"}
+      onToggleDeviceToolbar={handleToggleDeviceToolbar}
+      nativePictureInPicture={desktopOverlay?.pictureInPicture ?? false}
+    />
+  ) : null;
+
   return (
     <div
       className="flex min-h-0 flex-1 flex-col bg-background"
@@ -1119,150 +1184,139 @@ export function PreviewView({
           keybindings={keybindings}
         />
       ) : null}
-      <PreviewChromeRow
-        url={url}
-        loading={loading || serverStreamPending}
-        canGoBack={canGoBack && !serverInputDisabled}
-        canGoForward={canGoForward && !serverInputDisabled}
-        refreshDisabled={refreshDisabled || serverInputDisabled}
-        inputDisabled={serverInputDisabled}
-        urlInputRef={urlInputRef}
-        onBack={handleBack}
-        onForward={handleForward}
-        onRefresh={handleRefresh}
-        onStopLoading={handleStopLoading}
-        onSubmit={(next) => void handleSubmitUrl(next)}
-        onOpenInBrowser={tabId ? handleOpenInBrowser : undefined}
-        onCapture={previewBridge && tabId && !isServerTab ? handleCapture : undefined}
-        captureDisabled={recordingRuntimeTabId === null && (!desktopOverlay || isUnreachable)}
-        recording={recordingRuntimeTabId !== null}
-        onPictureInPicture={
-          !moreMenuActions && tabId && (isServerTab || previewBridge)
-            ? handlePictureInPicture
-            : undefined
-        }
-        pictureInPictureDisabled={
-          showEmptyState || isUnreachable || (!isServerTab && !desktopOverlay?.hasWebContents)
-        }
-        onPickElement={
-          previewBridge && tabId && !isServerTab && (!moreMenuActions || pickActive)
-            ? handlePickElement
-            : undefined
-        }
-        pickActive={pickActive}
-        pickDisabled={!tabId || isUnreachable}
-        pickDisabledReason={
-          isUnreachable
-            ? gt`Page didn't load. Pick is unavailable until the page renders`
-            : undefined
-        }
-        leadingActions={
-          activeProfileId !== browserDefaults.profileId || hasTabInOtherBrowser || agentDriving ? (
-            <div className="flex shrink-0 items-center gap-1.5">
-              {activeProfileId !== browserDefaults.profileId || hasTabInOtherBrowser ? (
-                <SharedTooltipTrigger
-                  render={<Badge variant="outline" className="max-w-28 shrink-0" />}
-                  label={profileLabel}
-                >
-                  <span className="truncate" dir={textDirection(activeProfileName)}>
-                    {activeProfileName}
-                  </span>
-                  {isElectron && isServerTab ? (
-                    <EnvironmentMachineIcon aria-hidden kind={environmentMachine} />
-                  ) : null}
-                  {profileLocation === null ? null : (
-                    <span className="sr-only">, {profileLocation}</span>
-                  )}
-                </SharedTooltipTrigger>
-              ) : null}
-              {agentDriving ? (
-                <div
-                  data-slot="agent-driving-indicator"
-                  className="inline-flex shrink-0 items-center gap-1 rounded-md border border-border/70 bg-muted/60 px-2 py-0.5 text-2xs text-foreground"
-                >
-                  <span className="size-1.5 shrink-0 rounded-full bg-primary" aria-hidden="true" />
-                  <span>
-                    <T>Agent active</T>
-                  </span>
-                  <button
-                    type="button"
-                    onClick={handleTakeControl}
-                    className="ml-0.5 cursor-pointer rounded px-1 py-0.5 text-2xs font-medium text-muted-foreground transition-colors hover:bg-background hover:text-foreground"
+      {ChromeComponent ? (
+        <ChromeComponent
+          url={url}
+          loading={loading || serverStreamPending}
+          canGoBack={canGoBack && !serverInputDisabled}
+          canGoForward={canGoForward && !serverInputDisabled}
+          refreshDisabled={refreshDisabled || serverInputDisabled}
+          inputDisabled={serverInputDisabled}
+          onBack={handleBack}
+          onForward={handleForward}
+          onRefresh={handleRefresh}
+          onStopLoading={handleStopLoading}
+          onSubmit={(next) => void handleSubmitUrl(next)}
+          moreMenu={moreMenu}
+        />
+      ) : (
+        <PreviewChromeRow
+          url={url}
+          loading={loading || serverStreamPending}
+          canGoBack={canGoBack && !serverInputDisabled}
+          canGoForward={canGoForward && !serverInputDisabled}
+          refreshDisabled={refreshDisabled || serverInputDisabled}
+          inputDisabled={serverInputDisabled}
+          urlInputRef={urlInputRef}
+          onBack={handleBack}
+          onForward={handleForward}
+          onRefresh={handleRefresh}
+          onStopLoading={handleStopLoading}
+          onSubmit={(next) => void handleSubmitUrl(next)}
+          onOpenServerUrl={(next) => void handleOpenServerUrl(next)}
+          environmentId={threadRef.environmentId}
+          configuredUrls={configuredUrls}
+          onOpenInBrowser={tabId ? handleOpenInBrowser : undefined}
+          onCapture={previewBridge && tabId && !isServerTab ? handleCapture : undefined}
+          captureDisabled={recordingRuntimeTabId === null && (!desktopOverlay || isUnreachable)}
+          recording={recordingRuntimeTabId !== null}
+          onPictureInPicture={
+            !moreMenuActions && tabId && (isServerTab || previewBridge)
+              ? handlePictureInPicture
+              : undefined
+          }
+          pictureInPictureDisabled={
+            showEmptyState || isUnreachable || (!isServerTab && !desktopOverlay?.hasWebContents)
+          }
+          onPickElement={
+            previewBridge && tabId && !isServerTab && (!moreMenuActions || pickActive)
+              ? handlePickElement
+              : undefined
+          }
+          pickActive={pickActive}
+          pickDisabled={!tabId || isUnreachable}
+          pickDisabledReason={
+            isUnreachable
+              ? gt`Page didn't load. Pick is unavailable until the page renders`
+              : undefined
+          }
+          leadingActions={
+            activeProfileId !== browserDefaults.profileId ||
+            hasTabInOtherBrowser ||
+            agentDriving ? (
+              <div className="flex shrink-0 items-center gap-1.5">
+                {activeProfileId !== browserDefaults.profileId || hasTabInOtherBrowser ? (
+                  <SharedTooltipTrigger
+                    render={<Badge variant="outline" className="max-w-28 shrink-0" />}
+                    label={profileLabel}
                   >
-                    <T>Take control</T>
-                  </button>
-                </div>
-              ) : null}
-            </div>
-          ) : null
-        }
-        trailingActions={
-          moreMenuActions ||
-          (!showEmptyState && runtimeTabId !== null && previewToolbarActions.length > 0) ? (
-            <div className="flex items-center gap-0.5">
-              {!showEmptyState && runtimeTabId !== null
-                ? previewToolbarActions.map((action) => (
-                    <SharedTooltipTrigger
-                      key={`${action.extensionId}:${action.id}`}
-                      render={
-                        <Button
-                          variant="ghost-muted"
-                          size="xs"
-                          type="button"
-                          onClick={() => void action.run({ tabId: runtimeTabId, url })}
-                          aria-label={action.label}
-                        />
-                      }
-                      label={action.label}
+                    <span className="truncate" dir={textDirection(activeProfileName)}>
+                      {activeProfileName}
+                    </span>
+                    {isElectron && isServerTab ? (
+                      <EnvironmentMachineIcon aria-hidden kind={environmentMachine} />
+                    ) : null}
+                    {profileLocation === null ? null : (
+                      <span className="sr-only">, {profileLocation}</span>
+                    )}
+                  </SharedTooltipTrigger>
+                ) : null}
+                {agentDriving ? (
+                  <div
+                    data-slot="agent-driving-indicator"
+                    className="inline-flex shrink-0 items-center gap-1 rounded-md border border-border/70 bg-muted/60 px-2 py-0.5 text-2xs text-foreground"
+                  >
+                    <span
+                      className="size-1.5 shrink-0 rounded-full bg-primary"
+                      aria-hidden="true"
+                    />
+                    <span>
+                      <T>Agent active</T>
+                    </span>
+                    <button
+                      type="button"
+                      onClick={handleTakeControl}
+                      className="ml-0.5 cursor-pointer rounded px-1 py-0.5 text-2xs font-medium text-muted-foreground transition-colors hover:bg-background hover:text-foreground"
                     >
-                      <PaletteIcon className="text-primary" />
-                      <span className="hidden sm:inline">
-                        <Var>{action.label}</Var>
-                      </span>
-                    </SharedTooltipTrigger>
-                  ))
-                : null}
-              {moreMenuActions ? (
-                <PreviewMoreMenu
-                  enabled={
-                    runtimeTabId !== null &&
-                    (serverOwnsRendering || (desktopOverlay?.hasWebContents ?? false))
-                  }
-                  actions={{
-                    ...moreMenuActions,
-                    ...(previewBridge && tabId && !isServerTab
-                      ? {
-                          pickElement: handlePickElement,
-                          pickActive,
-                          capture: handleCapture,
-                          recording: recordingRuntimeTabId !== null,
+                      <T>Take control</T>
+                    </button>
+                  </div>
+                ) : null}
+              </div>
+            ) : null
+          }
+          trailingActions={
+            moreMenu ||
+            (!showEmptyState && runtimeTabId !== null && previewToolbarActions.length > 0) ? (
+              <div className="flex items-center gap-0.5">
+                {!showEmptyState && runtimeTabId !== null
+                  ? previewToolbarActions.map((action) => (
+                      <SharedTooltipTrigger
+                        key={`${action.extensionId}:${action.id}`}
+                        render={
+                          <Button
+                            variant="ghost-muted"
+                            size="xs"
+                            type="button"
+                            onClick={() => void action.run({ tabId: runtimeTabId, url })}
+                            aria-label={action.label}
+                          />
                         }
-                      : {}),
-                  }}
-                  {...(moveTarget
-                    ? { move: { label: moveLabel, onMove: () => void handleMoveTab() } }
-                    : {})}
-                  profileLabel={profileLabel}
-                  findShortcutLabel={shortcutLabelForCommand(keybindings, "preview.find", {
-                    context: { previewFocus: true },
-                  })}
-                  zoomFactor={
-                    serverOwnsRendering ? serverZoomFactor : (desktopOverlay?.zoomFactor ?? 1)
-                  }
-                  colorScheme={
-                    serverOwnsRendering
-                      ? (snapshot?.colorScheme ?? "system")
-                      : (desktopOverlay?.colorScheme ?? "system")
-                  }
-                  deviceToolbarVisible={viewport._tag !== "fill"}
-                  onToggleDeviceToolbar={handleToggleDeviceToolbar}
-                  nativePictureInPicture={desktopOverlay?.pictureInPicture ?? false}
-                />
-              ) : null}
-            </div>
-          ) : null
-        }
-      />
+                        label={action.label}
+                      >
+                        <PaletteIcon className="text-primary" />
+                        <span className="hidden sm:inline">
+                          <Var>{action.label}</Var>
+                        </span>
+                      </SharedTooltipTrigger>
+                    ))
+                  : null}
+                {moreMenu}
+              </div>
+            ) : null
+          }
+        />
+      )}
       <div ref={serverBodyRef} className="relative min-h-0 flex-1 overflow-hidden">
         {isServerTab && snapshot ? (
           <>
@@ -1344,7 +1398,7 @@ export function PreviewView({
             configuredUrls={configuredUrls}
             recentEntries={recentHistoryEntries}
             onRemoveRecent={(url) => removeUrlForThread(threadRef, url)}
-            openDisabled={serverInputDisabled}
+            openDisabled={false}
             onOpenUrl={(next) => void handleOpenServerUrl(next)}
           />
         ) : null}

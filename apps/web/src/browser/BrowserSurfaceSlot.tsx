@@ -86,9 +86,27 @@ function MainWindowBrowserSurfaceSlot(props: BrowserSurfaceSlotProps) {
     if (sheet?.parentElement && minZIndex > 0) {
       setLifted({ zIndex: minZIndex, container: sheet.parentElement });
     }
+    let zeroRectFrame: number | null = null;
+    let zeroRectRetries = 0;
+    const MAX_ZERO_RECT_RETRIES = 3;
     const update = () => {
       const rect = element.getBoundingClientRect();
       const presentation = presentationRef.current;
+      const hasArea = rect.width > 0 && rect.height > 0;
+      if (hasArea) {
+        zeroRectRetries = 0;
+      } else if (
+        presentation.visible &&
+        zeroRectFrame === null &&
+        zeroRectRetries < MAX_ZERO_RECT_RETRIES
+      ) {
+        // Initial flex mount can report 0x0 before layout settles; re-measure before staying parked.
+        zeroRectRetries += 1;
+        zeroRectFrame = window.requestAnimationFrame(() => {
+          zeroRectFrame = null;
+          update();
+        });
+      }
       const zIndex = Math.max(presentation.zIndex, minZIndex);
       const presented = lease.present(
         {
@@ -97,7 +115,7 @@ function MainWindowBrowserSurfaceSlot(props: BrowserSurfaceSlotProps) {
           width: Math.max(1, Math.round(rect.width)),
           height: Math.max(1, Math.round(rect.height)),
         },
-        presentation.visible && rect.width > 0 && rect.height > 0,
+        presentation.visible && hasArea,
         presentation.cornerRadius,
         zIndex,
       );
@@ -111,7 +129,7 @@ function MainWindowBrowserSurfaceSlot(props: BrowserSurfaceSlotProps) {
             width: Math.max(1, Math.round(rect.width)),
             height: Math.max(1, Math.round(rect.height)),
           },
-          rect.width > 0 && rect.height > 0,
+          hasArea,
           presentation.cornerRadius,
           zIndex,
         );
@@ -120,9 +138,10 @@ function MainWindowBrowserSurfaceSlot(props: BrowserSurfaceSlotProps) {
     updateRef.current = update;
     update();
     const observed: Element[] = [element];
-    // Inline shells animate without resizing the slot, so observe the shell too.
-    const panel = element.closest('[data-preview-panel-mode="inline"]');
-    if (panel) observed.push(panel);
+    // Inline shells and workspace stages can resize/reflow without immediately triggering on the slot alone.
+    const container = element.closest('[data-preview-panel-mode="inline"], [data-workspace-stage]');
+    if (container) observed.push(container);
+    else if (element.parentElement) observed.push(element.parentElement);
     // Sidebar width changes move the slot without changing its size or column offset.
     observed.push(...document.querySelectorAll('[data-slot="sidebar-gap"]'));
     const stopObserving = observeResize(observed, update);
@@ -132,6 +151,10 @@ function MainWindowBrowserSurfaceSlot(props: BrowserSurfaceSlotProps) {
     sheet?.addEventListener("transitionend", update);
     const disconnectFocus = connectBrowserSurfaceFocus(element, tabId);
     return () => {
+      if (zeroRectFrame !== null) {
+        window.cancelAnimationFrame(zeroRectFrame);
+        zeroRectFrame = null;
+      }
       stopObserving();
       disconnectFocus();
       sheet?.removeEventListener("transitionend", update);

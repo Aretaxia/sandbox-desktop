@@ -56,6 +56,7 @@ it.layer(layer)("PreviewManager", (it) => {
       expect(events[0]?.type).toBe("opened");
       if (events[0]?.type === "opened") {
         expect(events[0].tabId).toBe(snapshot.tabId);
+        expect(snapshot.serverEpoch).toBe(events[0].serverEpoch);
       }
     }),
   );

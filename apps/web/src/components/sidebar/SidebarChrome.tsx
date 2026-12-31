@@ -12,13 +12,16 @@ import {
   SearchIcon,
   XIcon,
 } from "lucide-react";
-import { type FormEvent, useEffect, useState } from "react";
+import { type FormEvent, useEffect, useEffectEvent, useState } from "react";
 import { T, useGT, Var } from "gt-react";
 import { memo, startTransition } from "react";
 import { useLocation, useNavigate } from "@tanstack/react-router";
 
 import { resolveExtensionKind } from "@t3tools/contracts/extensions";
-import { openCommandPalette } from "../../commandPaletteBus";
+import { isCommandPaletteOpen, openCommandPalette } from "../../commandPaletteBus";
+import { isEditableFocused } from "../../lib/editableFocus";
+import { isTerminalFocused } from "../../lib/terminalFocus";
+import { isModelPickerOpen } from "../../modelPickerVisibility";
 import {
   activateWorkspaceTab,
   closeWorkspaceTab,
@@ -231,7 +234,7 @@ function HistoryNavigationButton({
   );
 }
 
-const MAX_VISIBLE_BROWSER_TABS = 5;
+const MAX_VISIBLE_BROWSER_TABS = 8;
 const MAX_VISIBLE_APP_RECENT_ITEMS = 4;
 
 function ActiveAppRow({
@@ -565,20 +568,31 @@ function SidebarSandboxNav() {
     });
   };
 
-  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- binds Ctrl/Cmd+T global shortcut to open the unified Raycast-style Sandbox launcher
+  const handleNewTabShortcut = useEffectEvent(() => {
+    openNewBrowserTab();
+  });
+
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- binds Ctrl/Cmd+T global shortcut to open a new browser tab
   useEffect(() => {
     const handleKeyDown = (event: KeyboardEvent) => {
-      const mod = isMacPlatform(navigator.platform) ? event.metaKey : event.ctrlKey;
-      if (!mod || event.altKey || event.shiftKey || event.key.toLowerCase() !== "t") return;
-      const target = event.target as HTMLElement | null;
       if (
-        target &&
-        (target.tagName === "INPUT" || target.tagName === "TEXTAREA" || target.isContentEditable)
+        event.defaultPrevented ||
+        event.repeat ||
+        event.isComposing ||
+        isCommandPaletteOpen() ||
+        isModelPickerOpen() ||
+        isTerminalFocused()
       ) {
         return;
       }
+      const mod = isMacPlatform(navigator.platform)
+        ? event.metaKey && !event.ctrlKey
+        : event.ctrlKey && !event.metaKey;
+      if (!mod || event.altKey || event.shiftKey || event.code !== "KeyT") return;
+      if (isEditableFocused(event.target)) return;
       event.preventDefault();
-      openCommandPalette();
+      event.stopPropagation();
+      handleNewTabShortcut();
     };
     window.addEventListener("keydown", handleKeyDown);
     return () => window.removeEventListener("keydown", handleKeyDown);
@@ -622,8 +636,8 @@ function SidebarSandboxNav() {
           type="text"
           value={omniValue}
           onChange={(event) => setOmniValue(event.target.value)}
-          placeholder={gt`Search, URL, or ask…`}
-          aria-label={gt`Search, enter URL, or open command palette`}
+          placeholder={gt`Search web, URL, or ask…`}
+          aria-label={gt`Search web, enter URL, or ask`}
           className="min-w-0 flex-1 bg-transparent text-xs text-sidebar-foreground outline-none placeholder:text-sidebar-muted-foreground/70"
         />
         <kbd className="hidden shrink-0 rounded bg-background/55 px-1 py-0.5 text-3xs font-medium leading-none text-sidebar-muted-foreground/80 ring-1 ring-inset ring-sidebar-border/50 sm:inline">

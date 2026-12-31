@@ -197,6 +197,7 @@ export const make = Effect.gen(function* PreviewManagerMake() {
           : {}),
         ...(input.reveal === undefined ? {} : { reveal: input.reveal }),
         ...(input.openerTabId === undefined ? {} : { openerTabId: input.openerTabId }),
+        serverEpoch,
         updatedAt,
       };
       yield* SynchronizedRef.modifyEffect(stateRef, (state) =>

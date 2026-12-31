@@ -44,7 +44,11 @@ import { useTimelineRewind } from "./chat/useTimelineRewind";
 import { useThreadLifecycle } from "./chat/useThreadLifecycle";
 import { useRightPanelActions } from "./chat/useRightPanelActions";
 import { type TerminalLaunchContext, useChatTerminalActions } from "./chat/useChatTerminalActions";
-import { setActiveExtensionScope, useWorkspaceMode } from "../extensions/extensionRuntime";
+import {
+  setActiveExtensionScope,
+  setWorkspaceMode,
+  useWorkspaceMode,
+} from "../extensions/extensionRuntime";
 import { useComposerSend } from "./chat/useComposerSend";
 import { useComposerResume } from "./chat/useComposerResume";
 import { ThreadFind, ThreadFindCanvas } from "./chat/ThreadFindProvider";
@@ -185,6 +189,7 @@ import { orchestrationV2WorktreePending } from "@t3tools/shared/orchestrationV2T
 import { resolveTerminalSessionLabel } from "@t3tools/shared/terminalLabelsCopy";
 import { useAtomValue } from "@effect/atom-react";
 import {
+  startTransition,
   type CSSProperties,
   type MouseEvent as ReactMouseEvent,
   type SetStateAction,
@@ -240,10 +245,19 @@ import { PopoverCreateHandle } from "./ui/popover";
 import {
   selectThreadPanelOpen,
   selectThreadRightPanelState,
+  type RightPanelSurface,
   withoutConversationSurfaces,
   useRightPanelStore,
 } from "../rightPanelStore";
-import { isPreviewSupportedInRuntime } from "../previewStateStore";
+import { isPreviewSupportedInRuntime, readThreadPreviewState } from "../previewStateStore";
+import {
+  closeSplitBrowser,
+  expandSplitBrowserTab,
+  pinPreviewUrlAcrossThreads,
+  registerSplitBrowserHost,
+  setSplitBrowserFocused,
+  useWorkspaceTabsStore,
+} from "../workspaceTabsStore";
 import { ThreadPreviewMiniPlayerHost } from "./preview/ThreadPreviewMiniPlayerHost";
 import { useThreadPreviewCanvasSource } from "./preview/threadPreviewMiniPlayerState";
 import {
@@ -1338,8 +1352,32 @@ export default function ChatView(props: ChatViewProps) {
     ),
   );
   const canReuseTerminal = activeThreadKnownSessionsRaw !== null;
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- registers this thread's ChatRightPanel as the active host for the Space-scoped split browser tab
+  useLayoutEffect(() => {
+    if (embedded || poppedOut) return;
+    return registerSplitBrowserHost();
+  }, [embedded, poppedOut]);
+  const splitBrowserTab = useWorkspaceTabsStore((state) => {
+    if (embedded || poppedOut || !state.splitBrowserTabId) return null;
+    return (
+      state.tabs.find((tab) => tab.id === state.splitBrowserTabId && tab.kind === "browser") ?? null
+    );
+  });
+  const splitBrowserFocused = useWorkspaceTabsStore((state) =>
+    embedded || poppedOut ? false : state.splitBrowserFocused,
+  );
+  const pinnedBrowserSurface: Extract<RightPanelSurface, { kind: "workspace-browser" }> | null =
+    splitBrowserTab
+      ? {
+          id: `workspace-browser:${splitBrowserTab.id}`,
+          kind: "workspace-browser",
+          tabId: splitBrowserTab.id,
+          title: splitBrowserTab.title,
+          ...(splitBrowserTab.url ? { url: splitBrowserTab.url } : {}),
+        }
+      : null;
   const previewPanelOpen = activeRightPanelSurface?.kind === "preview" && browserAvailable;
-  const rightPanelOpen = rightPanelState.isOpen;
+  const rightPanelOpen = rightPanelState.isOpen || pinnedBrowserSurface !== null;
   const { active: panelAnimationsActive, durationMs: panelAnimationDurationMs } =
     usePanelAnimationSettings();
   // `usePanelPresence` keeps the last open value and compares it by identity, so it takes the
@@ -1365,6 +1403,19 @@ export default function ChatView(props: ChatViewProps) {
     renderedRightPanelSurfaces.find(
       (surface) => surface.id === renderedRightPanelState?.activeSurfaceId,
     ) ?? null;
+  const mergedRightPanelSurfaces = pinnedBrowserSurface
+    ? [pinnedBrowserSurface, ...renderedRightPanelSurfaces]
+    : renderedRightPanelSurfaces;
+  const effectiveRenderedRightPanelSurface =
+    pinnedBrowserSurface &&
+    (splitBrowserFocused || !rightPanelState.isOpen || renderedRightPanelSurface === null)
+      ? pinnedBrowserSurface
+      : renderedRightPanelSurface;
+  const effectiveActiveRightPanelSurface =
+    pinnedBrowserSurface &&
+    (splitBrowserFocused || !rightPanelState.isOpen || activeRightPanelSurface === null)
+      ? pinnedBrowserSurface
+      : activeRightPanelSurface;
   const previewMiniPlayerVisible = shouldRenderPreviewMiniPlayer(
     activePreviewMiniPlayer?.source ?? null,
     renderedRightPanelSurface,
@@ -4116,11 +4167,92 @@ export default function ChatView(props: ChatViewProps) {
     return embedded ? null : <NoActiveThreadState />;
   }
 
+  const handleExpandPinnedBrowser = () => {
+    const expanded = expandSplitBrowserTab();
+    if (!expanded) return;
+    startTransition(() => {
+      setWorkspaceMode("code");
+      void navigate({ to: "/" });
+    });
+  };
+
+  const handlePinBrowserAcrossThreads = (
+    surface: Extract<RightPanelSurface, { kind: "preview" }>,
+  ) => {
+    if (!activeThreadRef || !surface.resourceId) return;
+    const snapshot = readThreadPreviewState(activeThreadRef).sessions[surface.resourceId];
+    if (!snapshot || snapshot.navStatus._tag === "Idle") return;
+    const url = snapshot.navStatus.url.trim();
+    if (!url) return;
+    pinPreviewUrlAcrossThreads({
+      url,
+      title: snapshot.navStatus.title.trim() || undefined,
+    });
+    closeRightPanelSurfaceStable(surface);
+  };
+
+  const handleActivateUnifiedRightPanelSurface = (surface: RightPanelSurface) => {
+    if (surface.kind === "workspace-browser") {
+      setSplitBrowserFocused(true);
+      return;
+    }
+    setSplitBrowserFocused(false);
+    activateRightPanelSurfaceStable(surface);
+  };
+
+  const handleCloseUnifiedRightPanelSurface = (surface: RightPanelSurface) => {
+    if (surface.kind === "workspace-browser") {
+      closeSplitBrowser();
+      return;
+    }
+    closeRightPanelSurfaceStable(surface);
+  };
+
+  const handleCloseUnifiedSelectedSurfaces = (surfaces: readonly RightPanelSurface[]) => {
+    if (surfaces.some((surface) => surface.kind === "workspace-browser")) {
+      closeSplitBrowser();
+    }
+    const threadSurfaces = surfaces.filter((surface) => surface.kind !== "workspace-browser");
+    if (threadSurfaces.length > 0) {
+      closeSelectedRightPanelSurfaces(threadSurfaces);
+    }
+  };
+
+  const handleCloseUnifiedOtherSurfaces = (surface: RightPanelSurface) => {
+    if (surface.kind === "workspace-browser") {
+      closeAllRightPanelSurfacesStable();
+      return;
+    }
+    closeSplitBrowser();
+    closeOtherRightPanelSurfacesStable(surface);
+  };
+
+  const handleCloseUnifiedAllSurfaces = () => {
+    closeSplitBrowser();
+    closeAllRightPanelSurfacesStable();
+  };
+
+  const handleToggleUnifiedRightPanel = () => {
+    if (pinnedBrowserSurface !== null && !rightPanelState.isOpen) {
+      closeSplitBrowser();
+      return;
+    }
+    toggleRightPanelStable();
+  };
+
+  const handleCloseUnifiedRightPanelSheet = () => {
+    if (pinnedBrowserSurface !== null && !rightPanelState.isOpen) {
+      closeSplitBrowser();
+      return;
+    }
+    closePreviewPanelStable();
+  };
+
   const rightPanelContent = activeThreadRef ? (
     <ThreadRightPanelSurfaceContent
-      surface={renderedRightPanelSurface}
-      surfaces={renderedRightPanelSurfaces}
-      activeSurfaceId={activeRightPanelSurface?.id ?? null}
+      surface={effectiveRenderedRightPanelSurface}
+      surfaces={mergedRightPanelSurfaces}
+      activeSurfaceId={effectiveActiveRightPanelSurface?.id ?? null}
       threadRef={activeThreadRef}
       serverThreadRef={routeKind === "server" ? routeThreadRef : null}
       environmentId={activeThread.environmentId}
@@ -4132,10 +4264,13 @@ export default function ChatView(props: ChatViewProps) {
       filesHead={filesHead}
       getShortcutContext={getShortcutContextStable}
       onSendAnnotation={sendPreviewAnnotationStable}
-      onCloseSurface={closeRightPanelSurface}
+      onCloseSurface={handleCloseUnifiedRightPanelSurface}
       sideChatParentPanel={sideChatParentPanel}
       onBackToSubagents={subagentsSurfaceAvailable ? addSubagentsSurfaceStable : undefined}
       onOpenInMainView={openSurfaceInMainView}
+      workspaceBrowserTab={splitBrowserTab}
+      onExpandWorkspaceBrowser={handleExpandPinnedBrowser}
+      onCloseWorkspaceBrowser={closeSplitBrowser}
       terminal={{
         launchContext: activeTerminalLaunchContext ?? null,
         keybindings,
@@ -4189,7 +4324,7 @@ export default function ChatView(props: ChatViewProps) {
     rightPanelShortcutLabel: shortcutLabelForCommand(keybindings, "rightPanel.toggle"),
     onToggleTerminal: toggleTerminalVisibilityStable,
     onToggleThreadPanel: toggleThreadPanelStable,
-    onToggleRightPanel: toggleRightPanelStable,
+    onToggleRightPanel: handleToggleUnifiedRightPanel,
   } satisfies PanelLayoutControlsProps;
   const rightPanelMaximizeShortcutLabel = shortcutLabelForCommand(
     keybindings,
@@ -4986,7 +5121,7 @@ export default function ChatView(props: ChatViewProps) {
             settings.sharedPanelWidth ? undefined : `t3code:preview-panel-width:${activeThreadKey}`
           }
           sheetAnimationDurationMs={panelAnimationsActive ? panelAnimationDurationMs : 0}
-          onCloseSheet={closePreviewPanelStable}
+          onCloseSheet={handleCloseUnifiedRightPanelSheet}
           open={rightPanelOpen}
           keybindings={keybindings}
           getShortcutContext={getShortcutContextStable}
@@ -5003,16 +5138,16 @@ export default function ChatView(props: ChatViewProps) {
               </div>
             ) : null
           }
-          surfaces={renderedRightPanelSurfaces}
+          surfaces={mergedRightPanelSurfaces}
           selectionScope={activeThreadKey}
           environmentId={activeThreadRef.environmentId}
-          activeSurfaceId={renderedRightPanelSurface?.id ?? null}
+          activeSurfaceId={effectiveRenderedRightPanelSurface?.id ?? null}
           pendingSurfaceIds={pendingFileSurfaceIds}
           terminalLabelsById={activeTerminalLabelsById}
-          onActivate={activateRightPanelSurfaceStable}
+          onActivate={handleActivateUnifiedRightPanelSurface}
           onKeepFile={keepFileSurfaceStable}
-          onCloseSurface={closeRightPanelSurfaceStable}
-          onCloseSelectedSurfaces={closeSelectedRightPanelSurfaces}
+          onCloseSurface={handleCloseUnifiedRightPanelSurface}
+          onCloseSelectedSurfaces={handleCloseUnifiedSelectedSurfaces}
           onOpenInMainView={openSurfaceInMainView}
           onRenameDevice={(surfaceId, title) => {
             if (activeThreadRef)
@@ -5025,14 +5160,19 @@ export default function ChatView(props: ChatViewProps) {
                   messages(msg({ context: "a simulator or emulator" })`Device`),
                 );
           }}
-          onCloseOtherSurfaces={closeOtherRightPanelSurfacesStable}
+          onCloseOtherSurfaces={handleCloseUnifiedOtherSurfaces}
           onCloseSurfacesToRight={closeRightPanelSurfacesToRightStable}
-          onCloseAllSurfaces={closeAllRightPanelSurfacesStable}
+          onCloseAllSurfaces={handleCloseUnifiedAllSurfaces}
           onMoveSurfaces={moveRightPanelSurfacesStable}
           onCopyFilePath={copyRightPanelFilePathStable}
           onAddBrowser={() => createBrowserSurface()}
           onAddBrowserInProfile={createBrowserSurfaceStable}
           onDuplicateBrowser={duplicateBrowserSurfaceStable}
+          onPinBrowserAcrossThreads={
+            !embedded && !poppedOut ? handlePinBrowserAcrossThreads : undefined
+          }
+          onExpandWorkspaceBrowser={handleExpandPinnedBrowser}
+          onUnpinWorkspaceBrowser={closeSplitBrowser}
           onAddTerminal={addTerminalSurfaceStable}
           onAddDiff={addDiffSurfaceStable}
           onAddFiles={addFilesSurfaceStable}

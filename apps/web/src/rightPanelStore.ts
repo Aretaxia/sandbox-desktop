@@ -123,6 +123,14 @@ export type RightPanelSurface =
       environmentId: string;
       runId: string;
       title: string;
+    }
+  /** Synthetic Space-scoped browser tab hosted inside ChatRightPanel across thread switches. */
+  | {
+      id: `workspace-browser:${string}`;
+      kind: "workspace-browser";
+      tabId: string;
+      title: string;
+      url?: string;
     };
 
 export type ThreadSurface = { id: `thread:${string}`; kind: "thread"; threadId: ThreadId };
@@ -1957,7 +1965,8 @@ export function selectActiveRightPanel(
 ): RightPanelKind | null {
   const state = selectThreadRightPanelState(byThreadKey, ref);
   if (!state.isOpen) return null;
-  return state.surfaces.find((surface) => surface.id === state.activeSurfaceId)?.kind ?? null;
+  const active = state.surfaces.find((surface) => surface.id === state.activeSurfaceId);
+  return active && active.kind !== "workspace-browser" ? active.kind : null;
 }
 
 export function selectActiveRightPanelSurface(

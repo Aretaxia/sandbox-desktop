@@ -1,4 +1,4 @@
-import type { InstalledExtension } from "@t3tools/contracts";
+import type { InstalledExtension } from "@t3tools/contracts/extensions";
 import {
   AppWindowIcon,
   ExternalLinkIcon,
@@ -33,11 +33,13 @@ export function AppCanvasControls({
   appLabel,
   browserOpen,
   onToggleBrowser,
+  onCloseBrowser,
 }: {
   readonly extension: InstalledExtension | undefined;
   readonly appLabel: string;
   readonly browserOpen?: boolean;
   readonly onToggleBrowser?: () => void;
+  readonly onCloseBrowser?: () => void;
 }) {
   const gt = useGT();
   const [popoverOpen, setPopoverOpen] = useState(false);
@@ -46,6 +48,16 @@ export function AppCanvasControls({
   const [reverting, setReverting] = useState(false);
   const [feedback, setFeedback] = useState<string | null>(null);
   const customizationSession = useAppCustomization(extension?.manifest.id);
+  const chatPanelOpen = Boolean(customizationSession?.panelOpen && !browserOpen);
+  const toggleChatPanel = () => {
+    if (!extension || !customizationSession) return;
+    if (chatPanelOpen) {
+      setAppCustomizationPanelOpen(extension.manifest.id, false);
+      return;
+    }
+    if (browserOpen) onCloseBrowser?.();
+    setAppCustomizationPanelOpen(extension.manifest.id, true);
+  };
   const { linkedTargets, syncingExtensionId, syncExtension } = useSyncExtensionToLinkedMachines();
   const isSyncing = extension !== undefined && syncingExtensionId === extension.manifest.id;
   const canAddToDock =
@@ -98,6 +110,7 @@ export function AppCanvasControls({
     setSubmitting(true);
     setFeedback(null);
     try {
+      if (browserOpen) onCloseBrowser?.();
       await customizeExtensionFromHost({
         extensionId: extension.manifest.id,
         appLabel,
@@ -132,7 +145,13 @@ export function AppCanvasControls({
     >
       <div className="pointer-events-auto flex items-center gap-0.5 rounded-full border border-border/75 bg-background/85 px-1.5 py-0.5 shadow-xs backdrop-blur-md">
         {extension ? (
-          <Popover open={popoverOpen} onOpenChange={setPopoverOpen}>
+          <Popover
+            open={popoverOpen}
+            onOpenChange={(open) => {
+              setPopoverOpen(open);
+              if (!open) setFeedback(null);
+            }}
+          >
             <PopoverTrigger
               render={
                 <Button
@@ -157,11 +176,18 @@ export function AppCanvasControls({
                   onChange={(event) => setRequestText(event.target.value)}
                   onKeyDown={handleKeyDown}
                   placeholder={gt`Describe what to add or change…`}
-                  className="w-full resize-none rounded-lg border border-border/80 bg-background px-2.5 py-2 text-xs text-foreground outline-hidden placeholder:text-muted-foreground focus:border-border focus:ring-1 focus:ring-inset focus:ring-ring/40"
+                  aria-label={gt`Customization request`}
+                  className="w-full resize-none rounded-lg border border-border/80 bg-background px-2.5 py-2 text-base text-foreground outline-hidden placeholder:text-muted-foreground focus:border-border focus:ring-1 focus:ring-inset focus:ring-ring/60 sm:text-xs"
                 />
-                {feedback ? <p className="text-2xs text-muted-foreground">{feedback}</p> : null}
-                <div className="flex items-center justify-between gap-1.5">
-                  <div className="flex items-center gap-1">
+                <p
+                  role="status"
+                  aria-live="polite"
+                  className={feedback ? "text-2xs text-muted-foreground" : "sr-only"}
+                >
+                  {feedback ?? ""}
+                </p>
+                <div className="flex flex-wrap items-center justify-between gap-1.5">
+                  <div className="flex flex-wrap items-center gap-1">
                     <Button
                       type="button"
                       size="xs"
@@ -170,7 +196,7 @@ export function AppCanvasControls({
                       onClick={() => void handleRevert()}
                     >
                       <RotateCcwIcon className="size-3" />
-                      {reverting ? <T>Restoring...</T> : <T>Revert last change</T>}
+                      {reverting ? <T>Restoring…</T> : <T>Revert last change</T>}
                     </Button>
                     {linkedTargets.length > 0 ? (
                       <SharedTooltipTrigger
@@ -186,8 +212,10 @@ export function AppCanvasControls({
                         label={gt`Sync ${{ app: appLabel }} to ${{ targets: linkedTargets.map((env) => env.label).join(", ") }}`}
                         side="bottom"
                       >
-                        <RefreshCwIcon className={`size-3 ${isSyncing ? "animate-spin" : ""}`} />
-                        {isSyncing ? <T>Syncing...</T> : <T>Sync to linked</T>}
+                        <RefreshCwIcon
+                          className={`size-3 ${isSyncing ? "motion-safe:animate-spin" : ""}`}
+                        />
+                        {isSyncing ? <T>Syncing…</T> : <T>Sync to linked</T>}
                       </SharedTooltipTrigger>
                     ) : null}
                     {customizationSession ? (
@@ -196,15 +224,12 @@ export function AppCanvasControls({
                         size="xs"
                         variant="ghost"
                         onClick={() => {
-                          setAppCustomizationPanelOpen(
-                            extension.manifest.id,
-                            !customizationSession.panelOpen,
-                          );
+                          toggleChatPanel();
                           setPopoverOpen(false);
                         }}
                       >
                         <MessageSquareIcon className="size-3" />
-                        <T>View in chat</T>
+                        {chatPanelOpen ? <T>Hide chat</T> : <T>View in chat</T>}
                       </Button>
                     ) : null}
                   </div>
@@ -224,18 +249,13 @@ export function AppCanvasControls({
               <Button
                 type="button"
                 size="icon-xs"
-                variant={customizationSession.panelOpen ? "secondary" : "ghost"}
-                aria-label={customizationSession.panelOpen ? gt`Hide agent chat` : gt`View in chat`}
-                aria-pressed={customizationSession.panelOpen}
-                onClick={() =>
-                  setAppCustomizationPanelOpen(
-                    extension.manifest.id,
-                    !customizationSession.panelOpen,
-                  )
-                }
+                variant={chatPanelOpen ? "secondary" : "ghost"}
+                aria-label={chatPanelOpen ? gt`Hide agent chat` : gt`View in chat`}
+                aria-pressed={chatPanelOpen}
+                onClick={toggleChatPanel}
               />
             }
-            label={customizationSession.panelOpen ? gt`Hide chat` : gt`View in chat`}
+            label={chatPanelOpen ? gt`Hide chat` : gt`View in chat`}
             side="bottom"
           >
             <MessageSquareIcon className="size-3.5" />
@@ -268,7 +288,7 @@ export function AppCanvasControls({
                 size="icon-xs"
                 variant="ghost"
                 aria-label={gt`Open ${{ app: appLabel }} in window`}
-                onClick={() => openStandaloneAppWindow(extension.manifest.id)}
+                onClick={() => openStandaloneAppWindow(extension.manifest.id, appLabel)}
               />
             }
             label={gt`Open in window`}

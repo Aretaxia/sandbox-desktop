@@ -1,9 +1,11 @@
 import type { ScopedThreadRef } from "@t3tools/contracts/environment";
 import type { DesktopPreviewColorScheme } from "@t3tools/contracts/ipc";
 import type { PreviewViewportSetting } from "@t3tools/contracts/preview";
+import { T } from "gt-react";
 import { useShallow } from "zustand/react/shallow";
 import { useEffect, useEffectEvent, useRef, useState } from "react";
 
+import { Button } from "~/components/ui/button";
 import { guestRequests, previewBridge } from "~/components/preview/previewBridge";
 import {
   preventThumbButtonFocus,
@@ -88,7 +90,8 @@ export function HostedBrowserWebview(props: {
     serverRendering,
   } = props;
   const clientSettingsHydrated = useClientSettingsHydrated();
-  const config = usePreviewWebviewConfig(threadRef.environmentId, profileId);
+  const configState = usePreviewWebviewConfig(threadRef.environmentId, profileId);
+  const config = configState.status === "ready" ? configState.config : null;
   const [initialSrc] = useState(() => initialUrl ?? "about:blank");
   const tabLeaseRef = useRef<AcquiredDesktopTab | null>(null);
   const wrapperRef = useRef<HTMLDivElement | null>(null);
@@ -399,7 +402,7 @@ export function HostedBrowserWebview(props: {
     };
   }, [clientSettingsHydrated, fullDetail, runtimeTabId, serverDriven]);
 
-  if (!clientSettingsHydrated || !config) return null;
+  if (!clientSettingsHydrated) return null;
 
   // This fixed wrapper sits outside the right panel shell, so it takes thumb presses itself.
   const navigateThumb = (direction: "back" | "forward") => {
@@ -408,6 +411,39 @@ export function HostedBrowserWebview(props: {
   };
 
   const renderingActive = active || backgroundActivity || pictureInPicture || recordingActive;
+  const wrapperStyle = resolveHostedBrowserWebviewWrapperStyle({
+    active,
+    renderingActive,
+    cornerRadius: presentation.cornerRadius,
+    zIndex: presentation.zIndex,
+    rect: lastRect,
+    hiddenSize: { width: hiddenWidth, height: hiddenHeight },
+  });
+
+  if (configState.status === "error") {
+    if (!active || !lastRect) return null;
+    return (
+      <div
+        id={browserSurfaceElementId(runtimeTabId)}
+        className="fixed flex items-center justify-center overflow-hidden bg-background p-6"
+        style={wrapperStyle}
+        data-preview-config-error={runtimeTabId}
+      >
+        <div className="flex max-w-xs flex-col items-center gap-2.5 text-center">
+          <p className="text-sm font-medium text-foreground">
+            <T>Browser preview failed to initialize</T>
+          </p>
+          <p className="text-xs text-muted-foreground">{configState.message}</p>
+          <Button size="xs" variant="outline" onClick={configState.retry}>
+            <T>Retry</T>
+          </Button>
+        </div>
+      </div>
+    );
+  }
+
+  if (!config) return null;
+
   // Electron clips a guest's native surface at the window edge, so a hidden guest draws scaled to fit.
   const fitScale =
     active && lastRect
@@ -418,14 +454,6 @@ export function HostedBrowserWebview(props: {
         );
   const viewportScale = layout.viewportScale * fitScale;
   const viewportTransform = resolveBrowserViewportTransform(viewportScale, fullDetail);
-  const wrapperStyle = resolveHostedBrowserWebviewWrapperStyle({
-    active,
-    renderingActive,
-    cornerRadius: presentation.cornerRadius,
-    zIndex: presentation.zIndex,
-    rect: lastRect,
-    hiddenSize: { width: hiddenWidth, height: hiddenHeight },
-  });
 
   return (
     <div

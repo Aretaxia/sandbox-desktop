@@ -257,13 +257,15 @@ export function WorkspaceTitlebarControls(props: {
   }, [rightPanelOpen, maximized]);
 
   const mobileSidebarSheetMounted = useMobileSidebarSheetMounted();
-  const hasSplitBrowser = useWorkspaceTabsStore((state) => state.splitBrowserTabId !== null);
+  const hasExternalSplitBrowser = useWorkspaceTabsStore(
+    (state) => state.splitBrowserTabId !== null && state.splitBrowserHostCount === 0,
+  );
   return (
     <div
       ref={controlsRef}
       className={cn(
         "pointer-events-none z-50 mr-px flex h-[var(--workspace-topbar-height)] items-center gap-1 [-webkit-app-region:no-drag]",
-        hasSplitBrowser
+        hasExternalSplitBrowser
           ? "absolute top-0 right-3"
           : "fixed top-[var(--workspace-controls-top)] right-[var(--workspace-controls-right)]",
         mobileSidebarSheetMounted && "hidden",

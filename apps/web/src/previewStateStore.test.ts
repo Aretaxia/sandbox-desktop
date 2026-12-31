@@ -305,6 +305,20 @@ describe("previewStateStore (single-tab)", () => {
     expect(state.serverRevision).toBe(0);
   });
 
+  it("adopts serverEpoch from an opened snapshot so initial list reconciliation does not flip it", () => {
+    const opened = makeSnapshot({ tabId: "tab_open", serverEpoch });
+    applyPreviewServerSnapshot(ref, opened);
+    expect(readThreadPreviewState(ref).serverEpoch).toBe(serverEpoch);
+
+    reconcilePreviewServerSessions(ref, {
+      sessions: [opened],
+      serverEpoch,
+      revision: 1,
+    });
+    expect(readThreadPreviewState(ref).serverEpoch).toBe(serverEpoch);
+    expect(readThreadPreviewState(ref).listLoaded).toBe(true);
+  });
+
   it("does not replace a streamed snapshot with older SWR data", () => {
     applyPreviewServerSnapshot(
       ref,

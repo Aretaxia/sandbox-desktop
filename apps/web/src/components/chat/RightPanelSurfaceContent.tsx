@@ -25,6 +25,8 @@ import {
   type RightPanelSurface,
   useRightPanelStore,
 } from "../../rightPanelStore";
+import type { WorkspaceTab } from "../../workspaceTabsStore";
+import { WorkspaceBrowserTabView } from "../WorkspaceBrowserTabView";
 import {
   PersistentThreadTerminalPanel,
   type PersistentThreadTerminalPanelProps,
@@ -108,6 +110,9 @@ interface RightPanelSurfaceContentProps {
   readonly onOpenInMainView?:
     | ((surface: Extract<RightPanelSurface, { kind: "thread" | "linked-thread" }>) => void)
     | undefined;
+  readonly workspaceBrowserTab?: WorkspaceTab | null | undefined;
+  readonly onExpandWorkspaceBrowser?: (() => void) | undefined;
+  readonly onCloseWorkspaceBrowser?: (() => void) | undefined;
 }
 
 type FilePanelSurface = Extract<RightPanelSurface, { kind: "files" | "file" }>;
@@ -257,6 +262,7 @@ function SelectedSurface(props: RightPanelSurfaceContentProps) {
       return (
         <Suspense fallback={null}>
           <PreviewPanel
+            key={scopedThreadKey(threadRef)}
             mode="embedded"
             threadRef={threadRef}
             tabId={surface.resourceId}
@@ -453,6 +459,16 @@ function SelectedSurface(props: RightPanelSurfaceContentProps) {
             }}
           />
         </Suspense>
+      );
+    case "workspace-browser":
+      if (!props.workspaceBrowserTab) return null;
+      return (
+        <WorkspaceBrowserTabView
+          tab={props.workspaceBrowserTab}
+          mode="split"
+          onExpandToFull={props.onExpandWorkspaceBrowser}
+          onCloseSplit={props.onCloseWorkspaceBrowser}
+        />
       );
     case "files":
     case "file":
