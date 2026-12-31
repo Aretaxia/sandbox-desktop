@@ -1,6 +1,6 @@
 import { thrownErrorMessage } from "@t3tools/client-runtime/errors";
+import { AuthSettingsWriteScope } from "@t3tools/contracts/auth";
 import {
-  AuthSettingsWriteScope,
   checkExtensionCompatibility,
   type ExtensionCatalogEntry,
   type ExtensionKind,
@@ -10,7 +10,7 @@ import {
   type InstalledExtension,
   resolveExtensionKind,
   resolveExtensionWorksWith,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/extensions";
 import {
   isAtomCommandInterrupted,
   squashAtomCommandFailure,
@@ -40,9 +40,10 @@ import {
   Trash2Icon,
   WrenchIcon,
 } from "lucide-react";
-import { msg, T, useGT, useMessages, Var } from "gt-react";
+import { msg, Plural, T, useGT, useMessages, Var } from "gt-react";
 import { useState } from "react";
 
+import { requestConfirmDialog } from "../../confirmDialog";
 import { openStandaloneAppWindow, setWorkspaceMode } from "../../extensions/extensionRuntime";
 import { useSyncExtensionToLinkedMachines } from "../../extensions/useSyncExtensionToLinkedMachines";
 import { useTheme } from "../../hooks/useTheme";
@@ -69,6 +70,7 @@ import {
 } from "../ui/dialog";
 import { Input } from "../ui/input";
 import { ScrollArea } from "../ui/scroll-area";
+import { SharedTooltipTrigger } from "../ui/shared-tooltip";
 import { toastManager } from "../ui/toast";
 import {
   buildTemplateSpaceConfig,
@@ -188,9 +190,10 @@ function ThemeSwatchSquircle({
       aria-hidden
       className="grid size-10 shrink-0 grid-cols-2 grid-rows-2 overflow-hidden rounded-xl border border-border/70 shadow-xs"
     >
-      {swatches.map((hex) => (
-        <span key={hex} style={{ backgroundColor: hex }} />
-      ))}
+      <span style={{ backgroundColor: swatches[0] }} />
+      <span style={{ backgroundColor: swatches[1] }} />
+      <span style={{ backgroundColor: swatches[2] }} />
+      <span style={{ backgroundColor: swatches[3] }} />
     </span>
   );
 }
@@ -438,8 +441,28 @@ export function DiscoverPage() {
     });
   };
 
+  const hasActiveFilters =
+    kindFilter !== "all" ||
+    categoryFilter !== "all" ||
+    officialOnly ||
+    installedOnly ||
+    searchQuery.trim().length > 0;
+
+  const clearFilters = () => {
+    setKindFilter("all");
+    setCategoryFilter("all");
+    setOfficialOnly(false);
+    setInstalledOnly(false);
+    setSearchQuery("");
+  };
+
   const runUninstall = async (ext: InstalledExtension) => {
-    if (!primaryEnvironmentId) return;
+    if (!primaryEnvironmentId || busyId !== null) return;
+    const message = gt`Uninstall ${{ name: ext.manifest.name }}? Its extension files will be removed from this environment.`;
+    const confirmed =
+      (await requestConfirmDialog(message, { variant: "destructive", initialFocus: "cancel" })) ??
+      window.confirm(message);
+    if (!confirmed) return;
     setBusyId(ext.manifest.id);
     const result = await uninstallCommand({
       environmentId: primaryEnvironmentId,
@@ -505,7 +528,7 @@ export function DiscoverPage() {
     toastManager.add({
       type: "success",
       title: gt`${ext.manifest.name} reverted`,
-      description: gt`Restored snapshot ${result.value.restoredSnapshotId}.`,
+      description: gt`Restored the previous version.`,
     });
   };
 
@@ -557,7 +580,7 @@ export function DiscoverPage() {
   return (
     <div className="flex min-h-0 flex-1 flex-col bg-background">
       {/* Top Obsidian-style bar */}
-      <header className="flex h-14 shrink-0 items-center justify-between gap-4 border-b border-border/50 px-6">
+      <header className="flex min-h-14 shrink-0 flex-wrap items-center justify-between gap-3 border-b border-border/50 px-6 py-2 sm:flex-nowrap sm:gap-4 sm:py-0">
         <div className="flex shrink-0 items-center gap-2">
           <T3Wordmark className="size-4 text-primary" aria-hidden />
           <span className="text-sm font-semibold tracking-tight text-foreground">
@@ -565,7 +588,7 @@ export function DiscoverPage() {
           </span>
         </div>
 
-        <div className="flex h-9 w-full max-w-lg items-center gap-2 rounded-full border border-border/75 bg-card/85 px-3.5 transition-colors focus-within:border-ring/60">
+        <div className="order-3 flex h-9 w-full items-center gap-2 rounded-full border border-border/75 bg-card/85 px-3.5 transition-colors focus-within:border-ring/60 focus-within:ring-1 focus-within:ring-inset focus-within:ring-ring/60 sm:order-none sm:max-w-lg">
           <SearchIcon className="size-3.5 shrink-0 text-muted-foreground" />
           <input
             type="text"
@@ -573,13 +596,13 @@ export function DiscoverPage() {
             onChange={(event) => setSearchQuery(event.target.value)}
             placeholder={gt`Search apps, extensions, skills, templates, and themes…`}
             aria-label={gt`Search Discover`}
-            className="min-w-0 flex-1 bg-transparent text-xs text-foreground outline-none placeholder:text-muted-foreground/75"
+            className="min-w-0 flex-1 bg-transparent text-base text-foreground outline-hidden placeholder:text-muted-foreground/75 sm:text-xs"
           />
           {searchQuery ? (
             <button
               type="button"
               onClick={() => setSearchQuery("")}
-              className="cursor-pointer text-2xs text-muted-foreground hover:text-foreground"
+              className="cursor-pointer rounded-sm text-2xs text-muted-foreground outline-hidden hover:text-foreground focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
             >
               <T>Clear</T>
             </button>
@@ -590,24 +613,32 @@ export function DiscoverPage() {
           <Button size="xs" variant="ghost" onClick={() => setCustomInstallOpen(true)}>
             <PlusIcon className="size-3.5" />
             <span>
-              <T>Install URL</T>
+              <T>Install custom</T>
             </span>
           </Button>
-          <Button
-            size="icon-xs"
-            variant="ghost"
-            onClick={() => {
-              if (forceCatalogRefresh) {
-                catalogResult.refresh();
-              } else {
-                setForceCatalogRefresh(true);
-              }
-            }}
-            aria-label={gt`Refresh catalog`}
-            title={gt`Refresh remote extension catalog`}
+          <SharedTooltipTrigger
+            render={
+              <Button
+                size="icon-xs"
+                variant="ghost"
+                disabled={catalogResult.isPending}
+                onClick={() => {
+                  if (forceCatalogRefresh) {
+                    catalogResult.refresh();
+                  } else {
+                    setForceCatalogRefresh(true);
+                  }
+                }}
+                aria-label={gt`Refresh catalog`}
+              />
+            }
+            label={gt`Refresh remote extension catalog`}
+            side="bottom"
           >
-            <RefreshCwIcon className="size-3.5" />
-          </Button>
+            <RefreshCwIcon
+              className={`size-3.5 ${catalogResult.isPending ? "motion-safe:animate-spin" : ""}`}
+            />
+          </SharedTooltipTrigger>
         </div>
       </header>
 
@@ -616,7 +647,7 @@ export function DiscoverPage() {
           {/* Left Obsidian-style filter rail */}
           <aside className="flex flex-col gap-6">
             <div className="space-y-1.5">
-              <div className="px-3 text-3xs font-medium uppercase tracking-wider text-muted-foreground/70">
+              <div className="px-3 text-2xs font-medium uppercase tracking-wider text-muted-foreground/80">
                 <T>Type</T>
               </div>
               <nav className="flex flex-col gap-0.5" aria-label={gt`Discover types`}>
@@ -635,11 +666,12 @@ export function DiscoverPage() {
                     <button
                       key={tab.id}
                       type="button"
+                      aria-pressed={isSelected}
                       onClick={() => setKindFilter(tab.id)}
                       className={
                         isSelected
-                          ? "flex h-8 w-full cursor-pointer items-center gap-2.5 rounded-full bg-primary px-3 text-left text-xs font-medium text-primary-foreground shadow-xs transition-colors"
-                          : "flex h-8 w-full cursor-pointer items-center gap-2.5 rounded-full px-3 text-left text-xs text-muted-foreground transition-colors hover:bg-accent/60 hover:text-foreground"
+                          ? "flex h-8 w-full cursor-pointer items-center gap-2.5 rounded-full bg-primary px-3 text-left text-xs font-medium text-primary-foreground shadow-xs outline-hidden transition-colors focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
+                          : "flex h-8 w-full cursor-pointer items-center gap-2.5 rounded-full px-3 text-left text-xs text-muted-foreground outline-hidden transition-colors hover:bg-accent/60 hover:text-foreground focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
                       }
                     >
                       <tab.Icon className="size-3.5 shrink-0" />
@@ -647,8 +679,8 @@ export function DiscoverPage() {
                       <span
                         className={
                           isSelected
-                            ? "text-2xs text-primary-foreground/80"
-                            : "text-2xs text-muted-foreground/70"
+                            ? "tabular-nums text-2xs text-primary-foreground/80"
+                            : "tabular-nums text-2xs text-muted-foreground/70"
                         }
                       >
                         {countByKind(tab.id)}
@@ -660,7 +692,7 @@ export function DiscoverPage() {
             </div>
 
             <div className="space-y-1.5">
-              <div className="px-3 text-3xs font-medium uppercase tracking-wider text-muted-foreground/70">
+              <div className="px-3 text-2xs font-medium uppercase tracking-wider text-muted-foreground/80">
                 <T>Categories</T>
               </div>
               <div className="flex flex-col gap-0.5">
@@ -677,16 +709,17 @@ export function DiscoverPage() {
                     <button
                       key={cat.id}
                       type="button"
+                      aria-pressed={isSelected}
                       onClick={() => setCategoryFilter(isSelected ? "all" : cat.id)}
                       className={
                         isSelected
-                          ? "flex h-8 w-full cursor-pointer items-center gap-2.5 rounded-full bg-accent px-3 text-left text-xs font-medium text-foreground transition-colors"
-                          : "flex h-8 w-full cursor-pointer items-center gap-2.5 rounded-full px-3 text-left text-xs text-muted-foreground transition-colors hover:bg-accent/60 hover:text-foreground"
+                          ? "flex h-8 w-full cursor-pointer items-center gap-2.5 rounded-full bg-accent px-3 text-left text-xs font-medium text-foreground outline-hidden transition-colors focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
+                          : "flex h-8 w-full cursor-pointer items-center gap-2.5 rounded-full px-3 text-left text-xs text-muted-foreground outline-hidden transition-colors hover:bg-accent/60 hover:text-foreground focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
                       }
                     >
                       <cat.Icon className="size-3.5 shrink-0" />
                       <span className="flex-1 truncate">{cat.label}</span>
-                      <span className="text-2xs text-muted-foreground/70">
+                      <span className="tabular-nums text-2xs text-muted-foreground/70">
                         {countByCategory(cat.id)}
                       </span>
                     </button>
@@ -696,17 +729,18 @@ export function DiscoverPage() {
             </div>
 
             <div className="space-y-1.5">
-              <div className="px-3 text-3xs font-medium uppercase tracking-wider text-muted-foreground/70">
+              <div className="px-3 text-2xs font-medium uppercase tracking-wider text-muted-foreground/80">
                 <T>Other</T>
               </div>
               <div className="flex flex-col gap-0.5">
                 <button
                   type="button"
+                  aria-pressed={officialOnly}
                   onClick={() => setOfficialOnly((prev) => !prev)}
                   className={
                     officialOnly
-                      ? "flex h-8 w-full cursor-pointer items-center gap-2.5 rounded-full bg-accent px-3 text-left text-xs font-medium text-foreground transition-colors"
-                      : "flex h-8 w-full cursor-pointer items-center gap-2.5 rounded-full px-3 text-left text-xs text-muted-foreground transition-colors hover:bg-accent/60 hover:text-foreground"
+                      ? "flex h-8 w-full cursor-pointer items-center gap-2.5 rounded-full bg-accent px-3 text-left text-xs font-medium text-foreground outline-hidden transition-colors focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
+                      : "flex h-8 w-full cursor-pointer items-center gap-2.5 rounded-full px-3 text-left text-xs text-muted-foreground outline-hidden transition-colors hover:bg-accent/60 hover:text-foreground focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
                   }
                 >
                   <BadgeCheckIcon className="size-3.5 shrink-0" />
@@ -716,19 +750,20 @@ export function DiscoverPage() {
                 </button>
                 <button
                   type="button"
+                  aria-pressed={installedOnly}
                   onClick={() => setInstalledOnly((prev) => !prev)}
                   className={
                     installedOnly
-                      ? "flex h-8 w-full cursor-pointer items-center gap-2.5 rounded-full bg-accent px-3 text-left text-xs font-medium text-foreground transition-colors"
-                      : "flex h-8 w-full cursor-pointer items-center gap-2.5 rounded-full px-3 text-left text-xs text-muted-foreground transition-colors hover:bg-accent/60 hover:text-foreground"
+                      ? "flex h-8 w-full cursor-pointer items-center gap-2.5 rounded-full bg-accent px-3 text-left text-xs font-medium text-foreground outline-hidden transition-colors focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
+                      : "flex h-8 w-full cursor-pointer items-center gap-2.5 rounded-full px-3 text-left text-xs text-muted-foreground outline-hidden transition-colors hover:bg-accent/60 hover:text-foreground focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
                   }
                 >
                   <CheckCircle2Icon className="size-3.5 shrink-0" />
                   <span className="flex-1 truncate">
                     <T>Installed</T>
                   </span>
-                  <span className="text-2xs text-muted-foreground/70">
-                    {installedExtensions.filter((e) => e.enabled).length}
+                  <span className="tabular-nums text-2xs text-muted-foreground/70">
+                    {allItems.filter((item) => item.installed).length}
                   </span>
                 </button>
               </div>
@@ -742,22 +777,40 @@ export function DiscoverPage() {
                 <h1 className="text-2xl font-semibold tracking-tight text-foreground">
                   {activeHeading}
                 </h1>
-                <p className="mt-0.5 text-xs text-muted-foreground">
+                <p
+                  role="status"
+                  aria-live="polite"
+                  className="mt-0.5 tabular-nums text-xs text-muted-foreground"
+                >
                   <T>
-                    <Var>{filteredItems.length}</Var> results
+                    <Plural
+                      n={filteredItems.length}
+                      one={
+                        <>
+                          <Var>{filteredItems.length}</Var> result
+                        </>
+                      }
+                    >
+                      <Var>{filteredItems.length}</Var> results
+                    </Plural>
                   </T>
                 </p>
               </div>
 
               <div className="flex items-center gap-2">
-                <div className="inline-flex items-center rounded-lg border border-border/80 bg-card p-0.5">
+                <div
+                  role="group"
+                  aria-label={gt`View mode`}
+                  className="inline-flex items-center rounded-lg border border-border/80 bg-card p-0.5"
+                >
                   <button
                     type="button"
+                    aria-pressed={viewMode === "list"}
                     onClick={() => setViewMode("list")}
                     className={
                       viewMode === "list"
-                        ? "inline-flex h-7 cursor-pointer items-center gap-1.5 rounded-md bg-accent px-2.5 text-xs font-medium text-foreground"
-                        : "inline-flex h-7 cursor-pointer items-center gap-1.5 rounded-md px-2.5 text-xs text-muted-foreground hover:text-foreground"
+                        ? "inline-flex h-7 cursor-pointer items-center gap-1.5 rounded-md bg-accent px-2.5 text-xs font-medium text-foreground outline-hidden focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
+                        : "inline-flex h-7 cursor-pointer items-center gap-1.5 rounded-md px-2.5 text-xs text-muted-foreground outline-hidden hover:text-foreground focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
                     }
                   >
                     <ListIcon className="size-3.5" />
@@ -767,11 +820,12 @@ export function DiscoverPage() {
                   </button>
                   <button
                     type="button"
+                    aria-pressed={viewMode === "cards"}
                     onClick={() => setViewMode("cards")}
                     className={
                       viewMode === "cards"
-                        ? "inline-flex h-7 cursor-pointer items-center gap-1.5 rounded-md bg-accent px-2.5 text-xs font-medium text-foreground"
-                        : "inline-flex h-7 cursor-pointer items-center gap-1.5 rounded-md px-2.5 text-xs text-muted-foreground hover:text-foreground"
+                        ? "inline-flex h-7 cursor-pointer items-center gap-1.5 rounded-md bg-accent px-2.5 text-xs font-medium text-foreground outline-hidden focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
+                        : "inline-flex h-7 cursor-pointer items-center gap-1.5 rounded-md px-2.5 text-xs text-muted-foreground outline-hidden hover:text-foreground focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
                     }
                   >
                     <LayoutGridIcon className="size-3.5" />
@@ -786,7 +840,7 @@ export function DiscoverPage() {
                   variant="outline"
                   onClick={() => setSortBy((prev) => (prev === "featured" ? "name" : "featured"))}
                 >
-                  {sortBy === "featured" ? <T>Popular</T> : <T>A–Z</T>}
+                  {sortBy === "featured" ? <T>Featured</T> : <T>A–Z</T>}
                 </Button>
               </div>
             </div>
@@ -799,22 +853,30 @@ export function DiscoverPage() {
                   <T>Showing cached catalog (offline or remote unavailable).</T>
                 ) : (
                   <T>
-                    Unable to reach the remote catalog. Use Install URL above for custom packages.
+                    Unable to reach the remote catalog. Use Install custom above for custom
+                    packages.
                   </T>
                 )}
               </div>
             ) : null}
 
             {filteredItems.length === 0 ? (
-              <div className="rounded-xl border border-dashed border-border/70 bg-muted/20 p-8 text-center text-xs text-muted-foreground">
-                {kindFilter === "skill" ? (
-                  <T>
-                    No catalog skills published yet. Skills (SKILL.md playbooks) will appear here as
-                    they are added, or use Install URL above.
-                  </T>
-                ) : (
-                  <T>No items match your current filter.</T>
-                )}
+              <div className="flex flex-col items-center gap-3 rounded-xl border border-dashed border-border/70 bg-muted/20 p-8 text-center text-xs text-muted-foreground">
+                <p>
+                  {kindFilter === "skill" ? (
+                    <T>
+                      No catalog skills published yet. Skills (SKILL.md playbooks) will appear here
+                      as they are added, or use Install custom above.
+                    </T>
+                  ) : (
+                    <T>No items match your current filter.</T>
+                  )}
+                </p>
+                {hasActiveFilters ? (
+                  <Button type="button" size="xs" variant="outline" onClick={clearFilters}>
+                    <T>Clear filters</T>
+                  </Button>
+                ) : null}
               </div>
             ) : (
               <div
@@ -829,7 +891,7 @@ export function DiscoverPage() {
                     key={`${item.type}:${item.id}`}
                     type="button"
                     onClick={() => setSelectedItem(item)}
-                    className="group flex cursor-pointer items-start gap-3 rounded-xl border border-border/70 bg-card/85 p-3.5 text-left transition-colors hover:border-border hover:bg-card"
+                    className="group flex cursor-pointer items-start gap-3 rounded-xl border border-border/70 bg-card/85 p-3.5 text-left outline-hidden transition-colors hover:border-border hover:bg-card focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
                   >
                     {renderItemIcon(item)}
                     <div className="min-w-0 flex-1">
@@ -839,15 +901,16 @@ export function DiscoverPage() {
                         </span>
                         {item.official ? (
                           <BadgeCheckIcon
+                            role="img"
                             className="size-3.5 shrink-0 text-muted-foreground/80"
                             aria-label={gt`Official`}
                           />
                         ) : null}
                         {item.installed ? (
-                          <span
-                            aria-hidden
-                            className="ml-auto size-1.5 shrink-0 rounded-full bg-success"
-                          />
+                          <Badge size="sm" variant="secondary" className="ml-auto">
+                            <CheckCircle2Icon className="size-3 text-success" />
+                            <span>{item.type === "theme" ? <T>Active</T> : <T>Installed</T>}</span>
+                          </Badge>
                         ) : null}
                       </div>
                       <p className="mt-1 line-clamp-2 text-xs leading-relaxed text-muted-foreground">
@@ -972,13 +1035,22 @@ export function DiscoverPage() {
                   </div>
                 ) : selectedItem.type === "theme" ? (
                   <div className="flex items-center gap-2">
-                    {selectedItem.themeEntry.swatches.map((hex) => (
-                      <span
-                        key={hex}
-                        className="h-8 flex-1 rounded-lg border border-border/70 shadow-xs"
-                        style={{ backgroundColor: hex }}
-                      />
-                    ))}
+                    <span
+                      className="h-8 flex-1 rounded-lg border border-border/70 shadow-xs"
+                      style={{ backgroundColor: selectedItem.themeEntry.swatches[0] }}
+                    />
+                    <span
+                      className="h-8 flex-1 rounded-lg border border-border/70 shadow-xs"
+                      style={{ backgroundColor: selectedItem.themeEntry.swatches[1] }}
+                    />
+                    <span
+                      className="h-8 flex-1 rounded-lg border border-border/70 shadow-xs"
+                      style={{ backgroundColor: selectedItem.themeEntry.swatches[2] }}
+                    />
+                    <span
+                      className="h-8 flex-1 rounded-lg border border-border/70 shadow-xs"
+                      style={{ backgroundColor: selectedItem.themeEntry.swatches[3] }}
+                    />
                   </div>
                 ) : null}
               </DialogPanel>
@@ -1059,7 +1131,7 @@ export function DiscoverPage() {
                               }
                             >
                               <RefreshCwIcon
-                                className={`size-3.5 ${syncingExtensionId === installed.manifest.id ? "animate-spin" : ""}`}
+                                className={`size-3.5 ${syncingExtensionId === installed.manifest.id ? "motion-safe:animate-spin" : ""}`}
                               />
                               {syncingExtensionId === installed.manifest.id ? (
                                 <T>Syncing…</T>
@@ -1073,7 +1145,7 @@ export function DiscoverPage() {
                             variant="ghost"
                             disabled={!canManageExtensions || isBusy}
                             onClick={() => void runUninstall(installed)}
-                            aria-label={gt`Uninstall`}
+                            aria-label={gt`Uninstall ${{ name: entry.manifest.name }}`}
                           >
                             <Trash2Icon className="size-3.5 text-destructive" />
                           </Button>
@@ -1107,7 +1179,7 @@ export function DiscoverPage() {
                               }
                             >
                               <ExternalLinkIcon className="size-3.5" />
-                              <T>Window</T>
+                              <T>Open in window</T>
                             </Button>
                           ) : null}
                           {modeSlot && installed.enabled ? (
@@ -1193,6 +1265,7 @@ export function DiscoverPage() {
                   <Button
                     type="button"
                     size="xs"
+                    aria-pressed={customSourceKind === "url"}
                     variant={customSourceKind === "url" ? "secondary" : "ghost"}
                     onClick={() => setCustomSourceKind("url")}
                   >
@@ -1204,6 +1277,7 @@ export function DiscoverPage() {
                   <Button
                     type="button"
                     size="xs"
+                    aria-pressed={customSourceKind === "local"}
                     variant={customSourceKind === "local" ? "secondary" : "ghost"}
                     onClick={() => setCustomSourceKind("local")}
                   >
@@ -1216,6 +1290,11 @@ export function DiscoverPage() {
                 <Input
                   value={customSourceValue}
                   onChange={(event) => setCustomSourceValue(event.target.value)}
+                  aria-label={
+                    customSourceKind === "url"
+                      ? gt`Extension repository or manifest URL`
+                      : gt`Local extension directory path`
+                  }
                   placeholder={
                     customSourceKind === "url"
                       ? gt`https://github.com/owner/repo or https://.../sandbox-extension.json`

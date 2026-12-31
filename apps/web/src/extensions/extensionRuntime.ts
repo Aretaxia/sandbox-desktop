@@ -1,4 +1,4 @@
-import type { ExtensionSlotKind, InstalledExtension } from "@t3tools/contracts";
+import type { ExtensionSlotKind, InstalledExtension } from "@t3tools/contracts/extensions";
 import * as React from "react";
 import * as ReactDOM from "react-dom";
 import * as ReactJSXRuntime from "react/jsx-runtime";
@@ -777,9 +777,24 @@ function getFallbackSidebarProvider(
       if (!invoked || !invoked.ok) return [];
       return extractSidebarItemsFromActionResult(invoked.result);
     },
-    openItem: () => {
+    openItem: async (itemId) => {
       if (workspaceModeId) {
         setWorkspaceMode(workspaceModeId);
+      }
+      const openAction = state.appActions.find(
+        (action) =>
+          action.extensionId === extensionId &&
+          (action.id === "select-entry" ||
+            action.id === "open-entry" ||
+            action.id === "select_entry" ||
+            action.id === "open_entry" ||
+            action.id === "open-item" ||
+            action.id === "open_item"),
+      );
+      if (openAction) {
+        await invokeAppAction(openAction.qualifiedId, { id: itemId, entryId: itemId }).catch(
+          () => undefined,
+        );
       }
     },
   };

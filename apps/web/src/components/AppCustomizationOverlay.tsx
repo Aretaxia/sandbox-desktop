@@ -1,4 +1,4 @@
-import type { EnvironmentId, ThreadId } from "@t3tools/contracts";
+import type { EnvironmentId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import * as Option from "effect/Option";
 import { T, useGT } from "gt-react";
 import { AlertCircleIcon, BotIcon, CheckCircle2Icon, MessageSquareIcon, XIcon } from "lucide-react";
@@ -197,7 +197,9 @@ export function AppCustomizationOverlay({
       <div className="pointer-events-none absolute bottom-3 left-3 z-20 flex items-center">
         <div className="pointer-events-auto flex items-center gap-2 rounded-full border border-border/80 bg-background/90 px-3 py-1.5 text-xs shadow-sm backdrop-blur-md">
           <BotIcon className="size-3.5 text-primary" />
-          <span className="font-medium text-foreground">{progress.label}</span>
+          <span role="status" aria-live="polite" className="font-medium text-foreground">
+            {progress.label}
+          </span>
           <span className="tabular-nums text-muted-foreground">{progress.percent}%</span>
         </div>
       </div>
@@ -233,19 +235,21 @@ export function AppCustomizationOverlay({
       {/* Centered live progress card */}
       <div className="relative z-10 flex w-full max-w-md flex-col gap-3 rounded-xl border border-border bg-popover/95 p-4 shadow-lg backdrop-blur-md">
         <div className="flex items-start justify-between gap-2">
-          <div className="flex items-center gap-2">
+          <div className="flex min-w-0 flex-1 items-start gap-2">
             {progress.phase === "completed" ? (
-              <CheckCircle2Icon className="size-4 shrink-0 text-primary" />
+              <CheckCircle2Icon className="mt-0.5 size-4 shrink-0 text-primary" />
             ) : progress.phase === "failed" ? (
-              <AlertCircleIcon className="size-4 shrink-0 text-destructive" />
+              <AlertCircleIcon className="mt-0.5 size-4 shrink-0 text-destructive" />
             ) : (
-              <BotIcon className="size-4 shrink-0 text-primary" />
+              <BotIcon className="mt-0.5 size-4 shrink-0 text-primary" />
             )}
             <div className="min-w-0">
               <div className="text-xs font-medium text-foreground">
                 {gt`Customizing ${{ app: session.appLabel }}`}
               </div>
-              <p className="truncate text-2xs text-muted-foreground">{session.request}</p>
+              <p className="line-clamp-3 wrap-anywhere text-2xs text-muted-foreground">
+                {session.request}
+              </p>
             </div>
           </div>
           <Button
@@ -261,15 +265,25 @@ export function AppCustomizationOverlay({
 
         <div className="flex flex-col gap-1.5">
           <div className="flex items-center justify-between text-2xs">
-            <span className="font-medium text-foreground">{progress.label}</span>
+            <span role="status" aria-live="polite" className="font-medium text-foreground">
+              {progress.label}
+            </span>
             <span className="tabular-nums text-muted-foreground">{progress.percent}%</span>
           </div>
-          <div className="h-1.5 w-full overflow-hidden rounded-full bg-muted">
+          <div
+            role="progressbar"
+            aria-label={gt`Customization progress`}
+            aria-valuetext={`${progress.label} (${progress.percent}%)`}
+            aria-valuenow={progress.percent}
+            aria-valuemin={0}
+            aria-valuemax={100}
+            className="h-1.5 w-full overflow-hidden rounded-full bg-muted"
+          >
             <div
-              className={`h-full rounded-full transition-all duration-500 ease-out ${
+              className={`h-full w-full origin-left rounded-full transition-transform duration-300 ease-out motion-reduce:transition-none ${
                 progress.phase === "failed" ? "bg-destructive" : "bg-primary"
               }`}
-              style={{ width: `${progress.percent}%` }}
+              style={{ transform: `scaleX(${progress.percent / 100})` }}
             />
           </div>
         </div>

@@ -15,7 +15,8 @@ import {
   SendIcon,
 } from "lucide-react";
 import { msg, T, useGT, useMessages } from "gt-react";
-import { type FormEvent, type KeyboardEvent, useRef, useState } from "react";
+import { textDirection } from "@t3tools/shared/textDirection";
+import { type FormEvent, type KeyboardEvent, useId, useRef, useState } from "react";
 
 import { useExtensionSlotEntries } from "../../extensions/ExtensionSlot";
 import {
@@ -110,6 +111,8 @@ export function SandboxHome() {
   const [submittingIntent, setSubmittingIntent] = useState(false);
   const [showOnboardingOverride, setShowOnboardingOverride] = useState(false);
   const promptRef = useRef<HTMLTextAreaElement | null>(null);
+  const appsHeadingId = useId();
+  const recentHeadingId = useId();
 
   const activeProjects = projects.filter((project) => project.archivedAt == null);
   const sortedProjects = sortScopedProjectsForSidebar(activeProjects, threads, "updated_at");
@@ -279,7 +282,7 @@ export function SandboxHome() {
 
               <form
                 onSubmit={handleIntentSubmit}
-                className="flex flex-col rounded-2xl border border-border/80 bg-card/75 p-3 shadow-xs transition-colors focus-within:border-border focus-within:ring-1 focus-within:ring-inset focus-within:ring-ring/30"
+                className="flex flex-col rounded-2xl border border-border/80 bg-card/75 p-3 shadow-xs transition-colors focus-within:border-border focus-within:ring-1 focus-within:ring-inset focus-within:ring-ring/60"
               >
                 <textarea
                   ref={promptRef}
@@ -289,7 +292,8 @@ export function SandboxHome() {
                   onKeyDown={handlePromptKeyDown}
                   placeholder={gt`Ask Sandbox anything, or describe a mini-app you want to create…`}
                   aria-label={gt`Intent bar`}
-                  className="w-full resize-none bg-transparent px-1.5 py-1 text-sm text-foreground outline-hidden placeholder:text-muted-foreground/75"
+                  dir="auto"
+                  className="w-full resize-none bg-transparent px-1.5 py-1 text-base text-foreground outline-hidden placeholder:text-muted-foreground/75 sm:text-sm"
                 />
                 <div className="mt-2 flex items-center justify-between gap-2 pt-1">
                   <span className="px-1.5 text-xs text-muted-foreground">
@@ -310,15 +314,15 @@ export function SandboxHome() {
                 <button
                   type="button"
                   onClick={() => fillPrompt(gt`Build a personal mini-app for `, true)}
-                  className="inline-flex cursor-pointer items-center gap-1.5 rounded-full border border-border/70 bg-muted/35 px-3 py-1 text-xs text-muted-foreground transition-colors hover:border-border hover:bg-muted/70 hover:text-foreground"
+                  className="inline-flex cursor-pointer items-center gap-1.5 rounded-full border border-border/70 bg-muted/35 px-3 py-1 text-xs text-muted-foreground outline-hidden transition-colors hover:border-border hover:bg-muted/70 hover:text-foreground focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
                 >
                   <HammerIcon className="size-3" />
-                  <T>Build a mini app</T>
+                  <T>Build a mini-app</T>
                 </button>
                 <button
                   type="button"
                   onClick={() => void startGeneralChat()}
-                  className="inline-flex cursor-pointer items-center gap-1.5 rounded-full border border-border/70 bg-muted/35 px-3 py-1 text-xs text-muted-foreground transition-colors hover:border-border hover:bg-muted/70 hover:text-foreground"
+                  className="inline-flex cursor-pointer items-center gap-1.5 rounded-full border border-border/70 bg-muted/35 px-3 py-1 text-xs text-muted-foreground outline-hidden transition-colors hover:border-border hover:bg-muted/70 hover:text-foreground focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
                 >
                   <MessageSquarePlusIcon className="size-3" />
                   <T>Start a chat</T>
@@ -330,7 +334,7 @@ export function SandboxHome() {
                       open: sortedProjects.length > 0 ? "new-thread-in" : "add-project",
                     })
                   }
-                  className="inline-flex cursor-pointer items-center gap-1.5 rounded-full border border-border/70 bg-muted/35 px-3 py-1 text-xs text-muted-foreground transition-colors hover:border-border hover:bg-muted/70 hover:text-foreground"
+                  className="inline-flex cursor-pointer items-center gap-1.5 rounded-full border border-border/70 bg-muted/35 px-3 py-1 text-xs text-muted-foreground outline-hidden transition-colors hover:border-border hover:bg-muted/70 hover:text-foreground focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
                 >
                   <FolderPlusIcon className="size-3" />
                   <T>Open a project</T>
@@ -338,7 +342,7 @@ export function SandboxHome() {
                 <button
                   type="button"
                   onClick={() => void navigate({ to: "/discover" })}
-                  className="inline-flex cursor-pointer items-center gap-1.5 rounded-full border border-border/70 bg-muted/35 px-3 py-1 text-xs text-muted-foreground transition-colors hover:border-border hover:bg-muted/70 hover:text-foreground"
+                  className="inline-flex cursor-pointer items-center gap-1.5 rounded-full border border-border/70 bg-muted/35 px-3 py-1 text-xs text-muted-foreground outline-hidden transition-colors hover:border-border hover:bg-muted/70 hover:text-foreground focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
                 >
                   <CompassIcon className="size-3" />
                   <T>Browse Discover</T>
@@ -347,10 +351,13 @@ export function SandboxHome() {
             </section>
 
             {showStarterSections ? (
-              <section aria-label={gt`Your apps`} className="flex flex-col gap-3">
+              <section aria-labelledby={appsHeadingId} className="flex flex-col gap-3">
                 <div className="flex items-center justify-between gap-2">
-                  <h2 className="text-xs font-medium uppercase tracking-wider text-muted-foreground">
-                    {workspaceModeSlots.length > 0 ? <T>Your Apps</T> : <T>Starter Apps</T>}
+                  <h2
+                    id={appsHeadingId}
+                    className="text-xs font-medium uppercase tracking-wider text-muted-foreground"
+                  >
+                    {workspaceModeSlots.length > 0 ? <T>Your apps</T> : <T>Starter apps</T>}
                   </h2>
                   <Button
                     type="button"
@@ -408,10 +415,10 @@ export function SandboxHome() {
                               type="button"
                               size="xs"
                               variant="outline"
-                              onClick={() => openStandaloneAppWindow(slot.extensionId)}
+                              onClick={() => openStandaloneAppWindow(slot.extensionId, name)}
                             >
                               <ExternalLinkIcon className="size-3" />
-                              <T>App Window</T>
+                              <T>Open in window</T>
                             </Button>
                           </div>
                         </div>
@@ -463,10 +470,13 @@ export function SandboxHome() {
               </section>
             ) : null}
 
-            <section aria-label={gt`Pick up where you left off`} className="flex flex-col gap-3">
+            <section aria-labelledby={recentHeadingId} className="flex flex-col gap-3">
               <div className="flex items-center justify-between gap-2">
-                <h2 className="text-xs font-medium uppercase tracking-wider text-muted-foreground">
-                  <T>Pick Up Where You Left Off</T>
+                <h2
+                  id={recentHeadingId}
+                  className="text-xs font-medium uppercase tracking-wider text-muted-foreground"
+                >
+                  <T>Pick up where you left off</T>
                 </h2>
                 {primaryEnvironmentId &&
                 onboardingCompletedAt !== null &&
@@ -474,7 +484,7 @@ export function SandboxHome() {
                   <button
                     type="button"
                     onClick={() => setShowOnboardingOverride(true)}
-                    className="cursor-pointer text-2xs text-muted-foreground/80 transition-colors hover:text-foreground"
+                    className="cursor-pointer rounded-sm text-2xs text-muted-foreground/80 outline-hidden transition-colors hover:text-foreground focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
                   >
                     <T>Starter setup</T>
                   </button>
@@ -507,10 +517,13 @@ export function SandboxHome() {
                             },
                           });
                         }}
-                        className="flex cursor-pointer items-center justify-between gap-3 rounded-xl border border-border/70 bg-card/50 px-3.5 py-2.5 text-left transition-colors hover:border-border hover:bg-muted/40"
+                        className="flex cursor-pointer items-center justify-between gap-3 rounded-xl border border-border/70 bg-card/50 px-3.5 py-2.5 text-left outline-hidden transition-colors hover:border-border hover:bg-muted/40 focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
                       >
                         <div className="min-w-0">
-                          <div className="truncate text-sm font-medium text-foreground">
+                          <div
+                            dir={textDirection(thread.title)}
+                            className="truncate text-sm font-medium text-foreground"
+                          >
                             {thread.title}
                           </div>
                           <div className="truncate text-xs text-muted-foreground">
