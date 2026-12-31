@@ -1,4 +1,8 @@
-import type { ExtensionSlotKind, InstalledExtension } from "@t3tools/contracts/extensions";
+import {
+  isExtensionAddonCompatible,
+  type ExtensionSlotKind,
+  type InstalledExtension,
+} from "@t3tools/contracts/extensions";
 import * as React from "react";
 import * as ReactDOM from "react-dom";
 import * as ReactJSXRuntime from "react/jsx-runtime";
@@ -167,6 +171,38 @@ export interface ExtensionSidebarProvider {
   readonly subscribe?: ((listener: () => void) => () => void) | undefined;
 }
 
+export interface HostAppStateSnapshot {
+  readonly appId: string;
+  readonly activeItemId?: string | null | undefined;
+  readonly activeTitle?: string | undefined;
+  readonly activeContent?: string | undefined;
+  readonly wordCount?: number | undefined;
+  readonly metadata?: Record<string, unknown> | undefined;
+  readonly updatedAt: number;
+}
+
+export type HostAppCommandHandler = (
+  command: string,
+  payload?: unknown,
+) => unknown | Promise<unknown>;
+
+export interface SandboxExtensionHostApp {
+  readonly publishState: (patch: Omit<HostAppStateSnapshot, "appId" | "updatedAt">) => void;
+  readonly getState: (targetAppId: string) => HostAppStateSnapshot | undefined;
+  readonly subscribeState: (
+    targetAppId: string,
+    listener: (snapshot: HostAppStateSnapshot | undefined) => void,
+  ) => () => void;
+  readonly registerCommandHandler: (handler: HostAppCommandHandler) => () => void;
+  readonly sendCommand: (
+    targetAppId: string,
+    command: string,
+    payload?: unknown,
+  ) => Promise<unknown>;
+  readonly getActiveAppId: () => string | null;
+  readonly subscribeActiveApp: (listener: (appId: string | null) => void) => () => void;
+}
+
 export interface SandboxExtensionActions {
   readonly register: (action: ExtensionAppAction) => () => void;
 }
@@ -218,6 +254,7 @@ export interface SandboxExtensionSdk {
   }) => void;
   readonly storage: SandboxExtensionStorage;
   readonly agent: SandboxExtensionAgentBridge;
+  readonly hostApp?: SandboxExtensionHostApp | undefined;
   readonly actions?: SandboxExtensionActions | undefined;
 }
 
@@ -634,6 +671,7 @@ export function registerExtensionSlot(
 
 export function unregisterExtensionContributions(extensionId: string) {
   contextProviders.delete(extensionId);
+  clearHostAppState(extensionId);
   const sseControllers = activeSseControllers.get(extensionId);
   if (sseControllers) {
     activeSseControllers.delete(extensionId);
@@ -1060,6 +1098,120 @@ export function useExtensionPreviewToolbarActions(): ReadonlyArray<ExtensionPrev
   return useExtensionsRegistryState().previewToolbarActions;
 }
 
+const hostAppStates = new Map<string, HostAppStateSnapshot>();
+const hostAppStateListeners = new Map<
+  string,
+  Set<(snapshot: HostAppStateSnapshot | undefined) => void>
+>();
+const hostAppCommandHandlers = new Map<string, HostAppCommandHandler>();
+const activeHostAppListeners = new Set<(appId: string | null) => void>();
+let currentActiveHostAppId: string | null = null;
+
+function notifyHostAppState(appId: string): void {
+  const snapshot = hostAppStates.get(appId);
+  const set = hostAppStateListeners.get(appId);
+  if (!set) return;
+  for (const listener of set) {
+    listener(snapshot);
+  }
+}
+
+export function clearHostAppState(appId: string): void {
+  hostAppCommandHandlers.delete(appId);
+  if (hostAppStates.delete(appId)) {
+    notifyHostAppState(appId);
+  }
+}
+
+export function setActiveHostAppId(appId: string | null): void {
+  if (currentActiveHostAppId === appId) return;
+  currentActiveHostAppId = appId;
+  for (const listener of activeHostAppListeners) {
+    listener(currentActiveHostAppId);
+  }
+}
+
+export function getActiveHostAppId(): string | null {
+  return currentActiveHostAppId;
+}
+
+export function resolveActiveAddonSlotEntries(
+  entries: ReadonlyArray<LoadedSlotEntry>,
+  installed: ReadonlyArray<InstalledExtension>,
+  baseApp: InstalledExtension | undefined,
+  enabledAddonIds: ReadonlyArray<string>,
+  targetSlotId?: string,
+): ReadonlyArray<LoadedSlotEntry> {
+  if (!baseApp) return [];
+  const enabledSet = new Set(enabledAddonIds);
+  if (enabledSet.size === 0) return [];
+  const byId = new Map(installed.map((ext) => [ext.manifest.id, ext]));
+  return entries.filter((entry) => {
+    const ext = byId.get(entry.extensionId);
+    if (!ext || !ext.enabled) return false;
+    if (!enabledSet.has(ext.manifest.id)) return false;
+    if (!isExtensionAddonCompatible(ext.manifest, baseApp.manifest)) return false;
+    if (
+      targetSlotId !== undefined &&
+      entry.id !== targetSlotId &&
+      entry.id !== "*" &&
+      entry.id !== ext.manifest.id
+    ) {
+      return false;
+    }
+    return true;
+  });
+}
+
+export function publishHostAppState(
+  appId: string,
+  patch: Omit<HostAppStateSnapshot, "appId" | "updatedAt">,
+): void {
+  const prev = hostAppStates.get(appId);
+  const next: HostAppStateSnapshot = {
+    ...prev,
+    ...patch,
+    appId,
+    updatedAt: Date.now(),
+  };
+  hostAppStates.set(appId, next);
+  notifyHostAppState(appId);
+}
+
+export function getHostAppState(appId: string): HostAppStateSnapshot | undefined {
+  return hostAppStates.get(appId);
+}
+
+export function subscribeHostAppState(
+  appId: string,
+  listener: (snapshot: HostAppStateSnapshot | undefined) => void,
+): () => void {
+  let set = hostAppStateListeners.get(appId);
+  if (!set) {
+    set = new Set();
+    hostAppStateListeners.set(appId, set);
+  }
+  set.add(listener);
+  return () => {
+    const current = hostAppStateListeners.get(appId);
+    if (!current) return;
+    current.delete(listener);
+    if (current.size === 0) hostAppStateListeners.delete(appId);
+  };
+}
+
+export async function sendHostAppCommand(
+  targetAppId: string,
+  command: string,
+  payload?: unknown,
+): Promise<unknown> {
+  const handler = hostAppCommandHandlers.get(targetAppId);
+  if (!handler) {
+    return { ok: false, error: `host_app_no_handler:${targetAppId}` };
+  }
+  return await handler(command, payload);
+}
+
 export function registerExtensionAppAction(
   extensionId: string,
   action: ExtensionAppAction,
@@ -1400,6 +1552,27 @@ export function createExtensionSdk(extensionId: string): SandboxExtensionSdk {
           if (contextProviders.get(extensionId) === provider) {
             contextProviders.delete(extensionId);
           }
+        };
+      },
+    },
+    hostApp: {
+      publishState: (patch) => publishHostAppState(extensionId, patch),
+      getState: getHostAppState,
+      subscribeState: subscribeHostAppState,
+      registerCommandHandler: (handler) => {
+        hostAppCommandHandlers.set(extensionId, handler);
+        return () => {
+          if (hostAppCommandHandlers.get(extensionId) === handler) {
+            hostAppCommandHandlers.delete(extensionId);
+          }
+        };
+      },
+      sendCommand: sendHostAppCommand,
+      getActiveAppId: getActiveHostAppId,
+      subscribeActiveApp: (listener) => {
+        activeHostAppListeners.add(listener);
+        return () => {
+          activeHostAppListeners.delete(listener);
         };
       },
     },

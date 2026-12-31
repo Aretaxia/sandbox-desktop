@@ -32,6 +32,7 @@ export const ExtensionSlotKind = Schema.Literals([
   "sidebar",
   "main-canvas",
   "right-panel",
+  "app-toolbar",
   "home-card",
   "preview-inspector",
 ]);
@@ -39,6 +40,7 @@ export type ExtensionSlotKind = typeof ExtensionSlotKind.Type;
 
 export const ExtensionCategory = Schema.Literals([
   "design",
+  "writing",
   "productivity",
   "developer-tools",
   "custom",
@@ -47,6 +49,9 @@ export type ExtensionCategory = typeof ExtensionCategory.Type;
 
 export const ExtensionKind = Schema.Literals(["app", "extension", "skill"]);
 export type ExtensionKind = typeof ExtensionKind.Type;
+
+export const ExtensionRole = Schema.Literals(["app", "addon"]);
+export type ExtensionRole = typeof ExtensionRole.Type;
 
 export const ExtensionStarterPreset = Schema.Literals(["build", "design", "personal", "blank"]);
 export type ExtensionStarterPreset = typeof ExtensionStarterPreset.Type;
@@ -138,6 +143,12 @@ export const ExtensionManifest = Schema.Struct({
   homepage: Schema.optionalKey(TrimmedNonEmptyString),
   category: Schema.optionalKey(ExtensionCategory),
   kind: Schema.optionalKey(ExtensionKind),
+  role: Schema.optionalKey(ExtensionRole),
+  targets: Schema.optionalKey(
+    Schema.Array(TrimmedNonEmptyString.check(Schema.isMaxLength(128))).check(
+      Schema.isMaxLength(32),
+    ),
+  ),
   worksWith: Schema.optionalKey(
     Schema.Array(TrimmedNonEmptyString.check(Schema.isMaxLength(64))).check(Schema.isMaxLength(8)),
   ),
@@ -201,6 +212,12 @@ export const ExtensionCatalogDocumentEntry = Schema.Struct({
   icon: Schema.optionalKey(TrimmedNonEmptyString.check(Schema.isMaxLength(512))),
   category: Schema.optionalKey(ExtensionCategory),
   kind: Schema.optionalKey(ExtensionKind),
+  role: Schema.optionalKey(ExtensionRole),
+  targets: Schema.optionalKey(
+    Schema.Array(TrimmedNonEmptyString.check(Schema.isMaxLength(128))).check(
+      Schema.isMaxLength(32),
+    ),
+  ),
   worksWith: Schema.optionalKey(
     Schema.Array(TrimmedNonEmptyString.check(Schema.isMaxLength(64))).check(Schema.isMaxLength(8)),
   ),
@@ -575,10 +592,33 @@ export function getExtensionUpdateState(
   return { hasUpdate, addedPermissions, repoChanged };
 }
 
+export function isExtensionAddonCompatible(
+  addon: Pick<ExtensionManifest, "id" | "role" | "targets"> &
+    Partial<Pick<ExtensionManifest, "kind" | "worksWith">>,
+  baseApp: Pick<ExtensionManifest, "id" | "category">,
+): boolean {
+  const isAddon =
+    addon.role === "addon" || (addon.role === undefined && addon.kind === "extension");
+  if (!isAddon) return false;
+  if (addon.id === baseApp.id) return false;
+  const targets = addon.targets && addon.targets.length > 0 ? addon.targets : addon.worksWith;
+  if (!targets || targets.length === 0) return false;
+  for (const target of targets) {
+    if (target === "*" || target === baseApp.id) return true;
+    if (target.startsWith("category:") && baseApp.category === target.slice("category:".length)) {
+      return true;
+    }
+  }
+  return false;
+}
+
 export function resolveExtensionKind(
-  manifest: Pick<ExtensionManifest, "id" | "kind" | "slots">,
+  manifest: Pick<ExtensionManifest, "id" | "kind" | "slots"> &
+    Partial<Pick<ExtensionManifest, "role">>,
 ): ExtensionKind {
   if (manifest.kind) return manifest.kind;
+  if (manifest.role === "addon") return "extension";
+  if (manifest.role === "app") return "app";
   if (manifest.id === "sandbox.design") return "extension";
   const hasAppCanvas = manifest.slots.some(
     (slot) => slot.kind === "main-canvas" || slot.kind === "workspace-mode",
@@ -587,10 +627,14 @@ export function resolveExtensionKind(
 }
 
 export function resolveExtensionWorksWith(
-  manifest: Pick<ExtensionManifest, "id" | "worksWith">,
+  manifest: Pick<ExtensionManifest, "id" | "worksWith"> &
+    Partial<Pick<ExtensionManifest, "targets">>,
 ): ReadonlyArray<string> {
   if (manifest.worksWith && manifest.worksWith.length > 0) {
     return manifest.worksWith;
+  }
+  if (manifest.targets && manifest.targets.length > 0) {
+    return manifest.targets;
   }
   if (manifest.id === "sandbox.design") {
     return ["Build Mode", "Browser Preview"];

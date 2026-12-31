@@ -1,4 +1,4 @@
-import type { ExtensionSlotKind } from "@t3tools/contracts";
+import type { ExtensionSlotKind } from "@t3tools/contracts/extensions";
 import { T, Var } from "gt-react";
 import { Component, type ErrorInfo, type ReactNode, useSyncExternalStore } from "react";
 
@@ -22,7 +22,10 @@ interface ExtensionBoundaryState {
   readonly rollingBack: boolean;
 }
 
-class ExtensionSlotBoundary extends Component<ExtensionBoundaryProps, ExtensionBoundaryState> {
+export class ExtensionSlotBoundary extends Component<
+  ExtensionBoundaryProps,
+  ExtensionBoundaryState
+> {
   override state: ExtensionBoundaryState = { errorMessage: null, rollingBack: false };
 
   static getDerivedStateFromError(error: Error): Partial<ExtensionBoundaryState> {

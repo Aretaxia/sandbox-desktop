@@ -1,13 +1,16 @@
 import { useAtomValue } from "@effect/atom-react";
 import { isThreadWorking } from "@t3tools/client-runtime/state/thread-inbox";
-import { resolveBrowserProfiles, type BrowserProfile } from "@t3tools/contracts";
+import { resolveBrowserProfiles, type BrowserProfile } from "@t3tools/contracts/browserProfile";
+import { isExtensionAddonCompatible } from "@t3tools/contracts/extensions";
 import { useLocation, useRouter } from "@tanstack/react-router";
-import { msg, T, useGT, useMessages, Var } from "gt-react";
+import { type Msg, msg, T, useGT, useMessages, Var } from "gt-react";
 import {
   ArrowLeftIcon,
   BookOpenIcon,
   BriefcaseIcon,
   ChartNoAxesColumnIcon,
+  ChevronDownIcon,
+  ChevronRightIcon,
   Code2Icon,
   CompassIcon,
   CopyIcon,
@@ -41,6 +44,7 @@ import {
   updateSpace,
   useSpaceDialogStore,
   useSpacesStore,
+  type PinnedWebApp,
   type Space,
   type SpaceAppScope,
   type SpaceDialogRequest,
@@ -97,25 +101,83 @@ const SPACE_ACCENT_SWATCHES = [
   { label: msg("Cyan"), value: "#06b6d4" },
 ] as const;
 
+interface SpacePresetPinnedWebApp {
+  readonly id: string;
+  readonly label: string | Msg;
+  readonly url: string;
+}
+
 interface SpacePreset {
   readonly id: string;
   readonly name: string;
   readonly icon: string;
   readonly accentColor?: string;
   readonly matchCategory?: string;
+  readonly matchExtensionIds?: readonly string[];
+  readonly homeWorkspaceMode?: string;
+  readonly primaryAppId?: string | null;
+  readonly enabledAddonIds?: readonly string[];
+  readonly pinnedWebApps?: readonly SpacePresetPinnedWebApp[];
+  readonly projectScopeKind: "all" | "selected";
+  readonly threadScopeKind: "all" | "by-space";
 }
 
 const SPACE_PRESETS: ReadonlyArray<SpacePreset> = [
   {
+    id: "coding",
+    name: "Coding",
+    icon: "code",
+    accentColor: "#3b82f6",
+    primaryAppId: null,
+    projectScopeKind: "all",
+    threadScopeKind: "all",
+  },
+  {
     id: "design",
-    name: "Design",
+    name: "Design Studio",
     icon: "palette",
     accentColor: "#8b5cf6",
     matchCategory: "design",
+    matchExtensionIds: ["sandbox.designer", "sandbox.design"],
+    homeWorkspaceMode: "designer",
+    primaryAppId: "sandbox.designer",
+    projectScopeKind: "selected",
+    threadScopeKind: "by-space",
   },
-  { id: "writing", name: "Writing", icon: "pen", accentColor: "#f59e0b", matchCategory: "writing" },
-  { id: "learning", name: "Learning", icon: "book", accentColor: "#10b981" },
-  { id: "blank", name: "Blank", icon: "layers" },
+  {
+    id: "writing",
+    name: "Writer's Room",
+    icon: "pen",
+    accentColor: "#f59e0b",
+    matchCategory: "writing",
+    matchExtensionIds: ["sandbox.freewrite"],
+    homeWorkspaceMode: "freewrite",
+    primaryAppId: "sandbox.freewrite",
+    enabledAddonIds: ["sandbox.writing.storyboard"],
+    pinnedWebApps: [
+      { id: "web:en.wikipedia.org", label: msg("Wikipedia"), url: "https://en.wikipedia.org" },
+      { id: "web:thesaurus.com", label: msg("Thesaurus"), url: "https://www.thesaurus.com" },
+    ],
+    projectScopeKind: "selected",
+    threadScopeKind: "by-space",
+  },
+  {
+    id: "learning",
+    name: "Learning",
+    icon: "book",
+    accentColor: "#10b981",
+    primaryAppId: null,
+    projectScopeKind: "selected",
+    threadScopeKind: "by-space",
+  },
+  {
+    id: "blank",
+    name: "Blank",
+    icon: "layers",
+    primaryAppId: null,
+    projectScopeKind: "selected",
+    threadScopeKind: "by-space",
+  },
 ];
 
 interface SpaceStatusCounts {
@@ -261,13 +323,6 @@ interface SpaceFormState {
   readonly name: string;
   readonly icon: string;
   readonly accentColor: string | null;
-  readonly dataMode: "standalone" | "carry-over";
-  readonly sourceSpaceId: SpaceId;
-  readonly carryProjects: boolean;
-  readonly carryApps: boolean;
-  readonly carryChats: boolean;
-  readonly carryBrowserProfile: boolean;
-  readonly createSeparateBrowserProfile: boolean;
   readonly projectScopeKind: "all" | "selected";
   readonly selectedProjectKeys: readonly string[];
   readonly threadScopeKind: "all" | "by-space" | "shared";
@@ -275,13 +330,15 @@ interface SpaceFormState {
   readonly browserProfileValue: string;
   readonly appScopeKind: "all" | "selected";
   readonly selectedExtensionIds: readonly string[];
+  readonly primaryAppId: string | null;
+  readonly enabledAddons: readonly string[];
   readonly homeWorkspaceMode: string;
+  readonly pinnedWebApps: readonly PinnedWebApp[];
 }
 
 function buildInitialFormState(
   request: NonNullable<SpaceDialogRequest>,
   spaces: readonly Space[],
-  activeSpaceId: SpaceId,
 ): SpaceFormState {
   if (request.mode === "edit") {
     const target = spaces.find((space) => space.id === request.spaceId);
@@ -290,16 +347,6 @@ function buildInitialFormState(
         name: target.name,
         icon: target.icon,
         accentColor: target.accentColor ?? null,
-        dataMode: target.threadScope.kind === "shared" ? "carry-over" : "standalone",
-        sourceSpaceId:
-          target.threadScope.kind === "shared"
-            ? (target.threadScope.spaceIds[0] ?? DEFAULT_SPACE_ID)
-            : DEFAULT_SPACE_ID,
-        carryProjects: target.projectScope.kind === "all",
-        carryApps: target.appScope.kind === "all",
-        carryChats: target.threadScope.kind === "shared",
-        carryBrowserProfile: target.browserProfileId !== null,
-        createSeparateBrowserProfile: false,
         projectScopeKind: target.projectScope.kind,
         selectedProjectKeys:
           target.projectScope.kind === "selected" ? [...target.projectScope.projectKeys] : [],
@@ -310,7 +357,10 @@ function buildInitialFormState(
         appScopeKind: target.appScope.kind,
         selectedExtensionIds:
           target.appScope.kind === "selected" ? [...target.appScope.extensionIds] : [],
+        primaryAppId: target.primaryAppId,
+        enabledAddons: [...target.enabledAddons],
         homeWorkspaceMode: target.homeView.kind === "app" ? target.homeView.workspaceMode : "code",
+        pinnedWebApps: [...target.pinnedWebApps],
       };
     }
   }
@@ -319,13 +369,6 @@ function buildInitialFormState(
     name: "",
     icon: "layers",
     accentColor: null,
-    dataMode: "standalone",
-    sourceSpaceId: activeSpaceId,
-    carryProjects: true,
-    carryApps: true,
-    carryChats: false,
-    carryBrowserProfile: true,
-    createSeparateBrowserProfile: false,
     projectScopeKind: "selected",
     selectedProjectKeys: [],
     threadScopeKind: "by-space",
@@ -333,7 +376,10 @@ function buildInitialFormState(
     browserProfileValue: DEFAULT_BROWSER_PROFILE_VALUE,
     appScopeKind: "all",
     selectedExtensionIds: [],
+    primaryAppId: null,
+    enabledAddons: [],
     homeWorkspaceMode: "code",
+    pinnedWebApps: [],
   };
 }
 
@@ -358,28 +404,88 @@ function SpaceEditorDialogBody({
   const projects = useProjects();
   const activeProjects = projects.filter((project) => project.archivedAt == null);
   const browserProfiles = resolveBrowserProfiles(getClientSettings().browserProfiles);
-  const otherSpaces = isEdit ? spaces.filter((space) => space.id !== request.spaceId) : [];
-  const [form, setForm] = useState<SpaceFormState>(() =>
-    buildInitialFormState(request, spaces, activeSpaceId),
-  );
+  const otherSpaces = isEdit ? spaces.filter((space) => space.id !== request.spaceId) : spaces;
+  const [advancedOpen, setAdvancedOpen] = useState(false);
+  const [form, setForm] = useState<SpaceFormState>(() => buildInitialFormState(request, spaces));
+
+  const { installed } = useExtensionsRegistryState();
+  const selectedPrimaryExt = form.primaryAppId
+    ? installed.find((entry) => entry.manifest.id === form.primaryAppId)
+    : undefined;
+  const compatibleAddons = selectedPrimaryExt
+    ? installed.filter(
+        (entry) =>
+          entry.enabled && isExtensionAddonCompatible(entry.manifest, selectedPrimaryExt.manifest),
+      )
+    : [];
+
+  const toggleAddonId = (addonId: string, checked: boolean) => {
+    setForm((current) => ({
+      ...current,
+      enabledAddons: checked
+        ? [...new Set([...current.enabledAddons, addonId])]
+        : current.enabledAddons.filter((id) => id !== addonId),
+    }));
+  };
 
   const applyPreset = (preset: SpacePreset) => {
-    const matchingExtensionIds = preset.matchCategory
-      ? appOptions
+    const explicitIds = new Set(preset.matchExtensionIds ?? []);
+    const matchingExtensionIds = appOptions
+      .filter(
+        (option) =>
+          explicitIds.has(option.extensionId) ||
+          (preset.matchCategory !== undefined &&
+            (option.category === preset.matchCategory ||
+              option.extensionId.includes(preset.matchCategory))),
+      )
+      .map((option) => option.extensionId);
+    const resolvedPrimaryAppId =
+      preset.primaryAppId && appOptions.some((option) => option.extensionId === preset.primaryAppId)
+        ? preset.primaryAppId
+        : null;
+    const primaryOption = resolvedPrimaryAppId
+      ? appOptions.find((option) => option.extensionId === resolvedPrimaryAppId)
+      : undefined;
+    const primaryExt = resolvedPrimaryAppId
+      ? installed.find((entry) => entry.manifest.id === resolvedPrimaryAppId)
+      : undefined;
+    const presetAddonSet = new Set(preset.enabledAddonIds ?? []);
+    const resolvedEnabledAddons = primaryExt
+      ? installed
           .filter(
-            (option) =>
-              option.category === preset.matchCategory ||
-              option.extensionId.includes(preset.matchCategory!),
+            (entry) =>
+              entry.enabled &&
+              isExtensionAddonCompatible(entry.manifest, primaryExt.manifest) &&
+              (presetAddonSet.size === 0 || presetAddonSet.has(entry.manifest.id)),
           )
-          .map((option) => option.extensionId)
+          .map((entry) => entry.manifest.id)
       : [];
+    const hasHomeApp =
+      primaryOption !== undefined ||
+      (preset.homeWorkspaceMode !== undefined &&
+        appOptions.some((option) => option.workspaceMode === preset.homeWorkspaceMode));
     setForm((current) => ({
       ...current,
       name: preset.id === "blank" ? "" : preset.name,
       icon: preset.icon,
       accentColor: preset.accentColor ?? null,
+      projectScopeKind: preset.projectScopeKind,
+      selectedProjectKeys:
+        preset.projectScopeKind === "selected" ? [] : current.selectedProjectKeys,
+      threadScopeKind: preset.threadScopeKind,
       appScopeKind: matchingExtensionIds.length > 0 ? "selected" : "all",
-      selectedExtensionIds: matchingExtensionIds,
+      selectedExtensionIds: [...new Set([...matchingExtensionIds, ...resolvedEnabledAddons])],
+      primaryAppId: resolvedPrimaryAppId,
+      enabledAddons: resolvedEnabledAddons,
+      homeWorkspaceMode:
+        primaryOption?.workspaceMode ?? (hasHomeApp ? preset.homeWorkspaceMode! : "code"),
+      pinnedWebApps: preset.pinnedWebApps
+        ? preset.pinnedWebApps.map((app) => ({
+            id: app.id,
+            title: m(app.label) ?? app.id,
+            url: app.url,
+          }))
+        : [],
     }));
   };
 
@@ -415,91 +521,65 @@ function SpaceEditorDialogBody({
     const trimmedName = form.name.trim();
     if (!trimmedName) return;
 
-    const customAppScope: SpaceAppScope =
-      form.appScopeKind === "selected"
-        ? { kind: "selected", extensionIds: form.selectedExtensionIds }
+    const projectScope: SpaceProjectScope =
+      form.projectScopeKind === "selected"
+        ? { kind: "selected", projectKeys: [...form.selectedProjectKeys] }
         : { kind: "all" };
-
-    const resolvedHomeView =
+    const appScope: SpaceAppScope =
+      form.appScopeKind === "selected"
+        ? { kind: "selected", extensionIds: [...form.selectedExtensionIds] }
+        : { kind: "all" };
+    const threadScope: SpaceThreadScope =
+      form.threadScopeKind === "shared"
+        ? { kind: "shared", spaceIds: [...form.sharedSpaceIds] }
+        : { kind: form.threadScopeKind };
+    const browserProfileId =
+      form.browserProfileValue === CREATE_BROWSER_PROFILE_VALUE
+        ? createDedicatedBrowserProfile(trimmedName)
+        : form.browserProfileValue === DEFAULT_BROWSER_PROFILE_VALUE
+          ? null
+          : form.browserProfileValue;
+    const homeView =
       form.homeWorkspaceMode && form.homeWorkspaceMode !== "code"
         ? ({ kind: "app", workspaceMode: form.homeWorkspaceMode } as const)
         : ({ kind: "default" } as const);
 
     if (isEdit) {
-      const editedProjectScope: SpaceProjectScope =
-        form.projectScopeKind === "selected"
-          ? { kind: "selected", projectKeys: [...form.selectedProjectKeys] }
-          : { kind: "all" };
-      const editedThreadScope: SpaceThreadScope =
-        form.threadScopeKind === "shared"
-          ? { kind: "shared", spaceIds: [...form.sharedSpaceIds] }
-          : { kind: form.threadScopeKind };
-      const editedBrowserProfileId =
-        form.browserProfileValue === CREATE_BROWSER_PROFILE_VALUE
-          ? createDedicatedBrowserProfile(trimmedName)
-          : form.browserProfileValue === DEFAULT_BROWSER_PROFILE_VALUE
-            ? null
-            : form.browserProfileValue;
-
       updateSpace(request.spaceId, {
         name: trimmedName,
         icon: form.icon,
         ...(form.accentColor ? { accentColor: form.accentColor } : { accentColor: undefined }),
-        projectScope: editedProjectScope,
-        appScope: customAppScope,
-        threadScope: editedThreadScope,
-        browserProfileId: editedBrowserProfileId,
-        homeView: resolvedHomeView,
+        primaryAppId: form.primaryAppId,
+        enabledAddons: [...form.enabledAddons],
+        projectScope,
+        appScope,
+        threadScope,
+        browserProfileId,
+        homeView,
       });
       if (request.spaceId === activeSpaceId) {
         useUiStateStore
           .getState()
           .setSidebarProjectScopeKeys(
-            editedProjectScope.kind === "selected" ? [...editedProjectScope.projectKeys] : [],
+            projectScope.kind === "selected" ? [...projectScope.projectKeys] : [],
           );
       }
       onClose();
       return;
     }
 
-    const sourceSpace = spaces.find((space) => space.id === form.sourceSpaceId) ?? spaces[0];
-    let projectScope: SpaceProjectScope = { kind: "selected", projectKeys: [] };
-    let appScope: SpaceAppScope = customAppScope;
-    let threadScope: SpaceThreadScope = { kind: "by-space" };
-    let browserProfileId: string | null = null;
-
-    if (form.dataMode === "carry-over" && sourceSpace) {
-      if (form.carryProjects) {
-        projectScope =
-          sourceSpace.projectScope.kind === "selected"
-            ? { kind: "selected", projectKeys: [...sourceSpace.projectScope.projectKeys] }
-            : { kind: "all" };
-      }
-      if (form.carryApps) {
-        appScope =
-          sourceSpace.appScope.kind === "selected"
-            ? { kind: "selected", extensionIds: [...sourceSpace.appScope.extensionIds] }
-            : { kind: "all" };
-      }
-      if (form.carryChats) {
-        threadScope = { kind: "shared", spaceIds: [sourceSpace.id] };
-      }
-      if (form.carryBrowserProfile) {
-        browserProfileId = sourceSpace.browserProfileId;
-      }
-    } else if (form.createSeparateBrowserProfile) {
-      browserProfileId = createDedicatedBrowserProfile(trimmedName);
-    }
-
     const created = createSpace({
       name: trimmedName,
       icon: form.icon,
       ...(form.accentColor ? { accentColor: form.accentColor } : {}),
+      primaryAppId: form.primaryAppId,
+      enabledAddons: [...form.enabledAddons],
       projectScope,
       appScope,
       threadScope,
       browserProfileId,
-      homeView: resolvedHomeView,
+      homeView,
+      pinnedWebApps: form.pinnedWebApps,
     });
     onClose();
     onSwitchSpace(created.id);
@@ -614,125 +694,102 @@ function SpaceEditorDialogBody({
           </div>
         </div>
 
-        {!isEdit ? (
-          <div className="flex flex-col gap-2.5 rounded-lg border border-border/70 bg-muted/25 p-3">
-            <div className="flex items-center gap-1.5">
-              <Button
-                type="button"
-                size="xs"
-                variant={form.dataMode === "standalone" ? "default" : "outline"}
-                onClick={() => setForm((current) => ({ ...current, dataMode: "standalone" }))}
-              >
-                <T>Standalone (fresh)</T>
-              </Button>
-              <Button
-                type="button"
-                size="xs"
-                variant={form.dataMode === "carry-over" ? "default" : "outline"}
-                onClick={() => setForm((current) => ({ ...current, dataMode: "carry-over" }))}
-              >
-                <T>Carry over from Space</T>
-              </Button>
-            </div>
-
-            {form.dataMode === "standalone" ? (
-              <label className="flex cursor-pointer items-center gap-2 text-xs text-foreground">
-                <Checkbox
-                  checked={form.createSeparateBrowserProfile}
-                  onCheckedChange={(checked) =>
-                    setForm((current) => ({
-                      ...current,
-                      createSeparateBrowserProfile: Boolean(checked),
-                    }))
-                  }
-                />
-                <span>
-                  <T>Create a separate browser profile</T>
-                </span>
-              </label>
-            ) : (
-              <div className="flex flex-col gap-2">
-                <div className="flex items-center gap-2">
-                  <span className="shrink-0 text-xs text-muted-foreground">
-                    <T>From</T>
+        <div className="flex flex-col gap-1.5">
+          <span className="text-xs font-medium text-muted-foreground">
+            <T>Base app</T>
+          </span>
+          <Select
+            value={form.primaryAppId ?? "__code__"}
+            onValueChange={(value) => {
+              if (!value) return;
+              if (value === "__code__") {
+                setForm((current) => ({
+                  ...current,
+                  primaryAppId: null,
+                  enabledAddons: [],
+                  homeWorkspaceMode: "code",
+                }));
+                return;
+              }
+              const option = appOptions.find((item) => item.extensionId === value);
+              const baseExt = installed.find((entry) => entry.manifest.id === value);
+              const matchingAddons = baseExt
+                ? installed
+                    .filter(
+                      (entry) =>
+                        entry.enabled &&
+                        isExtensionAddonCompatible(entry.manifest, baseExt.manifest),
+                    )
+                    .map((entry) => entry.manifest.id)
+                : [];
+              setForm((current) => ({
+                ...current,
+                primaryAppId: value,
+                homeWorkspaceMode: option?.workspaceMode ?? "code",
+                enabledAddons: current.enabledAddons.filter((id) => matchingAddons.includes(id)),
+              }));
+            }}
+          >
+            <SelectTrigger size="sm">
+              <SelectValue>
+                {form.primaryAppId
+                  ? (appOptions.find((opt) => opt.extensionId === form.primaryAppId)?.label ??
+                    form.primaryAppId)
+                  : gt`Build / Chat`}
+              </SelectValue>
+            </SelectTrigger>
+            <SelectPopup>
+              <SelectItem value="__code__">{gt`Build / Chat`}</SelectItem>
+              {appOptions.map((option) => (
+                <SelectItem key={option.extensionId} value={option.extensionId}>
+                  {option.label}
+                </SelectItem>
+              ))}
+            </SelectPopup>
+          </Select>
+          {compatibleAddons.length > 0 ? (
+            <div className="mt-1 flex flex-col gap-1.5 rounded-lg border border-border/70 bg-muted/20 p-2.5">
+              <span className="text-2xs font-medium uppercase tracking-wider text-muted-foreground">
+                <T>Add-ons</T>
+              </span>
+              {compatibleAddons.map((addon) => (
+                <label
+                  key={addon.manifest.id}
+                  className="flex cursor-pointer items-center gap-2 text-xs text-foreground"
+                >
+                  <Checkbox
+                    checked={form.enabledAddons.includes(addon.manifest.id)}
+                    onCheckedChange={(checked) =>
+                      toggleAddonId(addon.manifest.id, Boolean(checked))
+                    }
+                  />
+                  <span className="truncate font-medium">{addon.manifest.name}</span>
+                  <span className="truncate text-2xs text-muted-foreground">
+                    {addon.manifest.description}
                   </span>
-                  <div className="min-w-0 flex-1">
-                    <Select
-                      value={form.sourceSpaceId}
-                      onValueChange={(value) => {
-                        if (typeof value === "string") {
-                          setForm((current) => ({ ...current, sourceSpaceId: value }));
-                        }
-                      }}
-                    >
-                      <SelectTrigger size="compact">
-                        <SelectValue />
-                      </SelectTrigger>
-                      <SelectPopup>
-                        {spaces.map((space) => (
-                          <SelectItem key={space.id} value={space.id}>
-                            {space.name}
-                          </SelectItem>
-                        ))}
-                      </SelectPopup>
-                    </Select>
-                  </div>
-                </div>
-                <div className="grid grid-cols-2 gap-2 pt-0.5">
-                  <label className="flex cursor-pointer items-center gap-2 text-xs text-foreground">
-                    <Checkbox
-                      checked={form.carryProjects}
-                      onCheckedChange={(checked) =>
-                        setForm((current) => ({ ...current, carryProjects: Boolean(checked) }))
-                      }
-                    />
-                    <span>
-                      <T>Projects</T>
-                    </span>
-                  </label>
-                  <label className="flex cursor-pointer items-center gap-2 text-xs text-foreground">
-                    <Checkbox
-                      checked={form.carryApps}
-                      onCheckedChange={(checked) =>
-                        setForm((current) => ({ ...current, carryApps: Boolean(checked) }))
-                      }
-                    />
-                    <span>
-                      <T>Apps</T>
-                    </span>
-                  </label>
-                  <label className="flex cursor-pointer items-center gap-2 text-xs text-foreground">
-                    <Checkbox
-                      checked={form.carryChats}
-                      onCheckedChange={(checked) =>
-                        setForm((current) => ({ ...current, carryChats: Boolean(checked) }))
-                      }
-                    />
-                    <span>
-                      <T>Chats</T>
-                    </span>
-                  </label>
-                  <label className="flex cursor-pointer items-center gap-2 text-xs text-foreground">
-                    <Checkbox
-                      checked={form.carryBrowserProfile}
-                      onCheckedChange={(checked) =>
-                        setForm((current) => ({
-                          ...current,
-                          carryBrowserProfile: Boolean(checked),
-                        }))
-                      }
-                    />
-                    <span>
-                      <T>Browser profile</T>
-                    </span>
-                  </label>
-                </div>
-              </div>
-            )}
-          </div>
-        ) : null}
+                </label>
+              ))}
+            </div>
+          ) : null}
+        </div>
 
-        {isEdit ? (
+        <button
+          type="button"
+          onClick={() => setAdvancedOpen((prev) => !prev)}
+          aria-expanded={advancedOpen}
+          className="flex cursor-pointer items-center gap-1.5 self-start rounded-md py-1 text-xs font-medium text-muted-foreground transition-colors hover:text-foreground"
+        >
+          {advancedOpen ? (
+            <ChevronDownIcon className="size-3.5" />
+          ) : (
+            <ChevronRightIcon className="size-3.5" />
+          )}
+          <span>
+            <T>Advanced</T>
+          </span>
+        </button>
+
+        {advancedOpen ? (
           <div className="flex flex-col gap-3 rounded-lg border border-border/70 bg-muted/20 p-3">
             <div className="flex flex-col gap-2">
               <div className="flex items-center justify-between gap-2">
@@ -878,86 +935,90 @@ function SpaceEditorDialogBody({
                 </SelectPopup>
               </Select>
             </div>
-          </div>
-        ) : null}
 
-        {appOptions.length > 0 && (isEdit || form.dataMode === "standalone" || !form.carryApps) ? (
-          <div className="flex flex-col gap-2">
-            <div className="flex items-center justify-between gap-2">
-              <span className="text-xs font-medium text-muted-foreground">
-                <T>Apps</T>
-              </span>
-              <div className="flex items-center gap-1">
-                <Button
-                  type="button"
-                  size="xs"
-                  variant={form.appScopeKind === "all" ? "secondary" : "ghost"}
-                  onClick={() => setForm((current) => ({ ...current, appScopeKind: "all" }))}
-                >
-                  <T>All</T>
-                </Button>
-                <Button
-                  type="button"
-                  size="xs"
-                  variant={form.appScopeKind === "selected" ? "secondary" : "ghost"}
-                  onClick={() => setForm((current) => ({ ...current, appScopeKind: "selected" }))}
-                >
-                  <T>Selected</T>
-                </Button>
-              </div>
-            </div>
-            {form.appScopeKind === "selected" ? (
-              <div className="flex flex-col gap-1.5 rounded-lg border border-border/70 p-2.5">
-                {appOptions.map((option) => (
-                  <label
-                    key={option.extensionId}
-                    className="flex cursor-pointer items-center gap-2 text-xs text-foreground"
-                  >
-                    <Checkbox
-                      checked={form.selectedExtensionIds.includes(option.extensionId)}
-                      onCheckedChange={(checked) =>
-                        toggleExtensionId(option.extensionId, Boolean(checked))
+            {appOptions.length > 0 ? (
+              <div className="flex flex-col gap-2">
+                <div className="flex items-center justify-between gap-2">
+                  <span className="text-xs font-medium text-muted-foreground">
+                    <T>Apps</T>
+                  </span>
+                  <div className="flex items-center gap-1">
+                    <Button
+                      type="button"
+                      size="xs"
+                      variant={form.appScopeKind === "all" ? "secondary" : "ghost"}
+                      onClick={() => setForm((current) => ({ ...current, appScopeKind: "all" }))}
+                    >
+                      <T>All</T>
+                    </Button>
+                    <Button
+                      type="button"
+                      size="xs"
+                      variant={form.appScopeKind === "selected" ? "secondary" : "ghost"}
+                      onClick={() =>
+                        setForm((current) => ({ ...current, appScopeKind: "selected" }))
                       }
-                    />
-                    <span className="truncate">{option.label}</span>
-                  </label>
-                ))}
+                    >
+                      <T>Selected</T>
+                    </Button>
+                  </div>
+                </div>
+                {form.appScopeKind === "selected" ? (
+                  <div className="flex flex-col gap-1.5 rounded-lg border border-border/70 p-2.5">
+                    {appOptions.map((option) => (
+                      <label
+                        key={option.extensionId}
+                        className="flex cursor-pointer items-center gap-2 text-xs text-foreground"
+                      >
+                        <Checkbox
+                          checked={form.selectedExtensionIds.includes(option.extensionId)}
+                          onCheckedChange={(checked) =>
+                            toggleExtensionId(option.extensionId, Boolean(checked))
+                          }
+                        />
+                        <span className="truncate">{option.label}</span>
+                      </label>
+                    ))}
+                  </div>
+                ) : null}
               </div>
             ) : null}
-          </div>
-        ) : null}
-        {appOptions.length > 0 ? (
-          <div className="flex flex-col gap-1.5">
-            <span className="text-xs font-medium text-muted-foreground">
-              <T>Default start view</T>
-            </span>
-            <Select
-              value={form.homeWorkspaceMode}
-              onValueChange={(value) => {
-                if (typeof value === "string") {
-                  setForm((current) => ({ ...current, homeWorkspaceMode: value }));
-                }
-              }}
-            >
-              <SelectTrigger size="sm">
-                <SelectValue>
-                  {form.homeWorkspaceMode === "code"
-                    ? gt`Home`
-                    : (appOptions.find((option) => option.workspaceMode === form.homeWorkspaceMode)
-                        ?.label ?? form.homeWorkspaceMode)}
-                </SelectValue>
-              </SelectTrigger>
-              <SelectPopup>
-                <SelectItem value="code">
-                  <T>Home</T>
-                </SelectItem>
-                {appOptions.map((option) => (
-                  <SelectItem key={option.workspaceMode} value={option.workspaceMode}>
-                    {option.label}
-                  </SelectItem>
-                ))}
-              </SelectPopup>
-            </Select>
+
+            {appOptions.length > 0 ? (
+              <div className="flex flex-col gap-1.5">
+                <span className="text-xs font-medium text-muted-foreground">
+                  <T>Default start view</T>
+                </span>
+                <Select
+                  value={form.homeWorkspaceMode}
+                  onValueChange={(value) => {
+                    if (typeof value === "string") {
+                      setForm((current) => ({ ...current, homeWorkspaceMode: value }));
+                    }
+                  }}
+                >
+                  <SelectTrigger size="sm">
+                    <SelectValue>
+                      {form.homeWorkspaceMode === "code"
+                        ? gt`Home`
+                        : (appOptions.find(
+                            (option) => option.workspaceMode === form.homeWorkspaceMode,
+                          )?.label ?? form.homeWorkspaceMode)}
+                    </SelectValue>
+                  </SelectTrigger>
+                  <SelectPopup>
+                    <SelectItem value="code">
+                      <T>Home</T>
+                    </SelectItem>
+                    {appOptions.map((option) => (
+                      <SelectItem key={option.workspaceMode} value={option.workspaceMode}>
+                        {option.label}
+                      </SelectItem>
+                    ))}
+                  </SelectPopup>
+                </Select>
+              </div>
+            ) : null}
           </div>
         ) : null}
       </DialogPanel>
@@ -1009,6 +1070,7 @@ export function SidebarSpaceSwitcher() {
     if (seenExtensionIds.has(slot.extensionId)) continue;
     seenExtensionIds.add(slot.extensionId);
     const ext = installed.find((entry) => entry.manifest.id === slot.extensionId);
+    if (ext?.manifest.role === "addon") continue;
     appOptions.push({
       extensionId: slot.extensionId,
       workspaceMode: slot.id,

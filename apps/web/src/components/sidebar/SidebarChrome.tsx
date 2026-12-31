@@ -3,7 +3,9 @@ import {
   ArrowRightIcon,
   ChevronDownIcon,
   ChevronRightIcon,
+  CompassIcon,
   ExternalLinkIcon,
+  GlobeIcon,
   HomeIcon,
   PanelRightIcon,
   PinIcon,
@@ -33,9 +35,10 @@ import {
 } from "../../workspaceTabsStore";
 import { closeWorkspaceBrowserPreviewTabs } from "../WorkspaceBrowserTabView";
 
-import { useExtensionSlotEntries } from "../../extensions/ExtensionSlot";
+import { ExtensionSlotBoundary, useExtensionSlotEntries } from "../../extensions/ExtensionSlot";
 import {
   openStandaloneAppWindow,
+  resolveActiveAddonSlotEntries,
   setWorkspaceMode,
   useExtensionSidebarProvider,
   useExtensionsRegistryState,
@@ -44,9 +47,11 @@ import {
 } from "../../extensions/extensionRuntime";
 import { useStandaloneAppTarget } from "../../extensions/standaloneApp";
 import {
+  DEFAULT_SPACE_ID,
   deriveWebAppId,
   filterWorkspaceModeSlotsForSpace,
   getActiveSpace,
+  isNonCodeSpace,
   pinWebAppToActiveSpace,
   unpinWebAppFromActiveSpace,
   useSpacesStore,
@@ -73,7 +78,16 @@ import {
 } from "../SidebarStageBackdrop";
 import { Badge } from "../ui/badge";
 import { Button } from "../ui/button";
-import { Menu, MenuItem, MenuPopup } from "../ui/menu";
+import {
+  Dialog,
+  DialogFooter,
+  DialogHeader,
+  DialogPanel,
+  DialogPopup,
+  DialogTitle,
+} from "../ui/dialog";
+import { Input } from "../ui/input";
+import { Menu, MenuItem, MenuPopup, MenuTrigger } from "../ui/menu";
 import {
   SidebarMenu,
   SidebarMenuButton,
@@ -105,6 +119,9 @@ export const SidebarChromeHeader = memo(function SidebarChromeHeader({
     environmentIdentificationMode === "pill"
       ? resolveEnvironmentIdentificationPillLabel(stageLabel)
       : null;
+  const spacesCount = useSpacesStore((state) => state.spaces.length);
+  const activeSpace = useSpacesStore(getActiveSpace);
+  const showActiveSpaceLabel = spacesCount > 1 && activeSpace.id !== DEFAULT_SPACE_ID;
 
   const { isMobile, setOpenMobile } = useSidebarMobile();
 
@@ -139,6 +156,26 @@ export const SidebarChromeHeader = memo(function SidebarChromeHeader({
         <div className="relative z-10 flex h-8 min-w-0 flex-1 flex-wrap content-start items-center gap-x-2 overflow-hidden py-0.5">
           <div className="flex shrink-0 items-center gap-1">
             <SidebarBrand onBackdrop={backdropVariant !== null} onClick={handleHomeClick} />
+            {showActiveSpaceLabel ? (
+              <span
+                className={cn(
+                  "hidden max-w-28 items-center gap-1 truncate text-2xs font-medium md:inline-flex",
+                  backdropVariant ? "text-white/75" : "text-sidebar-muted-foreground",
+                )}
+              >
+                <span aria-hidden className="opacity-50">
+                  /
+                </span>
+                {activeSpace.accentColor ? (
+                  <span
+                    aria-hidden
+                    className="size-1.5 shrink-0 rounded-full"
+                    style={{ backgroundColor: activeSpace.accentColor }}
+                  />
+                ) : null}
+                <span className="truncate">{activeSpace.name}</span>
+              </span>
+            ) : null}
             {isElectron ? (
               <div className="hidden items-center md:flex">
                 <HistoryNavigationButton direction="back" onBackdrop={backdropVariant !== null} />
@@ -243,6 +280,8 @@ function ActiveAppRow({
   category,
   label,
   isAppActive,
+  defaultExpanded,
+  pinned = false,
   onOpenApp,
   onCloseApp,
 }: {
@@ -251,6 +290,8 @@ function ActiveAppRow({
   readonly category?: string | undefined;
   readonly label: string;
   readonly isAppActive: boolean;
+  readonly defaultExpanded?: boolean;
+  readonly pinned?: boolean;
   readonly onOpenApp: () => void;
   readonly onCloseApp: () => void;
 }) {
@@ -265,11 +306,11 @@ function ActiveAppRow({
   const expanded =
     manualOverride !== null && manualOverride.forActive === isAppActive
       ? manualOverride.expanded
-      : isAppActive;
+      : (defaultExpanded ?? isAppActive);
 
-  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- fetches recent items from an extension's registered sidebar provider and subscribes to updates
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- fetches recent items from an extension's registered sidebar provider while expanded and subscribes to updates
   useEffect(() => {
-    if (!provider) {
+    if (!provider || !expanded) {
       return;
     }
     let cancelled = false;
@@ -288,7 +329,7 @@ function ActiveAppRow({
       cancelled = true;
       unsubscribe?.();
     };
-  }, [provider]);
+  }, [provider, expanded]);
 
   const hasSubItems = Boolean(provider);
 
@@ -303,13 +344,24 @@ function ActiveAppRow({
               category={category}
               size="row"
             />
-            <span className={cn("truncate", provider?.createItem ? "pr-16" : "pr-12")}>
+            <span
+              className={cn(
+                "truncate",
+                pinned
+                  ? provider?.createItem
+                    ? "pr-12"
+                    : "pr-8"
+                  : provider?.createItem
+                    ? "pr-16"
+                    : "pr-12",
+              )}
+            >
               <Var>{label}</Var>
             </span>
           </SidebarMenuButton>
         </div>
         <div className="pointer-events-none absolute right-1 top-1/2 flex -translate-y-1/2 items-center opacity-0 transition-opacity group-hover/app-row:pointer-events-auto group-hover/app-row:opacity-100 group-focus-within/app-row:pointer-events-auto group-focus-within/app-row:opacity-100">
-          {hasSubItems && items.length > 0 ? (
+          {hasSubItems ? (
             <SharedTooltipTrigger
               render={
                 <Button
@@ -368,21 +420,23 @@ function ActiveAppRow({
           >
             <ExternalLinkIcon className="size-3" />
           </SharedTooltipTrigger>
-          <SharedTooltipTrigger
-            render={
-              <Button
-                type="button"
-                size="icon-micro"
-                variant="ghost-muted"
-                aria-label={gt`Close ${{ app: label }}`}
-                onClick={onCloseApp}
-              />
-            }
-            label={gt`Hide to dock`}
-            side="right"
-          >
-            <XIcon className="size-3" />
-          </SharedTooltipTrigger>
+          {!pinned ? (
+            <SharedTooltipTrigger
+              render={
+                <Button
+                  type="button"
+                  size="icon-micro"
+                  variant="ghost-muted"
+                  aria-label={gt`Close ${{ app: label }}`}
+                  onClick={onCloseApp}
+                />
+              }
+              label={gt`Hide to dock`}
+              side="right"
+            >
+              <XIcon className="size-3" />
+            </SharedTooltipTrigger>
+          ) : null}
         </div>
       </div>
 
@@ -412,6 +466,37 @@ function ActiveAppRow({
   );
 }
 
+function PrimaryRoomActionItem({
+  extensionId,
+  slotId,
+  label,
+  onOpenApp,
+}: {
+  readonly extensionId: string;
+  readonly slotId: string;
+  readonly label: string;
+  readonly onOpenApp: () => void;
+}) {
+  const provider = useExtensionSidebarProvider(extensionId, slotId);
+  if (!provider?.createItem) return null;
+  return (
+    <SidebarMenuItem>
+      <SidebarMenuButton
+        size="sm"
+        onClick={() => {
+          onOpenApp();
+          void provider.createItem?.();
+        }}
+      >
+        <PlusIcon className="size-3.5" />
+        <span className="truncate">
+          <Var>{provider.createLabel ?? label}</Var>
+        </span>
+      </SidebarMenuButton>
+    </SidebarMenuItem>
+  );
+}
+
 function SidebarSandboxNav() {
   const gt = useGT();
   const navigate = useNavigate();
@@ -429,6 +514,9 @@ function SidebarSandboxNav() {
 
   const [omniValue, setOmniValue] = useState("");
   const [tabsExpanded, setTabsExpanded] = useState(false);
+  const [pinDialogOpen, setPinDialogOpen] = useState(false);
+  const [pinUrl, setPinUrl] = useState("");
+  const [pinTitle, setPinTitle] = useState("");
   const [webAppMenu, setWebAppMenu] = useState<{
     readonly app: PinnedWebApp;
     readonly anchor: HTMLElement;
@@ -442,8 +530,23 @@ function SidebarSandboxNav() {
     if (isMobile) setOpenMobile(false);
   };
 
+  const primaryAppMode =
+    isNonCodeSpace(activeSpace) && activeSpace.homeView.kind === "app"
+      ? activeSpace.homeView.workspaceMode
+      : null;
+  const primaryAppSlot =
+    primaryAppMode !== null
+      ? (workspaceModeSlots.find((slot) => slot.id === primaryAppMode) ?? null)
+      : null;
+
   const openHome = () => {
     closeMobileSidebar();
+    if (primaryAppSlot) {
+      const ext = installed.find((entry) => entry.manifest.id === primaryAppSlot.extensionId);
+      const label = primaryAppSlot.label ?? ext?.manifest.name ?? primaryAppSlot.id;
+      openAppWorkspace(primaryAppSlot.id, label, primaryAppSlot.extensionId);
+      return;
+    }
     startTransition(() => {
       activateWorkspaceTab("home");
       setWorkspaceMode("code");
@@ -506,6 +609,30 @@ function SidebarSandboxNav() {
     }
   };
 
+  const clearAllBrowserTabs = () => {
+    const previewTabIds: string[] = [];
+    for (const tab of browserTabs) {
+      closeWorkspaceTab(tab.id);
+      if (tab.previewTabId) previewTabIds.push(tab.previewTabId);
+    }
+    if (previewTabIds.length > 0) {
+      closeWorkspaceBrowserPreviewTabs(previewTabIds);
+    }
+    setTabsExpanded(false);
+  };
+
+  const handlePinWebsiteSubmit = (event: FormEvent) => {
+    event.preventDefault();
+    const pinned = pinWebAppToActiveSpace({
+      url: pinUrl,
+      title: pinTitle.trim() || undefined,
+    });
+    if (!pinned) return;
+    setPinUrl("");
+    setPinTitle("");
+    setPinDialogOpen(false);
+  };
+
   const isHomeActive =
     pathname === "/" &&
     workspaceMode === "code" &&
@@ -525,7 +652,27 @@ function SidebarSandboxNav() {
     const ext = installed.find((entry) => entry.manifest.id === slot.extensionId);
     return !ext || resolveExtensionKind(ext.manifest) === "app";
   });
-  const openAppSlots = workspaceModeSlots.filter((slot) => openAppModeIds.has(slot.id));
+  const openAppSlots = workspaceModeSlots.filter(
+    (slot) => openAppModeIds.has(slot.id) && slot.id !== primaryAppSlot?.id,
+  );
+  const allSidebarSlots = useExtensionSlotEntries("sidebar");
+  const primaryAppExt = primaryAppSlot
+    ? installed.find((entry) => entry.manifest.id === primaryAppSlot.extensionId)
+    : undefined;
+  const primarySidebarSlots = primaryAppSlot
+    ? allSidebarSlots.filter(
+        (entry) =>
+          entry.extensionId === primaryAppSlot.extensionId &&
+          (entry.id === primaryAppSlot.id || entry.id === "*"),
+      )
+    : [];
+  const primaryAddonSidebarSlots = resolveActiveAddonSlotEntries(
+    allSidebarSlots,
+    installed,
+    primaryAppExt,
+    activeSpace.enabledAddons,
+  );
+  const customRoomSidebarSlots = [...primarySidebarSlots, ...primaryAddonSidebarSlots];
   const browserTabs = workspaceTabs.filter((tab) => tab.kind === "browser");
   const openWebAppIds = new Set<string>();
   for (const tab of browserTabs) {
@@ -534,6 +681,9 @@ function SidebarSandboxNav() {
   const activeBrowserTab = browserTabs.find((tab) => tab.id === activeTabId);
   const activeWebAppId = activeBrowserTab?.url ? deriveWebAppId(activeBrowserTab.url) : null;
   const pinnedWebApps = activeSpace.pinnedWebApps;
+  const visibleDockApps = dockAppSlots.slice(0, 8);
+  const visibleDockWebApps = pinnedWebApps.slice(0, 8);
+  const showDockDivider = visibleDockApps.length > 0 && visibleDockWebApps.length > 0;
   const visibleBrowserTabs = tabsExpanded
     ? browserTabs
     : browserTabs.slice(0, MAX_VISIBLE_BROWSER_TABS);
@@ -687,7 +837,7 @@ function SidebarSandboxNav() {
           ) : null}
         </SharedTooltipTrigger>
 
-        {dockAppSlots.slice(0, 8).map((slot) => {
+        {visibleDockApps.map((slot) => {
           const ext = installed.find((entry) => entry.manifest.id === slot.extensionId);
           const label = slot.label ?? ext?.manifest.name ?? slot.id;
           const isAppActive =
@@ -731,7 +881,10 @@ function SidebarSandboxNav() {
             </SharedTooltipTrigger>
           );
         })}
-        {pinnedWebApps.slice(0, 8).map((app) => {
+        {showDockDivider ? (
+          <span aria-hidden className="mx-0.5 h-5 w-px shrink-0 bg-sidebar-border/60" />
+        ) : null}
+        {visibleDockWebApps.map((app) => {
           const isWebAppActive =
             pathname === "/" &&
             standaloneTarget === null &&
@@ -775,21 +928,104 @@ function SidebarSandboxNav() {
             </SharedTooltipTrigger>
           );
         })}
-        <SharedTooltipTrigger
-          render={
-            <button
-              type="button"
-              aria-label={gt`Discover apps`}
-              onClick={openDiscover}
-              className="flex size-8.5 shrink-0 cursor-pointer items-center justify-center rounded-xl border border-dashed border-sidebar-border/60 text-sidebar-muted-foreground/75 transition-colors hover:border-sidebar-border hover:bg-accent/40 hover:text-foreground"
-            />
-          }
-          label={gt`Discover apps`}
-          side="bottom"
-        >
-          <PlusIcon className="size-3.5" />
-        </SharedTooltipTrigger>
+        <Menu>
+          <SharedTooltipTrigger
+            label={gt`Add to dock`}
+            side="bottom"
+            render={
+              <MenuTrigger
+                render={
+                  <button
+                    type="button"
+                    aria-label={gt`Add to dock`}
+                    className="flex size-8.5 shrink-0 cursor-pointer items-center justify-center rounded-xl border border-dashed border-sidebar-border/60 text-sidebar-muted-foreground/75 transition-colors hover:border-sidebar-border hover:bg-accent/40 hover:text-foreground"
+                  >
+                    <PlusIcon className="size-3.5" />
+                  </button>
+                }
+              />
+            }
+          />
+          <MenuPopup side="bottom" align="start">
+            <MenuItem onClick={openDiscover}>
+              <CompassIcon />
+              <span>
+                <T>Discover apps</T>
+              </span>
+            </MenuItem>
+            <MenuItem onClick={() => setPinDialogOpen(true)}>
+              <PinIcon />
+              <span>
+                <T>Pin website</T>
+              </span>
+            </MenuItem>
+            <MenuItem onClick={openNewBrowserTab}>
+              <GlobeIcon />
+              <span>
+                <T>New browser tab</T>
+              </span>
+            </MenuItem>
+          </MenuPopup>
+        </Menu>
       </div>
+
+      <Dialog open={pinDialogOpen} onOpenChange={setPinDialogOpen}>
+        <DialogPopup>
+          <form onSubmit={handlePinWebsiteSubmit} className="flex flex-col">
+            <DialogHeader>
+              <DialogTitle>
+                <T>Pin website</T>
+              </DialogTitle>
+            </DialogHeader>
+            <DialogPanel>
+              <div className="flex flex-col gap-1.5">
+                <label
+                  htmlFor="pin-website-url"
+                  className="text-xs font-medium text-muted-foreground"
+                >
+                  <T>URL</T>
+                </label>
+                <Input
+                  id="pin-website-url"
+                  size="sm"
+                  autoFocus
+                  value={pinUrl}
+                  onChange={(event) => setPinUrl(event.target.value)}
+                  placeholder="https://linear.app"
+                />
+              </div>
+              <div className="flex flex-col gap-1.5">
+                <label
+                  htmlFor="pin-website-title"
+                  className="text-xs font-medium text-muted-foreground"
+                >
+                  <T>Label (optional)</T>
+                </label>
+                <Input
+                  id="pin-website-title"
+                  size="sm"
+                  value={pinTitle}
+                  onChange={(event) => setPinTitle(event.target.value)}
+                  placeholder={gt`Linear`}
+                />
+              </div>
+            </DialogPanel>
+            <DialogFooter>
+              <Button
+                type="button"
+                size="sm"
+                variant="ghost"
+                onClick={() => setPinDialogOpen(false)}
+              >
+                <T>Cancel</T>
+              </Button>
+              <Button type="submit" size="sm" disabled={pinUrl.trim().length === 0}>
+                <T>Pin</T>
+              </Button>
+            </DialogFooter>
+          </form>
+        </DialogPopup>
+      </Dialog>
 
       <Menu
         open={webAppMenu !== null}
@@ -813,6 +1049,73 @@ function SidebarSandboxNav() {
           ) : null}
         </MenuPopup>
       </Menu>
+
+      {primaryAppSlot
+        ? (() => {
+            const ext = installed.find((entry) => entry.manifest.id === primaryAppSlot.extensionId);
+            const label = primaryAppSlot.label ?? ext?.manifest.name ?? primaryAppSlot.id;
+            const isPrimaryActive =
+              pathname === "/" && workspaceMode === primaryAppSlot.id && standaloneTarget === null;
+            return (
+              <>
+                <SidebarMenu>
+                  <PrimaryRoomActionItem
+                    extensionId={primaryAppSlot.extensionId}
+                    slotId={primaryAppSlot.id}
+                    label={label}
+                    onOpenApp={() =>
+                      openAppWorkspace(primaryAppSlot.id, label, primaryAppSlot.extensionId)
+                    }
+                  />
+                </SidebarMenu>
+                {customRoomSidebarSlots.length > 0 ? (
+                  <div data-sidebar-room-works="" className="flex flex-col gap-1.5 pt-1">
+                    {customRoomSidebarSlots.map((entry) => (
+                      <ExtensionSlotBoundary
+                        key={`room-sidebar:${entry.extensionId}:${entry.id}`}
+                        extensionId={entry.extensionId}
+                        kind="sidebar"
+                      >
+                        {entry.render({
+                          spaceId: activeSpace.id,
+                          spaceName: activeSpace.name,
+                          primaryAppId: primaryAppSlot.extensionId,
+                          workspaceModeId: primaryAppSlot.id,
+                          openPrimaryApp: () =>
+                            openAppWorkspace(primaryAppSlot.id, label, primaryAppSlot.extensionId),
+                        })}
+                      </ExtensionSlotBoundary>
+                    ))}
+                  </div>
+                ) : (
+                  <div data-sidebar-room-works="" className="flex flex-col gap-1 pt-1">
+                    <div className="flex items-center justify-between px-2">
+                      <span className="text-3xs font-medium uppercase tracking-wider text-sidebar-muted-foreground/60">
+                        <T>Works</T>
+                      </span>
+                    </div>
+                    <SidebarMenu>
+                      <ActiveAppRow
+                        key={`room-app:${primaryAppSlot.extensionId}:${primaryAppSlot.id}`}
+                        extensionId={primaryAppSlot.extensionId}
+                        slotId={primaryAppSlot.id}
+                        category={ext?.manifest.category}
+                        label={label}
+                        isAppActive={isPrimaryActive}
+                        defaultExpanded
+                        pinned
+                        onOpenApp={() =>
+                          openAppWorkspace(primaryAppSlot.id, label, primaryAppSlot.extensionId)
+                        }
+                        onCloseApp={() => closeAppTab(primaryAppSlot.id)}
+                      />
+                    </SidebarMenu>
+                  </div>
+                )}
+              </>
+            );
+          })()
+        : null}
 
       {openAppSlots.length > 0 ? (
         <div data-sidebar-active-apps="" className="flex flex-col gap-1 pt-1">
@@ -842,26 +1145,37 @@ function SidebarSandboxNav() {
         </div>
       ) : null}
 
-      <div data-sidebar-browser-tabs="" className="flex flex-col gap-1 pt-1">
+      <div data-sidebar-browser-tabs="" className="group/browser-tabs flex flex-col gap-1 pt-1">
         <div className="flex items-center justify-between px-2">
           <span className="text-3xs font-medium uppercase tracking-wider text-sidebar-muted-foreground/60">
             <T>Tabs</T>
           </span>
-          <SharedTooltipTrigger
-            render={
-              <Button
+          <div className="flex items-center gap-1">
+            {browserTabs.length > 1 ? (
+              <button
                 type="button"
-                size="icon-micro"
-                variant="ghost-muted"
-                aria-label={gt`New browser tab`}
-                onClick={openNewBrowserTab}
-              />
-            }
-            label={isMacPlatform(navigator.platform) ? gt`New tab (⌘T)` : gt`New tab (Ctrl+T)`}
-            side="right"
-          >
-            <PlusIcon className="size-3" />
-          </SharedTooltipTrigger>
+                onClick={clearAllBrowserTabs}
+                className="cursor-pointer rounded px-1 py-0.5 text-3xs font-medium text-sidebar-muted-foreground/70 opacity-0 transition-opacity hover:bg-sidebar-row-hover hover:text-sidebar-foreground group-hover/browser-tabs:opacity-100 focus-visible:opacity-100"
+              >
+                <T>Clear tabs</T>
+              </button>
+            ) : null}
+            <SharedTooltipTrigger
+              render={
+                <Button
+                  type="button"
+                  size="icon-micro"
+                  variant="ghost-muted"
+                  aria-label={gt`New browser tab`}
+                  onClick={openNewBrowserTab}
+                />
+              }
+              label={isMacPlatform(navigator.platform) ? gt`New tab (⌘T)` : gt`New tab (Ctrl+T)`}
+              side="right"
+            >
+              <PlusIcon className="size-3" />
+            </SharedTooltipTrigger>
+          </div>
         </div>
 
         {visibleBrowserTabs.length > 0 ? (

@@ -36,6 +36,8 @@ export interface Space {
   readonly accentColor?: string;
   readonly themeId?: string;
   readonly showCodeProjects?: boolean;
+  readonly primaryAppId: string | null;
+  readonly enabledAddons: readonly string[];
   readonly projectScope: SpaceProjectScope;
   readonly appScope: SpaceAppScope;
   readonly threadScope: SpaceThreadScope;
@@ -57,6 +59,8 @@ export interface CreateSpaceInput {
   readonly accentColor?: string | undefined;
   readonly themeId?: string | undefined;
   readonly showCodeProjects?: boolean | undefined;
+  readonly primaryAppId?: string | null;
+  readonly enabledAddons?: readonly string[];
   readonly projectScope?: SpaceProjectScope;
   readonly appScope?: SpaceAppScope;
   readonly threadScope?: SpaceThreadScope;
@@ -75,6 +79,8 @@ export const DEFAULT_SPACE: Space = {
   id: DEFAULT_SPACE_ID,
   name: "Default",
   icon: "home",
+  primaryAppId: null,
+  enabledAddons: [],
   projectScope: { kind: "all" },
   appScope: { kind: "all" },
   threadScope: { kind: "all" },
@@ -169,6 +175,11 @@ function parseSpace(value: unknown): Space | null {
     typeof value.themeId === "string" && value.themeId.length > 0 ? value.themeId : undefined;
   const showCodeProjects =
     typeof value.showCodeProjects === "boolean" ? value.showCodeProjects : undefined;
+  const primaryAppId =
+    typeof value.primaryAppId === "string" && value.primaryAppId.length > 0
+      ? value.primaryAppId
+      : null;
+  const enabledAddons = isStringArray(value.enabledAddons) ? value.enabledAddons : [];
   const browserProfileId =
     typeof value.browserProfileId === "string" && value.browserProfileId.length > 0
       ? value.browserProfileId
@@ -182,6 +193,8 @@ function parseSpace(value: unknown): Space | null {
     ...(accentColor !== undefined ? { accentColor } : {}),
     ...(themeId !== undefined ? { themeId } : {}),
     ...(showCodeProjects !== undefined ? { showCodeProjects } : {}),
+    primaryAppId,
+    enabledAddons,
     projectScope: parseProjectScope(value.projectScope),
     appScope: parseAppScope(value.appScope),
     threadScope: parseThreadScope(value.threadScope),
@@ -317,13 +330,15 @@ export function createSpace(input: CreateSpaceInput): Space {
       ...(input.accentColor ? { accentColor: input.accentColor } : {}),
       ...(input.themeId ? { themeId: input.themeId } : {}),
       ...(input.showCodeProjects !== undefined ? { showCodeProjects: input.showCodeProjects } : {}),
+      primaryAppId: input.primaryAppId ?? null,
+      enabledAddons: input.enabledAddons ? [...new Set(input.enabledAddons)] : [],
       projectScope: input.projectScope ?? { kind: "selected", projectKeys: [] },
       appScope: input.appScope ?? { kind: "all" },
       threadScope: input.threadScope ?? { kind: "by-space" },
       browserProfileId: input.browserProfileId ?? null,
       homeView: input.homeView ?? { kind: "default" },
       pinnedItems: input.pinnedItems ?? [],
-      pinnedWebApps: input.pinnedWebApps ?? [],
+      pinnedWebApps: input.pinnedWebApps ? [...input.pinnedWebApps] : [],
     };
     created = space;
     return {
@@ -398,6 +413,10 @@ export function duplicateSpace(spaceId: SpaceId): Space | null {
     name: `${source.name} Copy`,
     icon: source.icon,
     ...(source.accentColor !== undefined ? { accentColor: source.accentColor } : {}),
+    ...(source.themeId !== undefined ? { themeId: source.themeId } : {}),
+    ...(source.showCodeProjects !== undefined ? { showCodeProjects: source.showCodeProjects } : {}),
+    primaryAppId: source.primaryAppId,
+    enabledAddons: [...source.enabledAddons],
     projectScope:
       source.projectScope.kind === "selected"
         ? { kind: "selected", projectKeys: [...source.projectScope.projectKeys] }
@@ -413,6 +432,7 @@ export function duplicateSpace(spaceId: SpaceId): Space | null {
     browserProfileId: source.browserProfileId,
     homeView: source.homeView,
     pinnedItems: [...source.pinnedItems],
+    pinnedWebApps: source.pinnedWebApps.map((app) => ({ ...app })),
   });
 }
 
@@ -440,6 +460,10 @@ export function filterWorkspaceModeSlotsForSpace<T extends { readonly extensionI
   return slots.filter((slot) => allowed.has(slot.extensionId));
 }
 
+export function isNonCodeSpace(space: Space): boolean {
+  return space.projectScope.kind === "selected" && space.projectScope.projectKeys.length === 0;
+}
+
 export function isThreadVisibleInSpace(
   thread: {
     readonly environmentId: string;
@@ -455,11 +479,12 @@ export function isThreadVisibleInSpace(
   const inSelectedProject =
     space.projectScope.kind === "selected" && space.projectScope.projectKeys.includes(projectKey);
 
+  if (ownerSpaceId === space.id) return true;
+
   if (space.threadScope.kind === "all") {
     return space.projectScope.kind === "all" || inSelectedProject;
   }
 
-  if (ownerSpaceId === space.id) return true;
   if (ownerSpaceId === undefined && space.id === DEFAULT_SPACE_ID) return true;
   if (inSelectedProject) return true;
 

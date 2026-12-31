@@ -11,7 +11,7 @@ import {
   SlidersHorizontalIcon,
 } from "lucide-react";
 import { T, useGT } from "gt-react";
-import { type FormEvent, type KeyboardEvent, useState } from "react";
+import { type FormEvent, type KeyboardEvent, type ReactNode, useState } from "react";
 
 import { isElectron } from "../env";
 import {
@@ -34,12 +34,14 @@ export function AppCanvasControls({
   browserOpen,
   onToggleBrowser,
   onCloseBrowser,
+  leadingControls,
 }: {
   readonly extension: InstalledExtension | undefined;
   readonly appLabel: string;
   readonly browserOpen?: boolean;
   readonly onToggleBrowser?: () => void;
   readonly onCloseBrowser?: () => void;
+  readonly leadingControls?: ReactNode;
 }) {
   const gt = useGT();
   const [popoverOpen, setPopoverOpen] = useState(false);
@@ -144,6 +146,7 @@ export function AppCanvasControls({
       className="pointer-events-none absolute right-3 top-3 z-20 flex items-center [-webkit-app-region:no-drag]"
     >
       <div className="pointer-events-auto flex items-center gap-0.5 rounded-full border border-border/75 bg-background/85 px-1.5 py-0.5 shadow-xs backdrop-blur-md">
+        {leadingControls}
         {extension ? (
           <Popover
             open={popoverOpen}

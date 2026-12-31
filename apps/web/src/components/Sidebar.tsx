@@ -134,7 +134,13 @@ import {
   type SidebarProjectSnapshot,
 } from "../sidebarProjectGrouping";
 import { resolveProjectExpanded, useUiStateStore } from "../uiStateStore";
-import { getActiveSpace, isThreadVisibleInSpace, useSpacesStore } from "../spacesStore";
+import {
+  getActiveSpace,
+  isNonCodeSpace,
+  isThreadVisibleInSpace,
+  useSpacesStore,
+} from "../spacesStore";
+import { useStartGeneralChat } from "../hooks/useStartGeneralChat";
 import {
   getThreadKeysToDeselectAfterDelete,
   useThreadSelectionStore,
@@ -1260,6 +1266,8 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
       : allThreads.filter((thread) => !excludedEnvironmentIds.has(thread.environmentId));
   const spacesCount = useSpacesStore((state) => state.spaces.length);
   const activeSpace = useSpacesStore(getActiveSpace);
+  const nonCodeSpace = isNonCodeSpace(activeSpace);
+  const startGeneralChat = useStartGeneralChat();
   const threadSpaceByKey = useSpacesStore((state) => state.threadSpaceByKey);
   const promotingDraftThreadKeys = usePromotingDraftThreadKeys();
   const baseListedThreads =
@@ -1270,12 +1278,15 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
             ? asLaunchingThread(thread)
             : thread,
         );
-  const listedThreads =
-    spacesCount > 1
-      ? baseListedThreads.filter((thread) =>
-          isThreadVisibleInSpace(thread, activeSpace, threadSpaceByKey),
-        )
-      : baseListedThreads;
+  const shouldFilterBySpace =
+    spacesCount > 1 ||
+    activeSpace.projectScope.kind !== "all" ||
+    activeSpace.threadScope.kind !== "all";
+  const listedThreads = shouldFilterBySpace
+    ? baseListedThreads.filter((thread) =>
+        isThreadVisibleInSpace(thread, activeSpace, threadSpaceByKey),
+      )
+    : baseListedThreads;
   const routeRowThreadKey =
     routeThreadRef === null
       ? null
@@ -1550,12 +1561,14 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
     delegatedUnderParent,
     routeRowThreadKey,
     departingThreadKey,
-    folderGroups: boringSidebarEnabled
-      ? scopedProjectGroups.length === 0
-        ? // An archived project keeps a folder for its active threads, below the rest.
-          [...scopeGroups, ...projectGroups.filter((project) => project.archived)]
-        : scopedProjectGroups
-      : null,
+    folderGroups: nonCodeSpace
+      ? null
+      : boringSidebarEnabled
+        ? scopedProjectGroups.length === 0
+          ? // An archived project keeps a folder for its active threads, below the rest.
+            [...scopeGroups, ...projectGroups.filter((project) => project.archived)]
+          : scopedProjectGroups
+        : null,
     keepEmptyFolders: (group) =>
       scopedProjectGroups.length > 0 || (group.pinned && !group.archived),
   });
@@ -3875,7 +3888,7 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
             }}
           >
             <SidebarThreadHeader
-              hasProjects={projects.length > 0 || excludedIds.length > 0}
+              hasProjects={!nonCodeSpace && (projects.length > 0 || excludedIds.length > 0)}
               projectScope={
                 <SidebarProjectScopeMenu
                   triggerRef={projectScopeTriggerRef}
@@ -3895,11 +3908,11 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
                   onOpenAddProject={openAddProjectCommandPalette}
                 />
               }
-              onNewThread={handleNewThreadClick}
-              newThreadDisabled={projects.length === 0}
+              onNewThread={nonCodeSpace ? () => void startGeneralChat() : handleNewThreadClick}
+              newThreadDisabled={nonCodeSpace ? false : projects.length === 0}
               newThreadShortcutLabel={newThreadShortcutLabel}
               newThreadInProjectShortcutLabel={newThreadInProjectShortcutLabel}
-              showNewThreadInProjectHint={!canReuseCurrentProject}
+              showNewThreadInProjectHint={!nonCodeSpace && !canReuseCurrentProject}
               searchInputRef={threadSearchInputRef}
               searchQuery={threadSearchQuery}
               onSearchQueryChange={changeThreadSearch}
@@ -4022,7 +4035,21 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
           {/* A scope can hide every active thread; say so even when its project still has settled ones. */}
           {showEmptyState ? (
             <div className="flex flex-col items-center gap-2 px-2 py-6 text-center text-xs text-muted-foreground/60">
-              {projects.length === 0 ? (
+              {nonCodeSpace ? (
+                <>
+                  <span>
+                    <T>No chats yet</T>
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => void startGeneralChat()}
+                    className="inline-flex cursor-pointer items-center gap-1.5 rounded-md border border-sidebar-border px-2.5 py-1 text-2xs font-medium text-sidebar-muted-foreground transition-colors hover:bg-sidebar-row-hover hover:text-sidebar-foreground"
+                  >
+                    <PlusIcon className="-mx-0.5 size-3" />
+                    <T>New chat</T>
+                  </button>
+                </>
+              ) : projects.length === 0 ? (
                 <>
                   <span>
                     <T>No projects yet</T>
