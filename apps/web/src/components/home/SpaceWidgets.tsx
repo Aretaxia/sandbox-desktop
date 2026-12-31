@@ -26,7 +26,7 @@ import {
 import {
   daysUntilDate,
   formatTimerSeconds,
-  getSpaceWidgetData,
+  getDefaultSpaceWidgetData,
   updateSpaceWidgetData,
   useSpaceWidgetsStore,
   type StarterWidgetId,
@@ -74,9 +74,8 @@ export function useCrossSpaceSummary(targetSpaceId?: string): CrossSpaceSummary 
 }
 
 function useSpaceTimerTicker(space: Space) {
-  const widgetData = useSpaceWidgetsStore((state) =>
-    getSpaceWidgetData(space.id, space.templateId, state),
-  );
+  const storedWidgetData = useSpaceWidgetsStore((state) => state.bySpaceId[space.id]);
+  const widgetData = storedWidgetData ?? getDefaultSpaceWidgetData(space.templateId);
   const running = widgetData.timerRunning;
 
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- advances the active Space focus timer once per second only while running

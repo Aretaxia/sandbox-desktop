@@ -13,7 +13,7 @@ import { ProviderInstanceId } from "@t3tools/contracts/providerInstance";
 import * as AsyncResult from "effect/reactivity/AsyncResult";
 import * as Option from "effect/Option";
 import { useGT, useMessages } from "gt-react";
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 
 import { extensionCredentials, extensionEndpointUrl } from "./extensionFetch";
 import {
@@ -103,6 +103,11 @@ function authHeadersForConnection(
 
 export function ExtensionHostCoordinator() {
   const gt = useGT();
+  const gtRef = useRef(gt);
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- keeps latest translator ref without re-registering sandbox.shell actions
+  useEffect(() => {
+    gtRef.current = gt;
+  }, [gt]);
   const formatMessage = useMessages();
   const primaryEnvironmentId = usePrimaryEnvironmentId();
   const navigate = useNavigate();
@@ -802,10 +807,11 @@ export function ExtensionHostCoordinator() {
 
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- registers built-in sandbox.shell Space customization actions so MCP tools can read/configure/reset Spaces safely
   useEffect(() => {
+    const t = gtRef.current;
     const unregisterRead = registerExtensionAppAction("sandbox.shell", {
       id: "space.read",
-      title: gt`Read Space configuration`,
-      description: gt`Inspect active Space layout, all Spaces, pinned apps/websites, and registered widgets/actions.`,
+      title: t`Read Space configuration`,
+      description: t`Inspect active Space layout, all Spaces, pinned apps/websites, and registered widgets/actions.`,
       readOnly: true,
       run: (rawInput) => {
         const requestedId =
@@ -842,8 +848,8 @@ export function ExtensionHostCoordinator() {
     });
     const unregisterConfigure = registerExtensionAppAction("sandbox.shell", {
       id: "space.configure",
-      title: gt`Configure Space layout`,
-      description: gt`Update a Space's sidebar sections, omniBarMode, chatProminence, autoTuckImmersive, topBarMode, pinnedGlances, homeGrid, themeId, or pinnedWebApps. Snapshots previousLayout for Undo.`,
+      title: t`Configure Space layout`,
+      description: t`Update a Space's sidebar sections, omniBarMode, chatProminence, autoTuckImmersive, topBarMode, pinnedGlances, homeGrid, themeId, or pinnedWebApps. Snapshots previousLayout for Undo.`,
       run: (rawInput) => {
         if (!rawInput || typeof rawInput !== "object") {
           throw new Error("Expected configuration object.");
@@ -878,9 +884,9 @@ export function ExtensionHostCoordinator() {
           : resolveSpaceLayout(target);
         toastManager.add({
           type: "success",
-          title: gt`Updated ${{ space: input.name ?? target.name }}`,
+          title: gtRef.current`Updated ${{ space: input.name ?? target.name }}`,
           actionProps: {
-            children: gt`Undo`,
+            children: gtRef.current`Undo`,
             onClick: () => {
               undoSpaceLayout(target.id);
             },
@@ -891,8 +897,8 @@ export function ExtensionHostCoordinator() {
     });
     const unregisterReset = registerExtensionAppAction("sandbox.shell", {
       id: "space.reset",
-      title: gt`Reset or undo Space layout`,
-      description: gt`Revert last Space layout edit ('undo') or restore template default ('default').`,
+      title: t`Reset or undo Space layout`,
+      description: t`Revert last Space layout edit ('undo') or restore template default ('default').`,
       run: (rawInput) => {
         const input = (rawInput && typeof rawInput === "object" ? rawInput : {}) as {
           spaceId?: string;
@@ -909,7 +915,7 @@ export function ExtensionHostCoordinator() {
         const layout = resetSpaceLayout(target.id);
         toastManager.add({
           type: "info",
-          title: gt`Reset ${{ space: target.name }} layout to default`,
+          title: gtRef.current`Reset ${{ space: target.name }} layout to default`,
         });
         return { spaceId: target.id, mode: "default", layout };
       },
@@ -919,7 +925,7 @@ export function ExtensionHostCoordinator() {
       unregisterConfigure();
       unregisterReset();
     };
-  }, [gt]);
+  }, []);
 
   return null;
 }

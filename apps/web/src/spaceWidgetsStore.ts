@@ -164,12 +164,23 @@ useSpaceWidgetsStore.subscribe((state) => {
   }
 });
 
+const defaultWidgetDataCache = new Map<string, SpaceWidgetData>();
+
+export function getDefaultSpaceWidgetData(templateId?: string): SpaceWidgetData {
+  const key = templateId ?? "__default__";
+  const cached = defaultWidgetDataCache.get(key);
+  if (cached) return cached;
+  const created = createDefaultSpaceWidgetData(templateId);
+  defaultWidgetDataCache.set(key, created);
+  return created;
+}
+
 export function getSpaceWidgetData(
   spaceId: SpaceId,
   templateId?: string,
   state: SpaceWidgetsState = useSpaceWidgetsStore.getState(),
 ): SpaceWidgetData {
-  return state.bySpaceId[spaceId] ?? createDefaultSpaceWidgetData(templateId);
+  return state.bySpaceId[spaceId] ?? getDefaultSpaceWidgetData(templateId);
 }
 
 export function updateSpaceWidgetData(
@@ -178,7 +189,7 @@ export function updateSpaceWidgetData(
   templateId?: string,
 ): void {
   useSpaceWidgetsStore.setState((state) => {
-    const current = state.bySpaceId[spaceId] ?? createDefaultSpaceWidgetData(templateId);
+    const current = state.bySpaceId[spaceId] ?? getDefaultSpaceWidgetData(templateId);
     const next = updater(current);
     return {
       bySpaceId: {

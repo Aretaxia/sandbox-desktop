@@ -1,5 +1,5 @@
 import { useGT } from "gt-react";
-import { useEffect } from "react";
+import { useEffect, useRef } from "react";
 
 import {
   addDailyEvent,
@@ -32,10 +32,16 @@ export const BUILTIN_SPACE_ROOM_EXTENSION_IDS = new Set([
 ]);
 
 export function BuiltinSpaceRoomsHost() {
-  const gt = useGT();
+  const gtLatest = useGT();
+  const gtRef = useRef(gtLatest);
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- keeps latest translator ref without re-registering built-in Space slots
+  useEffect(() => {
+    gtRef.current = gtLatest;
+  }, [gtLatest]);
 
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- registers built-in Daily Focus and Reading Room companion Space Rooms and their sdk.actions once on mount
   useEffect(() => {
+    const gt = gtRef.current;
     const cleanups: Array<() => void> = [
       // Daily Focus slots
       registerExtensionSlot("sandbox.daily-focus", {
@@ -308,7 +314,7 @@ export function BuiltinSpaceRoomsHost() {
         cleanup();
       }
     };
-  }, [gt]);
+  }, []);
 
   return null;
 }
