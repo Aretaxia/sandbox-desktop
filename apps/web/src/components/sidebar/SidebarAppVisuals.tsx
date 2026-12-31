@@ -1,12 +1,14 @@
 import { resolveAddressBarInput, resolveSearchUrlTemplate } from "@t3tools/shared/preview";
 import {
   AppWindowIcon,
+  BookOpenIcon,
   GlobeIcon,
   LayersIcon,
   MoonIcon,
   NotebookPenIcon,
   PaletteIcon,
   PenToolIcon,
+  TargetIcon,
 } from "lucide-react";
 import { useState } from "react";
 
@@ -22,6 +24,20 @@ const CURATED_APP_PALETTES: ReadonlyArray<{
   readonly match: (key: string) => boolean;
   readonly palette: AppIconPalette;
 }> = [
+  {
+    match: (key) => key.includes("daily-focus"),
+    palette: {
+      background: "bg-gradient-to-br from-amber-500 to-yellow-600 text-white",
+      ring: "ring-1 ring-inset ring-white/25",
+    },
+  },
+  {
+    match: (key) => key.includes("reading-room"),
+    palette: {
+      background: "bg-gradient-to-br from-orange-500 to-rose-600 text-white",
+      ring: "ring-1 ring-inset ring-white/25",
+    },
+  },
   {
     match: (key) => key.includes("freewrite") || key.includes("writing"),
     palette: {
@@ -109,6 +125,12 @@ function renderAppGlyph(
   iconClassName: string,
 ) {
   const key = `${extensionId}:${slotId}`.toLowerCase();
+  if (key.includes("daily-focus")) {
+    return <TargetIcon className={iconClassName} strokeWidth={2.2} />;
+  }
+  if (key.includes("reading-room")) {
+    return <BookOpenIcon className={iconClassName} strokeWidth={2.2} />;
+  }
   if (key.includes("designer")) {
     return <PenToolIcon className={iconClassName} strokeWidth={2.2} />;
   }

@@ -3940,6 +3940,21 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
               if (showRecentSearches) clearSearchHighlight();
             }}
           >
+            {activeSpaceLayout.chatProminence === "collapsed" &&
+            collapsedChatsExpandedSpaceId === activeSpace.id ? (
+              <div className="px-2 pb-1">
+                <button
+                  type="button"
+                  onClick={() => setCollapsedChatsExpandedSpaceId(null)}
+                  className="flex h-6 w-full cursor-pointer items-center gap-1.5 rounded-md px-2 text-2xs font-medium text-sidebar-muted-foreground transition-colors hover:bg-sidebar-row-hover hover:text-sidebar-foreground"
+                >
+                  <ChevronDownIcon className="size-3 shrink-0" />
+                  <span>
+                    <T>Hide AI chats</T>
+                  </span>
+                </button>
+              </div>
+            ) : null}
             <SidebarThreadHeader
               hasProjects={!nonCodeSpace && (projects.length > 0 || excludedIds.length > 0)}
               projectScope={

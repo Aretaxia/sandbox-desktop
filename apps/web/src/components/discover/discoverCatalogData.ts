@@ -274,7 +274,7 @@ export const OFFICIAL_SPACE_TEMPLATES: ReadonlyArray<SpaceTemplateEntry> = [
     themeId: "sandbox-sage-forest",
     themeName: "Sage Forest",
     showCodeProjects: false,
-    layoutPresetId: "daily-focus",
+    layoutPresetId: "personal",
     pinnedSites: [
       { title: msg("Linear"), url: "https://linear.app" },
       { title: msg("Calendar"), url: "https://calendar.google.com" },
@@ -353,6 +353,10 @@ export const OFFICIAL_SPACE_TEMPLATES: ReadonlyArray<SpaceTemplateEntry> = [
   },
 ];
 
+export function isBuiltinSpaceRoomExtensionId(extensionId: string | undefined): boolean {
+  return extensionId === "sandbox.daily-focus" || extensionId === "sandbox.reading-room";
+}
+
 export function buildTemplateSpaceConfig(
   template: SpaceTemplateEntry,
   installedExtensionIds: ReadonlySet<string>,
@@ -360,9 +364,7 @@ export function buildTemplateSpaceConfig(
   readonly homeView: SpaceHomeView;
   readonly pinnedWebApps: ReadonlyArray<PinnedWebApp>;
 } {
-  const isBuiltinRoom =
-    template.recommendedExtensionId === "sandbox.daily-focus" ||
-    template.recommendedExtensionId === "sandbox.reading-room";
+  const isBuiltinRoom = isBuiltinSpaceRoomExtensionId(template.recommendedExtensionId);
   const hasPreferredApp =
     Boolean(template.preferredWorkspaceMode) &&
     (isBuiltinRoom ||

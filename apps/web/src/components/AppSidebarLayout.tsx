@@ -5,7 +5,6 @@ import {
   startTransition,
   useEffect,
   useEffectEvent,
-  useRef,
   useState,
   useSyncExternalStore,
   type CSSProperties,
@@ -77,7 +76,12 @@ import { PreviewPanelShell } from "./preview/PreviewPanelShell";
 import { WorkspaceTabBar } from "./WorkspaceTabBar";
 import { ensureDiscoverThemeById } from "./discover/discoverCatalogData";
 import { useTheme } from "../hooks/useTheme";
-import { getActiveSpace, resolveSpaceLayout, useSpacesStore } from "../spacesStore";
+import {
+  getActiveSpace,
+  GLOBAL_THEME_BACKUP_KEY,
+  resolveSpaceLayout,
+  useSpacesStore,
+} from "../spacesStore";
 import {
   closeSplitBrowser,
   closeWorkspaceTab,
@@ -486,23 +490,23 @@ export function AppSidebarLayout({
   const workspaceMode = useWorkspaceMode();
   const activeSpaceThemeId = useSpacesStore((state) => getActiveSpace(state).themeId);
   const { setTheme } = useTheme();
-  const lastGlobalThemeRef = useRef<string | null>(null);
 
-  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- applies per-Space theme override when switching Spaces and restores the global theme otherwise
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- applies per-Space theme override when switching Spaces and restores the backed-up global theme across reloads
   useEffect(() => {
     if (typeof window === "undefined") return;
     if (activeSpaceThemeId) {
-      if (lastGlobalThemeRef.current === null) {
-        lastGlobalThemeRef.current = window.localStorage.getItem("t3code:theme") ?? "system";
+      if (window.localStorage.getItem(GLOBAL_THEME_BACKUP_KEY) === null) {
+        const current = window.localStorage.getItem("t3code:theme") ?? "system";
+        window.localStorage.setItem(GLOBAL_THEME_BACKUP_KEY, current);
       }
       const resolvedId = ensureDiscoverThemeById(activeSpaceThemeId);
       setTheme(resolvedId);
       return;
     }
-    if (lastGlobalThemeRef.current !== null) {
-      const restore = lastGlobalThemeRef.current;
-      lastGlobalThemeRef.current = null;
-      setTheme(restore);
+    const backup = window.localStorage.getItem(GLOBAL_THEME_BACKUP_KEY);
+    if (backup !== null) {
+      window.localStorage.removeItem(GLOBAL_THEME_BACKUP_KEY);
+      setTheme(backup);
     }
   }, [activeSpaceThemeId, setTheme]);
   const activeBrowserTab = useWorkspaceTabsStore((state) => {
@@ -850,7 +854,10 @@ export function AppSidebarLayout({
             >
               {hasExtensionSidebar ? (
                 <div className="flex min-h-0 flex-1 flex-col">
-                  <div className="flex h-8 shrink-0 items-center gap-1 border-b border-border/50 px-2 text-2xs">
+                  <div
+                    className="flex h-[var(--workspace-topbar-height)] shrink-0 items-center gap-1 border-b border-border/50 pr-2 text-2xs"
+                    style={{ paddingLeft: "var(--workspace-titlebar-content-left)" }}
+                  >
                     <button
                       type="button"
                       onClick={() => {

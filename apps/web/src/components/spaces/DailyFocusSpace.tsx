@@ -389,6 +389,19 @@ export function DailyFocusCanvas() {
                           placeholder={gt`Jot down a thought, link, or idea...`}
                           className="w-full resize-none rounded-lg border border-border/60 bg-background/40 px-3 py-2 text-sm text-foreground outline-hidden placeholder:text-muted-foreground/70 focus-visible:border-ring/60"
                         />
+                        <div className="flex items-center justify-between gap-2">
+                          <span className="text-3xs text-muted-foreground">
+                            <T>Press Enter to save to Inbox</T>
+                          </span>
+                          <Button
+                            type="submit"
+                            size="xs"
+                            variant="outline"
+                            disabled={!captureText.trim()}
+                          >
+                            <T>Save</T>
+                          </Button>
+                        </div>
                       </form>
                       {inbox.slice(0, 3).map((item) => (
                         <div key={item.id} className="truncate text-xs text-muted-foreground">

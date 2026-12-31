@@ -1,7 +1,6 @@
 import { scopeProjectRef, scopeThreadRef } from "@t3tools/client-runtime/environment";
 import { useNavigate } from "@tanstack/react-router";
 import {
-  AppWindowIcon,
   ArrowUpRightIcon,
   CompassIcon,
   ExternalLinkIcon,
@@ -45,6 +44,8 @@ import {
   useSpacesStore,
 } from "../../spacesStore";
 import type { StarterWidgetId } from "../../spaceWidgetsStore";
+import { AppSquircleIcon } from "../sidebar/SidebarAppVisuals";
+import { BUILTIN_SPACE_ROOM_EXTENSION_IDS } from "../spaces/builtinSpaceRooms";
 import { SpaceFocusTimerPill, SpaceStarterWidgetCard } from "./SpaceWidgets";
 import { useProjects, useVisibleThreadShells } from "../../state/entities";
 import { usePrimaryEnvironmentId } from "../../state/environments";
@@ -58,12 +59,6 @@ const SANDBOX_MINI_APP_CONTRACT_NOTE =
   "\n\n[Sandbox Mini-App Contract: register top-level `sdk.actions?.register(...)` actions for core user-facing verbs (read/write/export), with `readOnly: true` on safe queries and `confirm` on destructive actions. Also expose one compact `home-card` widget for the Space Home grid and one optional 1-line sidebar glance.]";
 
 const MINI_APP_INTENT_PATTERN = /\b(?:mini[- ]app|sandbox\s+(?:mini[- ])?app)\b/i;
-
-function resolveAppIcon(category: string | undefined, slotId: string) {
-  if (category === "design" || slotId === "design") return PaletteIcon;
-  if (category === "writing" || slotId.includes("freewrite")) return NotebookPenIcon;
-  return AppWindowIcon;
-}
 
 const STARTER_APP_PICKS: ReadonlyArray<{
   readonly id: string;
@@ -176,17 +171,22 @@ export function SandboxHome() {
             <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
               {workspaceModeSlots.map((slot) => {
                 const ext = installed.find((entry) => entry.manifest.id === slot.extensionId);
-                const Icon = resolveAppIcon(ext?.manifest.category, slot.id);
+                const isBuiltinRoom = BUILTIN_SPACE_ROOM_EXTENSION_IDS.has(slot.extensionId);
                 const name = slot.label ?? ext?.manifest.name ?? slot.id;
+                const description = slot.description ?? ext?.manifest.description;
                 return (
                   <div
                     key={`${slot.extensionId}:${slot.id}`}
                     className="flex flex-col justify-between rounded-2xl border border-border/75 bg-card/60 p-4 transition-colors hover:border-border"
                   >
                     <div className="flex items-start gap-3">
-                      <div className="flex size-9 shrink-0 items-center justify-center rounded-xl bg-primary/10 text-primary">
-                        <Icon className="size-4.5" />
-                      </div>
+                      <AppSquircleIcon
+                        extensionId={slot.extensionId}
+                        slotId={slot.id}
+                        category={ext?.manifest.category}
+                        size="dock"
+                        className="size-9 rounded-xl"
+                      />
                       <div className="min-w-0 flex-1">
                         <div className="flex items-center gap-2">
                           <h3 className="truncate text-sm font-semibold text-foreground">{name}</h3>
@@ -196,9 +196,9 @@ export function SandboxHome() {
                             </span>
                           ) : null}
                         </div>
-                        {ext?.manifest.description ? (
+                        {description ? (
                           <p className="mt-1 line-clamp-2 text-xs text-muted-foreground">
-                            {ext.manifest.description}
+                            {description}
                           </p>
                         ) : null}
                       </div>
@@ -207,15 +207,17 @@ export function SandboxHome() {
                       <Button type="button" size="xs" onClick={() => setWorkspaceMode(slot.id)}>
                         <T>Open</T>
                       </Button>
-                      <Button
-                        type="button"
-                        size="xs"
-                        variant="outline"
-                        onClick={() => openStandaloneAppWindow(slot.extensionId, name)}
-                      >
-                        <ExternalLinkIcon className="size-3" />
-                        <T>Open in window</T>
-                      </Button>
+                      {!isBuiltinRoom ? (
+                        <Button
+                          type="button"
+                          size="xs"
+                          variant="outline"
+                          onClick={() => openStandaloneAppWindow(slot.extensionId, name)}
+                        >
+                          <ExternalLinkIcon className="size-3" />
+                          <T>Open in window</T>
+                        </Button>
+                      ) : null}
                     </div>
                   </div>
                 );

@@ -16,7 +16,7 @@ import {
   Trash2Icon,
 } from "lucide-react";
 import { T, useGT, Var } from "gt-react";
-import { type FormEvent, useState } from "react";
+import { type FormEvent, useId, useState } from "react";
 
 import { isElectron } from "../../env";
 import { useStartGeneralChat } from "../../hooks/useStartGeneralChat";
@@ -171,7 +171,7 @@ function BookCover({
   readonly book: BookEntry;
   readonly size?: "sm" | "md";
 }) {
-  const dimensions = size === "sm" ? "h-24 w-16 rounded-md" : "h-32 w-22 rounded-lg";
+  const dimensions = size === "sm" ? "h-26 w-[76px] rounded-md" : "h-32 w-22 rounded-lg";
   if (book.coverUrl) {
     return (
       <img
@@ -212,6 +212,7 @@ export function ReadingRoomCanvas() {
   const highlights = useReadingRoomStore((state) => state.highlights);
   const yearlyGoal = useReadingRoomStore((state) => state.yearlyGoal);
 
+  const manualBookFormId = useId();
   const [intent, setIntent] = useState("");
   const [addOpen, setAddOpen] = useState(false);
   const [lookupQuery, setLookupQuery] = useState("");
@@ -429,7 +430,7 @@ export function ReadingRoomCanvas() {
                             key={book.id}
                             type="button"
                             onClick={() => setBookStatus(book.id, "reading")}
-                            className="group flex w-16 cursor-pointer flex-col gap-1.5 text-left"
+                            className="group flex w-[76px] cursor-pointer flex-col gap-1.5 text-left"
                           >
                             <BookCover book={book} size="sm" />
                             <span className="line-clamp-2 text-3xs font-medium text-muted-foreground group-hover:text-foreground">
@@ -776,6 +777,7 @@ export function ReadingRoomCanvas() {
                 </div>
               ) : null}
               <form
+                id={manualBookFormId}
                 onSubmit={handleAddManual}
                 className="flex flex-col gap-2 border-t border-border/60 pt-3"
               >
@@ -788,34 +790,51 @@ export function ReadingRoomCanvas() {
                   onChange={(event) => setManualTitle(event.target.value)}
                   placeholder={gt`Book title`}
                 />
-                <div className="flex gap-2">
-                  <Input
-                    size="sm"
-                    value={manualAuthor}
-                    onChange={(event) => setManualAuthor(event.target.value)}
-                    placeholder={gt`Author`}
-                    className="flex-1"
-                  />
-                  <Input
-                    size="sm"
-                    type="number"
-                    value={manualPages}
-                    onChange={(event) => setManualPages(event.target.value)}
-                    placeholder={gt`Pages`}
-                    className="w-24"
-                  />
+                <div className="flex items-end gap-2">
+                  <div className="flex min-w-0 flex-1 flex-col gap-1">
+                    <label
+                      htmlFor={`${manualBookFormId}-author`}
+                      className="text-3xs font-medium text-muted-foreground"
+                    >
+                      <T>Author</T>
+                    </label>
+                    <Input
+                      id={`${manualBookFormId}-author`}
+                      size="sm"
+                      value={manualAuthor}
+                      onChange={(event) => setManualAuthor(event.target.value)}
+                      placeholder={gt`Author`}
+                    />
+                  </div>
+                  <div className="flex w-24 shrink-0 flex-col gap-1">
+                    <label
+                      htmlFor={`${manualBookFormId}-pages`}
+                      className="text-3xs font-medium text-muted-foreground"
+                    >
+                      <T>Pages</T>
+                    </label>
+                    <Input
+                      id={`${manualBookFormId}-pages`}
+                      size="sm"
+                      type="number"
+                      min={1}
+                      value={manualPages}
+                      onChange={(event) => setManualPages(event.target.value)}
+                      placeholder={gt`Pages`}
+                    />
+                  </div>
                 </div>
-                <DialogFooter>
-                  <Button type="button" size="sm" variant="ghost" onClick={() => setAddOpen(false)}>
-                    <T>Cancel</T>
-                  </Button>
-                  <Button type="submit" size="sm" disabled={!manualTitle.trim()}>
-                    <T>Add book</T>
-                  </Button>
-                </DialogFooter>
               </form>
             </div>
           </DialogPanel>
+          <DialogFooter>
+            <Button type="button" size="sm" variant="ghost" onClick={() => setAddOpen(false)}>
+              <T>Cancel</T>
+            </Button>
+            <Button type="submit" form={manualBookFormId} size="sm" disabled={!manualTitle.trim()}>
+              <T>Add book</T>
+            </Button>
+          </DialogFooter>
         </DialogPopup>
       </Dialog>
     </SidebarInset>

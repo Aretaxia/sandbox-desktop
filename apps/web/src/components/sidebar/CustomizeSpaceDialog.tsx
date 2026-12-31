@@ -25,7 +25,6 @@ import {
   type SpaceGlanceConfig,
   type SpaceOmniBarMode,
   type SpaceSidebarSectionId,
-  type SpaceTopBarMode,
 } from "../../spacesStore";
 import { OFFICIAL_DISCOVER_THEMES } from "../discover/discoverCatalogData";
 import { useTheme } from "../../hooks/useTheme";
@@ -70,7 +69,7 @@ const SECTION_LABELS: Record<
   },
   openApps: {
     label: msg("Expanded open apps list"),
-    hint: msg("Optional duplicate list under the Dock showing recent items per app."),
+    hint: msg("Show recent items per open app underneath the Dock."),
   },
   chats: {
     label: msg("AI chats & threads"),
@@ -276,51 +275,23 @@ function CustomizeSpaceDialogBody({ spaceId }: { readonly spaceId: string }) {
               })}
             </div>
 
-            <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
-              <div className="flex flex-col gap-1.5">
-                <span className="text-2xs font-medium uppercase tracking-wider text-muted-foreground">
-                  <T>Search bar</T>
-                </span>
-                <div className="flex gap-1">
-                  {(["button", "inline"] as readonly SpaceOmniBarMode[]).map((mode) => (
-                    <Button
-                      key={mode}
-                      type="button"
-                      size="xs"
-                      variant={layout.omniBarMode === mode ? "default" : "outline"}
-                      onClick={() => updateSpaceLayout(space.id, { omniBarMode: mode })}
-                      className="flex-1"
-                    >
-                      {mode === "button" ? gt`⌘K button` : gt`Inline bar`}
-                    </Button>
-                  ))}
-                </div>
-              </div>
-
-              <div className="flex flex-col gap-1.5">
-                <span className="text-2xs font-medium uppercase tracking-wider text-muted-foreground">
-                  <T>Top bar</T>
-                </span>
-                <div className="flex gap-1">
-                  {(["quiet", "activeTabs", "viewModes"] as readonly SpaceTopBarMode[]).map(
-                    (mode) => (
-                      <Button
-                        key={mode}
-                        type="button"
-                        size="xs"
-                        variant={layout.topBarMode === mode ? "default" : "outline"}
-                        onClick={() => updateSpaceLayout(space.id, { topBarMode: mode })}
-                        className="flex-1"
-                      >
-                        {mode === "quiet"
-                          ? gt`Quiet`
-                          : mode === "activeTabs"
-                            ? gt`Tabs`
-                            : gt`Modes`}
-                      </Button>
-                    ),
-                  )}
-                </div>
+            <div className="flex flex-col gap-1.5">
+              <span className="text-2xs font-medium uppercase tracking-wider text-muted-foreground">
+                <T>Search bar</T>
+              </span>
+              <div className="flex gap-1">
+                {(["button", "inline"] as readonly SpaceOmniBarMode[]).map((mode) => (
+                  <Button
+                    key={mode}
+                    type="button"
+                    size="xs"
+                    variant={layout.omniBarMode === mode ? "default" : "outline"}
+                    onClick={() => updateSpaceLayout(space.id, { omniBarMode: mode })}
+                    className="flex-1"
+                  >
+                    {mode === "button" ? gt`⌘K button` : gt`Inline bar`}
+                  </Button>
+                ))}
               </div>
             </div>
 
@@ -339,7 +310,13 @@ function CustomizeSpaceDialogBody({ spaceId }: { readonly spaceId: string }) {
                     variant={layout.chatProminence === mode ? "default" : "outline"}
                     onClick={() => updateSpaceLayout(space.id, { chatProminence: mode })}
                   >
-                    {mode}
+                    {mode === "primary"
+                      ? gt`Primary`
+                      : mode === "grouped"
+                        ? gt`Grouped`
+                        : mode === "collapsed"
+                          ? gt`Collapsed`
+                          : gt`Hidden`}
                   </Button>
                 ))}
               </div>

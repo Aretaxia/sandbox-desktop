@@ -63,6 +63,7 @@ import {
   useSpacesStore,
   type PinnedWebApp,
 } from "../../spacesStore";
+import { BUILTIN_SPACE_ROOM_IDS } from "../spaces/builtinSpaceRooms";
 import { SpaceGlanceStrip } from "../home/SpaceWidgets";
 import { AppSquircleIcon, normalizeBrowserInputUrl, SiteFaviconBadge } from "./SidebarAppVisuals";
 
@@ -162,19 +163,20 @@ export const SidebarChromeHeader = memo(function SidebarChromeHeader({
             aria-label={gt`Toggle main sidebar`}
           />
         </div>
-        <div className="relative z-10 flex h-8 min-w-0 flex-1 flex-wrap content-start items-center gap-x-2 overflow-hidden py-0.5">
-          <div className="flex shrink-0 items-center gap-1">
-            <SidebarBrand onBackdrop={backdropVariant !== null} onClick={handleHomeClick} />
+        <div className="relative z-10 flex h-8 min-w-0 flex-1 items-center gap-1.5 overflow-hidden py-0.5">
+          <div className="flex min-w-0 items-center gap-1">
+            <SidebarBrand
+              compact={showActiveSpaceLabel}
+              onBackdrop={backdropVariant !== null}
+              onClick={handleHomeClick}
+            />
             {showActiveSpaceLabel ? (
               <span
                 className={cn(
-                  "hidden max-w-28 items-center gap-1 truncate text-2xs font-medium md:inline-flex",
-                  backdropVariant ? "text-white/75" : "text-sidebar-muted-foreground",
+                  "hidden min-w-0 items-center gap-1.5 truncate text-xs font-medium md:inline-flex",
+                  backdropVariant ? "text-white/90" : "text-sidebar-foreground",
                 )}
               >
-                <span aria-hidden className="opacity-50">
-                  /
-                </span>
                 {activeSpace.accentColor ? (
                   <span
                     aria-hidden
@@ -196,7 +198,7 @@ export const SidebarChromeHeader = memo(function SidebarChromeHeader({
             ) : null}
           </div>
           {pillLabel ? (
-            <div className="ml-1 flex h-7 items-center">
+            <div className="ml-1 flex h-7 shrink-0 items-center">
               <Badge data-environment-identification="pill" size="sm" variant="secondary">
                 {pillLabel}
               </Badge>
@@ -547,6 +549,11 @@ function SidebarSandboxNav() {
     primaryAppMode !== null
       ? (workspaceModeSlots.find((slot) => slot.id === primaryAppMode) ?? null)
       : null;
+  const activeBuiltinRoomSlot =
+    !primaryAppSlot && BUILTIN_SPACE_ROOM_IDS.has(workspaceMode)
+      ? (workspaceModeSlots.find((slot) => slot.id === workspaceMode) ?? null)
+      : null;
+  const effectiveViewsSlot = primaryAppSlot ?? activeBuiltinRoomSlot;
 
   const openHome = () => {
     closeMobileSidebar();
@@ -674,14 +681,14 @@ function SidebarSandboxNav() {
     (slot) => openAppModeIds.has(slot.id) && slot.id !== primaryAppSlot?.id,
   );
   const allSidebarSlots = useExtensionSlotEntries("sidebar");
-  const primaryAppExt = primaryAppSlot
-    ? installed.find((entry) => entry.manifest.id === primaryAppSlot.extensionId)
+  const primaryAppExt = effectiveViewsSlot
+    ? installed.find((entry) => entry.manifest.id === effectiveViewsSlot.extensionId)
     : undefined;
-  const primarySidebarSlots = primaryAppSlot
+  const primarySidebarSlots = effectiveViewsSlot
     ? allSidebarSlots.filter(
         (entry) =>
-          entry.extensionId === primaryAppSlot.extensionId &&
-          (entry.id === primaryAppSlot.id || entry.id === "*"),
+          entry.extensionId === effectiveViewsSlot.extensionId &&
+          (entry.id === effectiveViewsSlot.id || entry.id === "*"),
       )
     : [];
   const primaryAddonSidebarSlots = resolveActiveAddonSlotEntries(
@@ -1017,11 +1024,11 @@ function SidebarSandboxNav() {
   );
 
   const viewsSectionNode =
-    primaryAppSlot && customRoomSidebarSlots.length > 0 ? (
+    effectiveViewsSlot && customRoomSidebarSlots.length > 0 ? (
       <div key="section:views" data-sidebar-room-works="" className="flex flex-col gap-1.5 pt-1">
         {customRoomSidebarSlots.map((entry) => {
-          const ext = installed.find((item) => item.manifest.id === primaryAppSlot.extensionId);
-          const label = primaryAppSlot.label ?? ext?.manifest.name ?? primaryAppSlot.id;
+          const ext = installed.find((item) => item.manifest.id === effectiveViewsSlot.extensionId);
+          const label = effectiveViewsSlot.label ?? ext?.manifest.name ?? effectiveViewsSlot.id;
           return (
             <ExtensionSlotBoundary
               key={`room-sidebar:${entry.extensionId}:${entry.id}`}
@@ -1031,10 +1038,10 @@ function SidebarSandboxNav() {
               {entry.render({
                 spaceId: activeSpace.id,
                 spaceName: activeSpace.name,
-                primaryAppId: primaryAppSlot.extensionId,
-                workspaceModeId: primaryAppSlot.id,
+                primaryAppId: effectiveViewsSlot.extensionId,
+                workspaceModeId: effectiveViewsSlot.id,
                 openPrimaryApp: () =>
-                  openAppWorkspace(primaryAppSlot.id, label, primaryAppSlot.extensionId),
+                  openAppWorkspace(effectiveViewsSlot.id, label, effectiveViewsSlot.extensionId),
               })}
             </ExtensionSlotBoundary>
           );
@@ -1042,9 +1049,21 @@ function SidebarSandboxNav() {
       </div>
     ) : null;
 
+  const viewsSectionVisibleInOrder = sectionOrder.some(
+    (entry) => entry.id === "views" && entry.visible,
+  );
   const glancesSectionNode =
     visibleGlances.length > 0 ? (
-      <div key="section:glances" data-sidebar-glances="" className="flex flex-col gap-0.5 pt-0.5">
+      <div
+        key="section:glances"
+        data-sidebar-glances=""
+        className={cn(
+          "flex flex-col gap-0.5 pt-1",
+          viewsSectionNode &&
+            (viewsSectionVisibleInOrder || activeBuiltinRoomSlot !== null) &&
+            "mt-1 border-t border-sidebar-border/50 pt-2",
+        )}
+      >
         {visibleGlances.map((glance) => (
           <SpaceGlanceStrip
             key={glance.id}
@@ -1252,6 +1271,9 @@ function SidebarSandboxNav() {
         return [];
     }
   });
+  if (activeBuiltinRoomSlot && viewsSectionNode && !viewsSectionVisibleInOrder) {
+    renderedSections.push(viewsSectionNode);
+  }
 
   return (
     <div
@@ -1502,10 +1524,12 @@ function SidebarSandboxNav() {
 }
 
 export function SidebarBrand({
+  compact = false,
   onBackdrop,
   onClick,
   className,
 }: {
+  compact?: boolean;
   onBackdrop: boolean;
   onClick?: () => void;
   className?: string;
@@ -1523,7 +1547,7 @@ export function SidebarBrand({
           className,
         )}
       >
-        <SidebarBrandMark onBackdrop={onBackdrop} />
+        <SidebarBrandMark compact={compact} onBackdrop={onBackdrop} />
       </button>
     );
   }
@@ -1535,27 +1559,35 @@ export function SidebarBrand({
         className,
       )}
     >
-      <SidebarBrandMark onBackdrop={onBackdrop} />
+      <SidebarBrandMark compact={compact} onBackdrop={onBackdrop} />
     </span>
   );
 }
 
-function SidebarBrandMark({ onBackdrop }: { onBackdrop: boolean }) {
+function SidebarBrandMark({
+  compact = false,
+  onBackdrop,
+}: {
+  compact?: boolean;
+  onBackdrop: boolean;
+}) {
   return (
     <span className="inline-flex min-w-0 items-center gap-1.5 text-xs leading-none tracking-tight">
       <T3Wordmark
         className={cn("size-3.5 shrink-0", onBackdrop ? "text-white" : "text-foreground")}
         aria-hidden
       />
-      <span
-        className={cn(
-          "truncate font-medium [text-box:trim-both_cap_alphabetic] supports-[text-box:trim-both_cap_alphabetic]:py-1",
-          onBackdrop ? "text-white" : "text-foreground",
-        )}
-      >
-        {/* oxlint-disable-next-line t3code/no-untranslated-copy -- product wordmark */}
-        {"Sandbox"}
-      </span>
+      {!compact ? (
+        <span
+          className={cn(
+            "truncate font-medium [text-box:trim-both_cap_alphabetic] supports-[text-box:trim-both_cap_alphabetic]:py-1",
+            onBackdrop ? "text-white" : "text-foreground",
+          )}
+        >
+          {/* oxlint-disable-next-line t3code/no-untranslated-copy -- product wordmark */}
+          {"Sandbox"}
+        </span>
+      ) : null}
     </span>
   );
 }

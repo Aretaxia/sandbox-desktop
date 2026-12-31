@@ -17,15 +17,20 @@ import {
 } from "@t3tools/client-runtime/state/runtime";
 import { useNavigate } from "@tanstack/react-router";
 import {
+  ActivityIcon,
   AppWindowIcon,
   BadgeCheckIcon,
   BookOpenIcon,
   CheckCircle2Icon,
+  CheckSquareIcon,
+  ClockIcon,
   Code2Icon,
   CompassIcon,
   ExternalLinkIcon,
+  FlaskConicalIcon,
   FolderIcon,
   GlobeIcon,
+  HomeIcon,
   LayoutGridIcon,
   LayersIcon,
   ListIcon,
@@ -38,6 +43,9 @@ import {
   SearchIcon,
   ShieldAlertIcon,
   SlidersHorizontalIcon,
+  StickyNoteIcon,
+  TargetIcon,
+  TimerIcon,
   Trash2Icon,
   UploadIcon,
   WrenchIcon,
@@ -53,6 +61,7 @@ import {
   createSpace,
   deleteSavedSpaceTemplate,
   getActiveSpace,
+  GLOBAL_THEME_BACKUP_KEY,
   importSpaceTemplateJson,
   resolveSpaceLayout,
   SPACE_LAYOUT_PRESETS,
@@ -89,6 +98,7 @@ import { toastManager } from "../ui/toast";
 import {
   buildTemplateSpaceConfig,
   ensureDiscoverThemeInstalled,
+  isBuiltinSpaceRoomExtensionId,
   OFFICIAL_DISCOVER_THEMES,
   OFFICIAL_SPACE_TEMPLATES,
   OFFICIAL_STARTER_WIDGETS,
@@ -290,6 +300,7 @@ export function DiscoverPage() {
   const [installedOnly, setInstalledOnly] = useState(false);
 
   const activeSpace = useSpacesStore(getActiveSpace);
+  const allSpaces = useSpacesStore((state) => state.spaces);
   const activeSpaceLayout = resolveSpaceLayout(activeSpace);
   const savedTemplates = useSavedSpaceTemplatesStore((state) => state.templates);
   const { theme: activeGlobalTheme, setTheme } = useTheme();
@@ -435,6 +446,9 @@ export function DiscoverPage() {
 
   const handleApplyThemeGlobally = (themeEntry: DiscoverThemeEntry) => {
     const installedId = ensureDiscoverThemeInstalled(themeEntry);
+    if (typeof window !== "undefined") {
+      window.localStorage.removeItem(GLOBAL_THEME_BACKUP_KEY);
+    }
     updateSpace(activeSpace.id, { themeId: undefined });
     setTheme(installedId);
     toastManager.add({
@@ -483,7 +497,9 @@ export function DiscoverPage() {
       type: "success",
       title: gt`Created ${{ name: created.name }} Space`,
       description:
-        template.recommendedExtensionId && !installedIds.has(template.recommendedExtensionId)
+        template.recommendedExtensionId &&
+        !isBuiltinSpaceRoomExtensionId(template.recommendedExtensionId) &&
+        !installedIds.has(template.recommendedExtensionId)
           ? gt`Tip: install ${{ app: template.recommendedExtensionName ?? template.recommendedExtensionId }} in Discover to unlock its full start view.`
           : gt`Switched to your new Space with ${{ theme: template.themeName }}.`,
     });
@@ -661,6 +677,10 @@ export function DiscoverPage() {
   ) => {
     const cardId = `widget:${widget.id}`;
     if (placement === "glance") {
+      const targetOtherSpace =
+        widget.id === "cross-space-status"
+          ? allSpaces.find((entry) => entry.id !== activeSpace.id)
+          : undefined;
       updateSpaceLayout(activeSpace.id, {
         pinnedGlances: [
           ...activeSpaceLayout.pinnedGlances.filter((entry) => entry.widgetId !== widget.id),
@@ -674,7 +694,8 @@ export function DiscoverPage() {
                   : widget.id === "cross-space-status"
                     ? "cross-space-status"
                     : "widget",
-            label: widget.name,
+            label: targetOtherSpace ? targetOtherSpace.name : widget.name,
+            ...(targetOtherSpace ? { spaceId: targetOtherSpace.id } : {}),
             widgetId: widget.id,
           },
         ],
@@ -727,15 +748,43 @@ export function DiscoverPage() {
       return <ThemeSwatchSquircle swatches={item.themeEntry.swatches} />;
     }
     if (item.type === "widget") {
+      const WidgetIcon =
+        item.widget.id === "top3"
+          ? CheckSquareIcon
+          : item.widget.id === "quick-note"
+            ? StickyNoteIcon
+            : item.widget.id === "focus-timer"
+              ? TimerIcon
+              : item.widget.id === "goal-ring"
+                ? TargetIcon
+                : item.widget.id === "countdown"
+                  ? ClockIcon
+                  : ActivityIcon;
       return (
         <span
           aria-hidden
           className="inline-flex size-10 shrink-0 items-center justify-center rounded-xl bg-primary/15 text-primary shadow-xs ring-1 ring-inset ring-primary/20"
         >
-          <SlidersHorizontalIcon className="size-4.5" strokeWidth={2} />
+          <WidgetIcon className="size-4.5" strokeWidth={2} />
         </span>
       );
     }
+    const renderTemplateGlyph = (iconName: string) => {
+      switch (iconName) {
+        case "code":
+          return <Code2Icon className="size-4.5" strokeWidth={2.1} />;
+        case "book":
+          return <BookOpenIcon className="size-4.5" strokeWidth={2.1} />;
+        case "palette":
+          return <PaletteIcon className="size-4.5" strokeWidth={2.1} />;
+        case "home":
+          return <HomeIcon className="size-4.5" strokeWidth={2.1} />;
+        case "flask":
+          return <FlaskConicalIcon className="size-4.5" strokeWidth={2.1} />;
+        default:
+          return <LayersIcon className="size-4.5" strokeWidth={2.1} />;
+      }
+    };
     if (item.type === "saved-template") {
       return (
         <span
@@ -743,7 +792,7 @@ export function DiscoverPage() {
           className="inline-flex size-10 shrink-0 items-center justify-center rounded-xl text-white shadow-xs ring-1 ring-inset ring-white/20"
           style={{ backgroundColor: item.savedTemplate.accentColor ?? "#6366f1" }}
         >
-          <LayersIcon className="size-4.5" strokeWidth={2.1} />
+          {renderTemplateGlyph(item.savedTemplate.icon)}
         </span>
       );
     }
@@ -754,7 +803,7 @@ export function DiscoverPage() {
           className="inline-flex size-10 shrink-0 items-center justify-center rounded-xl text-white shadow-xs ring-1 ring-inset ring-white/20"
           style={{ backgroundColor: item.template.accentColor }}
         >
-          <LayersIcon className="size-4.5" strokeWidth={2.1} />
+          {renderTemplateGlyph(item.template.icon)}
         </span>
       );
     }

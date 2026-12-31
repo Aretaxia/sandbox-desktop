@@ -17,6 +17,7 @@ export type SpaceId = string;
 export const DEFAULT_SPACE_ID: SpaceId = "default";
 export const SPACES_STORAGE_KEY = "sandbox:spaces:v1";
 export const SAVED_SPACE_TEMPLATES_STORAGE_KEY = "sandbox:space-templates:v1";
+export const GLOBAL_THEME_BACKUP_KEY = "sandbox:global-theme:v1";
 
 export interface SpaceSidebarSectionConfig {
   readonly id: SpaceSidebarSectionId;
@@ -191,6 +192,34 @@ export const SPACE_LAYOUT_PRESETS: Readonly<Record<string, SpaceLayoutConfig>> =
       showRecentStrip: true,
     },
   },
+  personal: {
+    omniBarMode: "button",
+    sidebarSections: [
+      { id: "dock", visible: true },
+      { id: "glances", visible: true },
+      { id: "tabs", visible: true },
+      { id: "projects", visible: false },
+      { id: "views", visible: false },
+      { id: "openApps", visible: false },
+      { id: "chats", visible: true },
+    ],
+    pinnedGlances: [
+      {
+        id: "glance:personal-timer",
+        kind: "focus-timer",
+        label: "Focus Timer",
+        widgetId: "focus-timer",
+      },
+    ],
+    chatProminence: "collapsed",
+    autoTuckImmersive: true,
+    topBarMode: "quiet",
+    homeGrid: {
+      main: ["widget:top3", "widget:quick-note"],
+      side: ["widget:goal-ring", "widget:countdown"],
+      showRecentStrip: true,
+    },
+  },
   "reading-room": {
     omniBarMode: "button",
     sidebarSections: [
@@ -202,14 +231,7 @@ export const SPACE_LAYOUT_PRESETS: Readonly<Record<string, SpaceLayoutConfig>> =
       { id: "chats", visible: false },
       { id: "openApps", visible: false },
     ],
-    pinnedGlances: [
-      {
-        id: "glance:reading-goal",
-        kind: "goal",
-        label: "2026 Goal",
-        widgetId: "goal-ring",
-      },
-    ],
+    pinnedGlances: [],
     chatProminence: "hidden",
     autoTuckImmersive: true,
     topBarMode: "quiet",
