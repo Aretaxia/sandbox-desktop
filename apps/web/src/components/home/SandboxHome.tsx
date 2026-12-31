@@ -13,6 +13,7 @@ import {
   PaletteIcon,
   RotateCcwIcon,
   SendIcon,
+  SlidersHorizontalIcon,
 } from "lucide-react";
 import { msg, T, useGT, useMessages } from "gt-react";
 import { textDirection } from "@t3tools/shared/textDirection";
@@ -39,8 +40,12 @@ import {
   filterWorkspaceModeSlotsForSpace,
   getActiveSpace,
   isThreadVisibleInSpace,
+  openCustomizeSpaceDialog,
+  resolveSpaceLayout,
   useSpacesStore,
 } from "../../spacesStore";
+import type { StarterWidgetId } from "../../spaceWidgetsStore";
+import { SpaceFocusTimerPill, SpaceStarterWidgetCard } from "./SpaceWidgets";
 import { useProjects, useVisibleThreadShells } from "../../state/entities";
 import { usePrimaryEnvironmentId } from "../../state/environments";
 import { sortScopedProjectsForSidebar } from "../Sidebar.logic";
@@ -50,7 +55,7 @@ import { SidebarInset } from "../ui/sidebar";
 import { FirstRunOnboarding } from "./FirstRunOnboarding";
 
 const SANDBOX_MINI_APP_CONTRACT_NOTE =
-  "\n\n[Sandbox Mini-App Contract: register top-level `sdk.actions?.register(...)` actions for core user-facing verbs (read/write/export), with `readOnly: true` on safe queries and `confirm` on destructive actions.]";
+  "\n\n[Sandbox Mini-App Contract: register top-level `sdk.actions?.register(...)` actions for core user-facing verbs (read/write/export), with `readOnly: true` on safe queries and `confirm` on destructive actions. Also expose one compact `home-card` widget for the Space Home grid and one optional 1-line sidebar glance.]";
 
 const MINI_APP_INTENT_PATTERN = /\b(?:mini[- ]app|sandbox\s+(?:mini[- ])?app)\b/i;
 
@@ -96,6 +101,7 @@ export function SandboxHome() {
   const primaryEnvironmentId = usePrimaryEnvironmentId();
   const startGeneralChat = useStartGeneralChat();
   const activeSpace = useSpacesStore(getActiveSpace);
+  const spaceLayout = resolveSpaceLayout(activeSpace);
   const threadSpaceByKey = useSpacesStore((state) => state.threadSpaceByKey);
   const allWorkspaceModeSlots = useExtensionSlotEntries("workspace-mode");
   const workspaceModeSlots = filterWorkspaceModeSlotsForSpace(allWorkspaceModeSlots, activeSpace);
@@ -135,6 +141,139 @@ export function SandboxHome() {
 
   const isCompact = shellOverrides.density === "compact";
   const showStarterSections = shellOverrides.showStarterCards && activeStarterPreset !== "blank";
+  const hasTimerOnSpace =
+    spaceLayout.pinnedGlances.some((glance) => glance.kind === "focus-timer") ||
+    spaceLayout.homeGrid.main.includes("widget:focus-timer") ||
+    spaceLayout.homeGrid.side.includes("widget:focus-timer");
+
+  const renderHomeCardEntry = (cardId: string) => {
+    if (cardId.startsWith("widget:")) {
+      const widgetId = cardId.slice("widget:".length) as StarterWidgetId;
+      return <SpaceStarterWidgetCard key={cardId} space={activeSpace} widgetId={widgetId} />;
+    }
+    if (cardId === "apps" && showStarterSections) {
+      return (
+        <section key="apps" aria-labelledby={appsHeadingId} className="flex flex-col gap-3">
+          <div className="flex items-center justify-between gap-2">
+            <h2
+              id={appsHeadingId}
+              className="text-2xs font-medium uppercase tracking-wider text-muted-foreground"
+            >
+              {workspaceModeSlots.length > 0 ? <T>Your apps</T> : <T>Starter apps</T>}
+            </h2>
+            <Button
+              type="button"
+              size="xs"
+              variant="ghost"
+              onClick={() => void navigate({ to: "/discover" })}
+            >
+              <T>Discover</T>
+              <ArrowUpRightIcon className="size-3.5" />
+            </Button>
+          </div>
+
+          {workspaceModeSlots.length > 0 ? (
+            <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+              {workspaceModeSlots.map((slot) => {
+                const ext = installed.find((entry) => entry.manifest.id === slot.extensionId);
+                const Icon = resolveAppIcon(ext?.manifest.category, slot.id);
+                const name = slot.label ?? ext?.manifest.name ?? slot.id;
+                return (
+                  <div
+                    key={`${slot.extensionId}:${slot.id}`}
+                    className="flex flex-col justify-between rounded-2xl border border-border/75 bg-card/60 p-4 transition-colors hover:border-border"
+                  >
+                    <div className="flex items-start gap-3">
+                      <div className="flex size-9 shrink-0 items-center justify-center rounded-xl bg-primary/10 text-primary">
+                        <Icon className="size-4.5" />
+                      </div>
+                      <div className="min-w-0 flex-1">
+                        <div className="flex items-center gap-2">
+                          <h3 className="truncate text-sm font-semibold text-foreground">{name}</h3>
+                          {ext ? (
+                            <span className="text-2xs text-muted-foreground">
+                              v{ext.manifest.version}
+                            </span>
+                          ) : null}
+                        </div>
+                        {ext?.manifest.description ? (
+                          <p className="mt-1 line-clamp-2 text-xs text-muted-foreground">
+                            {ext.manifest.description}
+                          </p>
+                        ) : null}
+                      </div>
+                    </div>
+                    <div className="mt-4 flex flex-wrap items-center gap-2">
+                      <Button type="button" size="xs" onClick={() => setWorkspaceMode(slot.id)}>
+                        <T>Open</T>
+                      </Button>
+                      <Button
+                        type="button"
+                        size="xs"
+                        variant="outline"
+                        onClick={() => openStandaloneAppWindow(slot.extensionId, name)}
+                      >
+                        <ExternalLinkIcon className="size-3" />
+                        <T>Open in window</T>
+                      </Button>
+                    </div>
+                  </div>
+                );
+              })}
+              {extraHomeCardSlots.map((slot) => (
+                <div key={`${slot.extensionId}:${slot.id}`}>{slot.render({})}</div>
+              ))}
+            </div>
+          ) : (
+            <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+              {STARTER_APP_PICKS.map((pick) => {
+                const Icon = pick.icon;
+                return (
+                  <div
+                    key={pick.id}
+                    className="flex flex-col justify-between rounded-2xl border border-border/75 bg-card/60 p-4"
+                  >
+                    <div className="flex items-start gap-3">
+                      <div className="flex size-9 shrink-0 items-center justify-center rounded-xl bg-primary/10 text-primary">
+                        <Icon className="size-4.5" />
+                      </div>
+                      <div className="min-w-0">
+                        <h3 className="text-sm font-semibold text-foreground">{pick.name}</h3>
+                        <p className="mt-1 text-xs text-muted-foreground">{m(pick.tagline)}</p>
+                      </div>
+                    </div>
+                    <div className="mt-4">
+                      <Button
+                        type="button"
+                        size="xs"
+                        variant="outline"
+                        onClick={() => void navigate({ to: "/discover" })}
+                      >
+                        <T>Get in Discover</T>
+                        <ArrowUpRightIcon className="size-3" />
+                      </Button>
+                    </div>
+                  </div>
+                );
+              })}
+              {extraHomeCardSlots.map((slot) => (
+                <div key={`${slot.extensionId}:${slot.id}`}>{slot.render({})}</div>
+              ))}
+            </div>
+          )}
+        </section>
+      );
+    }
+    return null;
+  };
+
+  const mainNodes = spaceLayout.homeGrid.main
+    .map(renderHomeCardEntry)
+    .filter((node) => node !== null);
+  const sideNodes = spaceLayout.homeGrid.side
+    .map(renderHomeCardEntry)
+    .filter((node) => node !== null);
+  const showTwoColumnGrid = mainNodes.length > 0 && sideNodes.length > 0;
 
   const launchIntent = async (promptText: string) => {
     const trimmed = promptText.trim();
@@ -195,8 +334,15 @@ export function SandboxHome() {
         >
           <div className="flex w-full min-w-0 items-center justify-between gap-2">
             <div className="flex min-w-0 items-center gap-2">
+              {activeSpace.accentColor ? (
+                <span
+                  aria-hidden
+                  className="size-2 shrink-0 rounded-full"
+                  style={{ backgroundColor: activeSpace.accentColor }}
+                />
+              ) : null}
               <span className="truncate text-sm font-medium text-foreground">
-                <T>Home</T>
+                {activeSpace.id === "default" ? <T>Home</T> : activeSpace.name}
               </span>
               {homeTarget.kind !== "default" ? (
                 <Button
@@ -212,6 +358,7 @@ export function SandboxHome() {
               ) : null}
             </div>
             <div className="flex items-center gap-1.5 [-webkit-app-region:no-drag]">
+              {hasTimerOnSpace ? <SpaceFocusTimerPill space={activeSpace} /> : null}
               {onboardingCompletedAt !== null && showOnboardingOverride ? (
                 <Button
                   type="button"
@@ -222,6 +369,15 @@ export function SandboxHome() {
                   <T>Hide setup</T>
                 </Button>
               ) : null}
+              <Button
+                type="button"
+                size="xs"
+                variant="ghost"
+                onClick={() => openCustomizeSpaceDialog(activeSpace.id)}
+              >
+                <SlidersHorizontalIcon className="size-3.5" />
+                <T>Customize</T>
+              </Button>
               <Button
                 type="button"
                 size="xs"
@@ -237,7 +393,11 @@ export function SandboxHome() {
 
         <div className="flex-1 overflow-y-auto px-6 py-8 scrollbar-gutter-both sm:px-10">
           <div
-            className={cn("mx-auto flex w-full max-w-3xl flex-col", isCompact ? "gap-6" : "gap-8")}
+            className={cn(
+              "mx-auto flex w-full flex-col",
+              showTwoColumnGrid ? "max-w-5xl" : "max-w-3xl",
+              isCompact ? "gap-6" : "gap-8",
+            )}
           >
             {onboardingCompletedAt === null || showOnboardingOverride ? (
               <FirstRunOnboarding
@@ -350,208 +510,106 @@ export function SandboxHome() {
               </div>
             </section>
 
-            {showStarterSections ? (
-              <section aria-labelledby={appsHeadingId} className="flex flex-col gap-3">
+            {mainNodes.length > 0 || sideNodes.length > 0 ? (
+              <div
+                className={cn(
+                  "grid grid-cols-1 gap-4",
+                  showTwoColumnGrid && "lg:grid-cols-[minmax(0,1.55fr)_minmax(0,1fr)]",
+                )}
+              >
+                {mainNodes.length > 0 ? (
+                  <div className="flex min-w-0 flex-col gap-4">{mainNodes}</div>
+                ) : null}
+                {sideNodes.length > 0 ? (
+                  <div className="flex min-w-0 flex-col gap-4">{sideNodes}</div>
+                ) : null}
+              </div>
+            ) : null}
+
+            {spaceLayout.homeGrid.showRecentStrip ? (
+              <section aria-labelledby={recentHeadingId} className="flex flex-col gap-3">
                 <div className="flex items-center justify-between gap-2">
                   <h2
-                    id={appsHeadingId}
+                    id={recentHeadingId}
                     className="text-xs font-medium uppercase tracking-wider text-muted-foreground"
                   >
-                    {workspaceModeSlots.length > 0 ? <T>Your apps</T> : <T>Starter apps</T>}
+                    <T>Pick up where you left off</T>
                   </h2>
-                  <Button
-                    type="button"
-                    size="xs"
-                    variant="ghost"
-                    onClick={() => void navigate({ to: "/discover" })}
-                  >
-                    <T>Discover</T>
-                    <ArrowUpRightIcon className="size-3.5" />
-                  </Button>
+                  {primaryEnvironmentId &&
+                  onboardingCompletedAt !== null &&
+                  !showOnboardingOverride ? (
+                    <button
+                      type="button"
+                      onClick={() => setShowOnboardingOverride(true)}
+                      className="cursor-pointer rounded-sm text-2xs text-muted-foreground/80 outline-hidden transition-colors hover:text-foreground focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
+                    >
+                      <T>Starter setup</T>
+                    </button>
+                  ) : null}
                 </div>
 
-                {workspaceModeSlots.length > 0 ? (
-                  <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
-                    {workspaceModeSlots.map((slot) => {
-                      const ext = installed.find((entry) => entry.manifest.id === slot.extensionId);
-                      const Icon = resolveAppIcon(ext?.manifest.category, slot.id);
-                      const name = slot.label ?? ext?.manifest.name ?? slot.id;
+                {recentThreads.length > 0 ? (
+                  <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
+                    {recentThreads.map((thread) => {
+                      const project = projectsByKey.get(
+                        `${thread.environmentId}:${thread.projectId}`,
+                      );
+                      const projectLabel = project
+                        ? project.isScratch
+                          ? gt`General Chat`
+                          : project.title
+                        : gt`Workspace`;
+                      const threadRef = scopeThreadRef(thread.environmentId, thread.id);
                       return (
-                        <div
-                          key={`${slot.extensionId}:${slot.id}`}
-                          className="flex flex-col justify-between rounded-2xl border border-border/75 bg-card/60 p-4 transition-colors hover:border-border"
+                        <button
+                          key={`${thread.environmentId}:${thread.id}`}
+                          type="button"
+                          onClick={() => {
+                            setWorkspaceMode("code");
+                            void navigate({
+                              to: "/$environmentId/$threadId",
+                              params: {
+                                environmentId: threadRef.environmentId,
+                                threadId: threadRef.threadId,
+                              },
+                            });
+                          }}
+                          className="flex cursor-pointer items-center justify-between gap-3 rounded-xl border border-border/70 bg-card/50 px-3.5 py-2.5 text-left outline-hidden transition-colors hover:border-border hover:bg-muted/40 focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
                         >
-                          <div className="flex items-start gap-3">
-                            <div className="flex size-9 shrink-0 items-center justify-center rounded-xl bg-primary/10 text-primary">
-                              <Icon className="size-4.5" />
+                          <div className="min-w-0">
+                            <div
+                              dir={textDirection(thread.title)}
+                              className="truncate text-sm font-medium text-foreground"
+                            >
+                              {thread.title}
                             </div>
-                            <div className="min-w-0 flex-1">
-                              <div className="flex items-center gap-2">
-                                <h3 className="truncate text-sm font-semibold text-foreground">
-                                  {name}
-                                </h3>
-                                {ext ? (
-                                  <span className="text-2xs text-muted-foreground">
-                                    v{ext.manifest.version}
-                                  </span>
-                                ) : null}
-                              </div>
-                              {ext?.manifest.description ? (
-                                <p className="mt-1 line-clamp-2 text-xs text-muted-foreground">
-                                  {ext.manifest.description}
-                                </p>
-                              ) : null}
+                            <div className="truncate text-xs text-muted-foreground">
+                              {projectLabel}
                             </div>
                           </div>
-                          <div className="mt-4 flex flex-wrap items-center gap-2">
-                            <Button
-                              type="button"
-                              size="xs"
-                              onClick={() => setWorkspaceMode(slot.id)}
-                            >
-                              <T>Open</T>
-                            </Button>
-                            <Button
-                              type="button"
-                              size="xs"
-                              variant="outline"
-                              onClick={() => openStandaloneAppWindow(slot.extensionId, name)}
-                            >
-                              <ExternalLinkIcon className="size-3" />
-                              <T>Open in window</T>
-                            </Button>
-                          </div>
-                        </div>
+                          <ArrowUpRightIcon className="size-3.5 shrink-0 text-muted-foreground" />
+                        </button>
                       );
                     })}
-                    {extraHomeCardSlots.map((slot) => (
-                      <div key={`${slot.extensionId}:${slot.id}`}>{slot.render({})}</div>
-                    ))}
                   </div>
                 ) : (
-                  <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
-                    {STARTER_APP_PICKS.map((pick) => {
-                      const Icon = pick.icon;
-                      return (
-                        <div
-                          key={pick.id}
-                          className="flex flex-col justify-between rounded-2xl border border-border/75 bg-card/60 p-4"
-                        >
-                          <div className="flex items-start gap-3">
-                            <div className="flex size-9 shrink-0 items-center justify-center rounded-xl bg-primary/10 text-primary">
-                              <Icon className="size-4.5" />
-                            </div>
-                            <div className="min-w-0">
-                              <h3 className="text-sm font-semibold text-foreground">{pick.name}</h3>
-                              <p className="mt-1 text-xs text-muted-foreground">
-                                {m(pick.tagline)}
-                              </p>
-                            </div>
-                          </div>
-                          <div className="mt-4">
-                            <Button
-                              type="button"
-                              size="xs"
-                              variant="outline"
-                              onClick={() => void navigate({ to: "/discover" })}
-                            >
-                              <T>Get in Discover</T>
-                              <ArrowUpRightIcon className="size-3" />
-                            </Button>
-                          </div>
-                        </div>
-                      );
-                    })}
-                    {extraHomeCardSlots.map((slot) => (
-                      <div key={`${slot.extensionId}:${slot.id}`}>{slot.render({})}</div>
-                    ))}
+                  <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-dashed border-border/75 px-4 py-4 text-sm text-muted-foreground">
+                    <span>
+                      <T>No conversations yet. Ask something above or open a project folder.</T>
+                    </span>
+                    <Button
+                      type="button"
+                      size="xs"
+                      variant="outline"
+                      onClick={() => openCommandPalette({ open: "add-project" })}
+                    >
+                      <FolderPlusIcon className="size-3.5" />
+                      <T>Add project</T>
+                    </Button>
                   </div>
                 )}
               </section>
             ) : null}
-
-            <section aria-labelledby={recentHeadingId} className="flex flex-col gap-3">
-              <div className="flex items-center justify-between gap-2">
-                <h2
-                  id={recentHeadingId}
-                  className="text-xs font-medium uppercase tracking-wider text-muted-foreground"
-                >
-                  <T>Pick up where you left off</T>
-                </h2>
-                {primaryEnvironmentId &&
-                onboardingCompletedAt !== null &&
-                !showOnboardingOverride ? (
-                  <button
-                    type="button"
-                    onClick={() => setShowOnboardingOverride(true)}
-                    className="cursor-pointer rounded-sm text-2xs text-muted-foreground/80 outline-hidden transition-colors hover:text-foreground focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
-                  >
-                    <T>Starter setup</T>
-                  </button>
-                ) : null}
-              </div>
-
-              {recentThreads.length > 0 ? (
-                <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
-                  {recentThreads.map((thread) => {
-                    const project = projectsByKey.get(
-                      `${thread.environmentId}:${thread.projectId}`,
-                    );
-                    const projectLabel = project
-                      ? project.isScratch
-                        ? gt`General Chat`
-                        : project.title
-                      : gt`Workspace`;
-                    const threadRef = scopeThreadRef(thread.environmentId, thread.id);
-                    return (
-                      <button
-                        key={`${thread.environmentId}:${thread.id}`}
-                        type="button"
-                        onClick={() => {
-                          setWorkspaceMode("code");
-                          void navigate({
-                            to: "/$environmentId/$threadId",
-                            params: {
-                              environmentId: threadRef.environmentId,
-                              threadId: threadRef.threadId,
-                            },
-                          });
-                        }}
-                        className="flex cursor-pointer items-center justify-between gap-3 rounded-xl border border-border/70 bg-card/50 px-3.5 py-2.5 text-left outline-hidden transition-colors hover:border-border hover:bg-muted/40 focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
-                      >
-                        <div className="min-w-0">
-                          <div
-                            dir={textDirection(thread.title)}
-                            className="truncate text-sm font-medium text-foreground"
-                          >
-                            {thread.title}
-                          </div>
-                          <div className="truncate text-xs text-muted-foreground">
-                            {projectLabel}
-                          </div>
-                        </div>
-                        <ArrowUpRightIcon className="size-3.5 shrink-0 text-muted-foreground" />
-                      </button>
-                    );
-                  })}
-                </div>
-              ) : (
-                <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-dashed border-border/75 px-4 py-4 text-sm text-muted-foreground">
-                  <span>
-                    <T>No conversations yet. Ask something above or open a project folder.</T>
-                  </span>
-                  <Button
-                    type="button"
-                    size="xs"
-                    variant="outline"
-                    onClick={() => openCommandPalette({ open: "add-project" })}
-                  >
-                    <FolderPlusIcon className="size-3.5" />
-                    <T>Add project</T>
-                  </Button>
-                </div>
-              )}
-            </section>
           </div>
         </div>
       </div>

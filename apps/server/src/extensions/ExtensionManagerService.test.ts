@@ -1,14 +1,15 @@
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { describe, expect, it } from "@effect/vitest";
-import type { ExtensionId } from "@t3tools/contracts";
+import type { ExtensionId } from "@t3tools/contracts/extensions";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
 import * as Path from "effect/Path";
 import * as Result from "effect/Result";
 import * as Scope from "effect/Scope";
-import { HttpClient, HttpClientResponse } from "effect/http";
+import * as HttpClient from "effect/http/HttpClient";
+import * as HttpClientResponse from "effect/http/HttpClientResponse";
 
 import * as ServerConfig from "../config.ts";
 import { resolveUnpackedEsbuildCandidates } from "./extensionBundler.ts";
@@ -486,6 +487,107 @@ export default {
             id: "community.safe-edit" as ExtensionId,
           });
           expect(snapshots).toHaveLength(0);
+        }),
+      ),
+  );
+
+  it.effect(
+    "syncs standalone src/ui.css into dist/ui.css on edit without clobbering direct dist edits or bundled CSS",
+    () =>
+      withExtensionManager(
+        Effect.gen(function* () {
+          const fs = yield* FileSystem.FileSystem;
+          const path = yield* Path.Path;
+          const manager = yield* ExtensionManagerService.ExtensionManagerService;
+
+          const standaloneSrc = yield* fs.makeTempDirectoryScoped({ prefix: "ext-css-sync-" });
+          yield* fs.makeDirectory(path.join(standaloneSrc, "src"), { recursive: true });
+          yield* fs.makeDirectory(path.join(standaloneSrc, "dist"), { recursive: true });
+          yield* fs.writeFileString(
+            path.join(standaloneSrc, "sandbox-extension.json"),
+            JSON.stringify({
+              id: "community.css-sync",
+              name: "CSS Sync",
+              version: "1.0.0",
+              description: "Tests standalone CSS syncing.",
+              permissions: ["ui.slots"],
+              slots: [{ kind: "workspace-mode", id: "css-sync", label: "CSS Sync" }],
+              entry: { source: "src/ui.tsx", ui: "dist/ui.mjs", css: "dist/ui.css" },
+            }),
+          );
+          yield* fs.writeFileString(
+            path.join(standaloneSrc, "src", "ui.tsx"),
+            `export default { id: "community.css-sync", activate() { return () => {}; } };\n`,
+          );
+          yield* fs.writeFileString(
+            path.join(standaloneSrc, "src", "ui.css"),
+            ".fw-body { display: flex; }\n",
+          );
+          yield* fs.writeFileString(
+            path.join(standaloneSrc, "dist", "ui.css"),
+            ".fw-root { display: flex; }\n",
+          );
+
+          yield* manager.install({ source: { kind: "local", path: standaloneSrc } });
+          yield* manager.editFile({
+            id: "community.css-sync" as ExtensionId,
+            relativePath: "src/ui.css",
+            content: ".fw-body { display: flex; flex: 1; }\n",
+          });
+          expect(
+            yield* manager.readFile({
+              id: "community.css-sync" as ExtensionId,
+              relativePath: "dist/ui.css",
+            }),
+          ).toBe(".fw-body { display: flex; flex: 1; }\n");
+
+          yield* manager.editFile({
+            id: "community.css-sync" as ExtensionId,
+            relativePath: "dist/ui.css",
+            content: ".fw-body { display: block; }\n",
+          });
+          expect(
+            yield* manager.readFile({
+              id: "community.css-sync" as ExtensionId,
+              relativePath: "dist/ui.css",
+            }),
+          ).toBe(".fw-body { display: block; }\n");
+
+          const bundledSrc = yield* fs.makeTempDirectoryScoped({ prefix: "ext-css-bundled-" });
+          yield* fs.makeDirectory(path.join(bundledSrc, "src"), { recursive: true });
+          yield* fs.writeFileString(
+            path.join(bundledSrc, "sandbox-extension.json"),
+            JSON.stringify({
+              id: "community.css-bundled",
+              name: "CSS Bundled",
+              version: "1.0.0",
+              description: "Tests bundled CSS preservation.",
+              permissions: ["ui.slots"],
+              slots: [{ kind: "workspace-mode", id: "css-bundled", label: "CSS Bundled" }],
+              entry: { source: "src/ui.tsx", ui: "dist/ui.mjs", css: "dist/ui.css" },
+            }),
+          );
+          yield* fs.writeFileString(
+            path.join(bundledSrc, "src", "ui.tsx"),
+            `import "./ui.css";\nexport default { id: "community.css-bundled", activate() { return () => {}; } };\n`,
+          );
+          yield* fs.writeFileString(
+            path.join(bundledSrc, "src", "ui.css"),
+            ".bundled {\n  display: flex;\n}\n",
+          );
+
+          yield* manager.install({ source: { kind: "local", path: bundledSrc } });
+          yield* manager.editFile({
+            id: "community.css-bundled" as ExtensionId,
+            relativePath: "src/ui.css",
+            content: ".bundled {\n  color: red;\n}\n",
+          });
+          expect(
+            yield* manager.readFile({
+              id: "community.css-bundled" as ExtensionId,
+              relativePath: "dist/ui.css",
+            }),
+          ).toContain(".bundled{color:red}");
         }),
       ),
   );

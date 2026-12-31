@@ -23,6 +23,7 @@ import {
   PlusIcon,
   RocketIcon,
   SettingsIcon,
+  SlidersHorizontalIcon,
   Trash2Icon,
 } from "lucide-react";
 import { type FormEvent, type MouseEvent, useEffect, useRef, useState } from "react";
@@ -39,8 +40,10 @@ import {
   deleteSpace,
   duplicateSpace,
   isThreadVisibleInSpace,
+  openCustomizeSpaceDialog,
   openEditSpaceDialog,
   openNewSpaceDialog,
+  SPACE_LAYOUT_PRESETS,
   updateSpace,
   useSpaceDialogStore,
   useSpacesStore,
@@ -49,6 +52,7 @@ import {
   type SpaceAppScope,
   type SpaceDialogRequest,
   type SpaceId,
+  type SpaceLayoutConfig,
   type SpaceProjectScope,
   type SpaceThreadScope,
 } from "../../spacesStore";
@@ -158,6 +162,45 @@ const SPACE_PRESETS: ReadonlyArray<SpacePreset> = [
       { id: "web:en.wikipedia.org", label: msg("Wikipedia"), url: "https://en.wikipedia.org" },
       { id: "web:thesaurus.com", label: msg("Thesaurus"), url: "https://www.thesaurus.com" },
     ],
+    projectScopeKind: "selected",
+    threadScopeKind: "by-space",
+  },
+  {
+    id: "daily-focus",
+    name: "Daily Focus",
+    icon: "home",
+    accentColor: "#f59e0b",
+    homeWorkspaceMode: "daily-focus",
+    primaryAppId: "sandbox.daily-focus",
+    pinnedWebApps: [
+      {
+        id: "web:calendar.google.com",
+        label: msg("Calendar"),
+        url: "https://calendar.google.com",
+      },
+    ],
+    projectScopeKind: "selected",
+    threadScopeKind: "by-space",
+  },
+  {
+    id: "reading-room",
+    name: "Reading Room",
+    icon: "book",
+    accentColor: "#e88b63",
+    homeWorkspaceMode: "reading-room",
+    primaryAppId: "sandbox.reading-room",
+    pinnedWebApps: [
+      { id: "web:openlibrary.org", label: msg("Open Library"), url: "https://openlibrary.org" },
+    ],
+    projectScopeKind: "selected",
+    threadScopeKind: "by-space",
+  },
+  {
+    id: "study-hall",
+    name: "Study Hall",
+    icon: "flask",
+    accentColor: "#10b981",
+    primaryAppId: null,
     projectScopeKind: "selected",
     threadScopeKind: "by-space",
   },
@@ -334,6 +377,8 @@ interface SpaceFormState {
   readonly enabledAddons: readonly string[];
   readonly homeWorkspaceMode: string;
   readonly pinnedWebApps: readonly PinnedWebApp[];
+  readonly templateId?: string | undefined;
+  readonly layout?: SpaceLayoutConfig | undefined;
 }
 
 function buildInitialFormState(
@@ -440,7 +485,10 @@ function SpaceEditorDialogBody({
       )
       .map((option) => option.extensionId);
     const resolvedPrimaryAppId =
-      preset.primaryAppId && appOptions.some((option) => option.extensionId === preset.primaryAppId)
+      preset.primaryAppId &&
+      (preset.primaryAppId === "sandbox.daily-focus" ||
+        preset.primaryAppId === "sandbox.reading-room" ||
+        appOptions.some((option) => option.extensionId === preset.primaryAppId))
         ? preset.primaryAppId
         : null;
     const primaryOption = resolvedPrimaryAppId
@@ -486,6 +534,8 @@ function SpaceEditorDialogBody({
             url: app.url,
           }))
         : [],
+      templateId: preset.id,
+      ...(SPACE_LAYOUT_PRESETS[preset.id] ? { layout: SPACE_LAYOUT_PRESETS[preset.id] } : {}),
     }));
   };
 
@@ -572,6 +622,8 @@ function SpaceEditorDialogBody({
       name: trimmedName,
       icon: form.icon,
       ...(form.accentColor ? { accentColor: form.accentColor } : {}),
+      ...(form.templateId ? { templateId: form.templateId } : {}),
+      ...(form.layout ? { layout: form.layout, defaultLayout: form.layout } : {}),
       primaryAppId: form.primaryAppId,
       enabledAddons: [...form.enabledAddons],
       projectScope,
@@ -1322,6 +1374,12 @@ export function SidebarSpaceSwitcher() {
                     <T>Settings</T>
                   </span>
                 </MenuItem>
+                <MenuItem onClick={() => openCustomizeSpaceDialog(activeSpaceId)}>
+                  <SlidersHorizontalIcon />
+                  <span>
+                    <T>Customize Space</T>
+                  </span>
+                </MenuItem>
                 <MenuItem onClick={() => void router.navigate({ to: "/discover" })}>
                   <CompassIcon />
                   <span>
@@ -1381,6 +1439,18 @@ export function SidebarSpaceSwitcher() {
         <MenuPopup anchor={contextMenu?.anchor ?? null} side="top" align="start">
           {contextSpace ? (
             <>
+              <MenuItem
+                onClick={() => {
+                  const id = contextSpace.id;
+                  setContextMenu(null);
+                  openCustomizeSpaceDialog(id);
+                }}
+              >
+                <SlidersHorizontalIcon />
+                <span>
+                  <T>Customize layout &amp; widgets</T>
+                </span>
+              </MenuItem>
               <MenuItem
                 onClick={() => {
                   const id = contextSpace.id;

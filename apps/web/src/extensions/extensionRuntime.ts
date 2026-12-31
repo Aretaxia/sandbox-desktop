@@ -1,3 +1,5 @@
+import { scopedThreadKey, scopeThreadRef } from "@t3tools/client-runtime/environment";
+import type { EnvironmentId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import {
   isExtensionAddonCompatible,
   type ExtensionSlotKind,
@@ -36,11 +38,56 @@ export interface SandboxExtensionStorage {
   readonly set: (key: string, value: unknown) => Promise<Record<string, unknown>>;
 }
 
+export interface SandboxAgentModelOption {
+  readonly instanceId: string;
+  readonly providerName: string;
+  readonly model: string;
+  readonly label: string;
+  readonly isDefault?: boolean | undefined;
+}
+
+export interface SandboxAgentThreadMessage {
+  readonly id: string;
+  readonly role: "user" | "assistant";
+  readonly text: string;
+  readonly streaming: boolean;
+}
+
+export interface SandboxAgentThreadSnapshot {
+  readonly environmentId: string;
+  readonly threadId: string;
+  readonly status: "idle" | "running" | "error";
+  readonly messages: ReadonlyArray<SandboxAgentThreadMessage>;
+  readonly error?: string | undefined;
+}
+
 export interface SandboxExtensionAgentBridge {
   readonly openWithContext: (input: {
     readonly prompt: string;
     readonly context?: Record<string, unknown> | undefined;
   }) => Promise<void>;
+  readonly listModels?: () => Promise<ReadonlyArray<SandboxAgentModelOption>>;
+  readonly sendMessage?: (input: {
+    readonly environmentId?: string | undefined;
+    readonly threadId?: string | undefined;
+    readonly title?: string | undefined;
+    readonly prompt: string;
+    readonly modelSelection?: { readonly instanceId: string; readonly model: string } | undefined;
+    readonly context?: Record<string, unknown> | undefined;
+    readonly hideFromSidebar?: boolean | undefined;
+  }) => Promise<{ readonly environmentId: string; readonly threadId: string }>;
+  readonly subscribeThread?: (
+    input: { readonly environmentId?: string | undefined; readonly threadId: string },
+    listener: (snapshot: SandboxAgentThreadSnapshot) => void,
+  ) => () => void;
+  readonly interruptThread?: (input: {
+    readonly environmentId?: string | undefined;
+    readonly threadId: string;
+  }) => Promise<void>;
+  readonly openThread?: (input: {
+    readonly environmentId?: string | undefined;
+    readonly threadId: string;
+  }) => void;
   readonly registerContextProvider: (
     provider: () => Record<string, unknown> | Promise<Record<string, unknown>>,
   ) => () => void;
@@ -157,6 +204,9 @@ export interface ExtensionSidebarItem {
   readonly title: string;
   readonly subtitle?: string | undefined;
   readonly updatedAt?: string | undefined;
+  readonly projectKey?: string | undefined;
+  readonly status?: string | undefined;
+  readonly icon?: string | undefined;
 }
 
 export interface ExtensionSidebarProvider {
@@ -364,7 +414,117 @@ let hostOpenAgentImpl:
       readonly context?: Record<string, unknown> | undefined;
     }) => Promise<void>)
   | null = null;
+let hostListAgentModelsImpl: (() => Promise<ReadonlyArray<SandboxAgentModelOption>>) | null = null;
+let hostSendAgentMessageImpl:
+  | ((input: {
+      readonly extensionId: string;
+      readonly environmentId?: string | undefined;
+      readonly threadId?: string | undefined;
+      readonly title?: string | undefined;
+      readonly prompt: string;
+      readonly modelSelection?: { readonly instanceId: string; readonly model: string } | undefined;
+      readonly context?: Record<string, unknown> | undefined;
+      readonly hideFromSidebar?: boolean | undefined;
+    }) => Promise<{ readonly environmentId: string; readonly threadId: string }>)
+  | null = null;
+let hostSubscribeAgentThreadImpl:
+  | ((
+      input: { readonly environmentId?: string | undefined; readonly threadId: string },
+      listener: (snapshot: SandboxAgentThreadSnapshot) => void,
+    ) => () => void)
+  | null = null;
+let hostInterruptAgentThreadImpl:
+  | ((input: {
+      readonly environmentId?: string | undefined;
+      readonly threadId: string;
+    }) => Promise<void>)
+  | null = null;
+let hostOpenAgentThreadImpl:
+  | ((input: { readonly environmentId?: string | undefined; readonly threadId: string }) => void)
+  | null = null;
 let hostRollbackExtensionImpl: ((extensionId: string) => Promise<void>) | null = null;
+
+const HIDDEN_APP_THREADS_STORAGE_KEY = "t3.sandbox.hiddenAppThreads";
+const EMPTY_HIDDEN_APP_THREAD_KEYS: ReadonlySet<string> = new Set();
+const hiddenAppThreadListeners = new Set<() => void>();
+let hiddenAppThreadKeysSnapshot: ReadonlySet<string> | null = null;
+
+function readHiddenAppThreadKeys(): ReadonlySet<string> {
+  if (hiddenAppThreadKeysSnapshot !== null) {
+    return hiddenAppThreadKeysSnapshot;
+  }
+  if (typeof window === "undefined") {
+    hiddenAppThreadKeysSnapshot = EMPTY_HIDDEN_APP_THREAD_KEYS;
+    return hiddenAppThreadKeysSnapshot;
+  }
+  try {
+    const raw = window.localStorage.getItem(HIDDEN_APP_THREADS_STORAGE_KEY);
+    if (!raw) {
+      hiddenAppThreadKeysSnapshot = EMPTY_HIDDEN_APP_THREAD_KEYS;
+      return hiddenAppThreadKeysSnapshot;
+    }
+    const parsed = JSON.parse(raw);
+    hiddenAppThreadKeysSnapshot = Array.isArray(parsed)
+      ? new Set(parsed.filter((item): item is string => typeof item === "string"))
+      : EMPTY_HIDDEN_APP_THREAD_KEYS;
+  } catch {
+    hiddenAppThreadKeysSnapshot = EMPTY_HIDDEN_APP_THREAD_KEYS;
+  }
+  return hiddenAppThreadKeysSnapshot;
+}
+
+function persistHiddenAppThreadKeys(next: ReadonlySet<string>): void {
+  hiddenAppThreadKeysSnapshot = next.size === 0 ? EMPTY_HIDDEN_APP_THREAD_KEYS : next;
+  if (typeof window !== "undefined") {
+    try {
+      window.localStorage.setItem(HIDDEN_APP_THREADS_STORAGE_KEY, JSON.stringify(Array.from(next)));
+    } catch {
+      // Ignore storage quota or private-mode failures.
+    }
+  }
+  for (const listener of hiddenAppThreadListeners) {
+    listener();
+  }
+}
+
+export function hideAppThreadInSidebar(environmentId: string, threadId: string): void {
+  const key = scopedThreadKey(scopeThreadRef(environmentId as EnvironmentId, threadId as ThreadId));
+  const current = readHiddenAppThreadKeys();
+  if (current.has(key)) return;
+  const next = new Set(current);
+  next.add(key);
+  persistHiddenAppThreadKeys(next);
+}
+
+export function unhideAppThreadInSidebar(environmentId: string, threadId: string): void {
+  const key = scopedThreadKey(scopeThreadRef(environmentId as EnvironmentId, threadId as ThreadId));
+  const current = readHiddenAppThreadKeys();
+  if (!current.has(key)) return;
+  const next = new Set(current);
+  next.delete(key);
+  persistHiddenAppThreadKeys(next);
+}
+
+export function useHiddenAppThreadKeys(): ReadonlySet<string> {
+  return useSyncExternalStore(
+    (listener) => {
+      hiddenAppThreadListeners.add(listener);
+      return () => {
+        hiddenAppThreadListeners.delete(listener);
+      };
+    },
+    readHiddenAppThreadKeys,
+    () => EMPTY_HIDDEN_APP_THREAD_KEYS,
+  );
+}
+
+export function stripSandboxContextTrailer(text: string): string {
+  return text
+    .replace(/\n*<sandbox_app_context\b[^>]*>[\s\S]*?<\/sandbox_app_context>\s*$/i, "")
+    .replace(/\n*\[Active Sandbox App Context \([^)]+\)\]\n[\s\S]*$/, "")
+    .replace(/\n*\[Active Sandbox App: [^\]]+\]\s*$/, "")
+    .trim();
+}
 let hostCustomizeExtensionImpl:
   | ((input: {
       readonly extensionId: string;
@@ -412,6 +572,29 @@ export function configureExtensionHostCallbacks(callbacks: {
     readonly prompt: string;
     readonly context?: Record<string, unknown> | undefined;
   }) => Promise<void>;
+  readonly listAgentModels?: () => Promise<ReadonlyArray<SandboxAgentModelOption>>;
+  readonly sendAgentMessageInPlace?: (input: {
+    readonly extensionId: string;
+    readonly environmentId?: string | undefined;
+    readonly threadId?: string | undefined;
+    readonly title?: string | undefined;
+    readonly prompt: string;
+    readonly modelSelection?: { readonly instanceId: string; readonly model: string } | undefined;
+    readonly context?: Record<string, unknown> | undefined;
+    readonly hideFromSidebar?: boolean | undefined;
+  }) => Promise<{ readonly environmentId: string; readonly threadId: string }>;
+  readonly subscribeAgentThread?: (
+    input: { readonly environmentId?: string | undefined; readonly threadId: string },
+    listener: (snapshot: SandboxAgentThreadSnapshot) => void,
+  ) => () => void;
+  readonly interruptAgentThread?: (input: {
+    readonly environmentId?: string | undefined;
+    readonly threadId: string;
+  }) => Promise<void>;
+  readonly openAgentThread?: (input: {
+    readonly environmentId?: string | undefined;
+    readonly threadId: string;
+  }) => void;
   readonly rollbackExtension?: (extensionId: string) => Promise<void>;
   readonly customizeExtensionInPlace?: (input: {
     readonly extensionId: string;
@@ -427,6 +610,11 @@ export function configureExtensionHostCallbacks(callbacks: {
   hostStorageGetImpl = callbacks.storageGet ?? null;
   hostStorageSetImpl = callbacks.storageSet ?? null;
   hostOpenAgentImpl = callbacks.openAgentWithContext ?? null;
+  hostListAgentModelsImpl = callbacks.listAgentModels ?? null;
+  hostSendAgentMessageImpl = callbacks.sendAgentMessageInPlace ?? null;
+  hostSubscribeAgentThreadImpl = callbacks.subscribeAgentThread ?? null;
+  hostInterruptAgentThreadImpl = callbacks.interruptAgentThread ?? null;
+  hostOpenAgentThreadImpl = callbacks.openAgentThread ?? null;
   hostRollbackExtensionImpl = callbacks.rollbackExtension ?? null;
   hostCustomizeExtensionImpl = callbacks.customizeExtensionInPlace ?? null;
 }
@@ -1545,6 +1733,40 @@ export function createExtensionSdk(extensionId: string): SandboxExtensionSdk {
           prompt: input.prompt,
           context: liveContext || input.context ? { ...liveContext, ...input.context } : undefined,
         });
+      },
+      listModels: async () => {
+        if (!hostListAgentModelsImpl) return [];
+        return await hostListAgentModelsImpl();
+      },
+      sendMessage: async (input) => {
+        if (!hostSendAgentMessageImpl) {
+          throw new Error("In-place agent chat is not available in this host.");
+        }
+        return await hostSendAgentMessageImpl({
+          extensionId,
+          ...(input.environmentId !== undefined ? { environmentId: input.environmentId } : {}),
+          ...(input.threadId !== undefined ? { threadId: input.threadId } : {}),
+          ...(input.title !== undefined ? { title: input.title } : {}),
+          prompt: input.prompt,
+          ...(input.modelSelection !== undefined ? { modelSelection: input.modelSelection } : {}),
+          ...(input.context !== undefined ? { context: input.context } : {}),
+          ...(input.hideFromSidebar !== undefined
+            ? { hideFromSidebar: input.hideFromSidebar }
+            : {}),
+        });
+      },
+      subscribeThread: (input, listener) => {
+        if (!hostSubscribeAgentThreadImpl) {
+          return () => {};
+        }
+        return hostSubscribeAgentThreadImpl(input, listener);
+      },
+      interruptThread: async (input) => {
+        if (!hostInterruptAgentThreadImpl) return;
+        await hostInterruptAgentThreadImpl(input);
+      },
+      openThread: (input) => {
+        hostOpenAgentThreadImpl?.(input);
       },
       registerContextProvider: (provider) => {
         contextProviders.set(extensionId, provider);

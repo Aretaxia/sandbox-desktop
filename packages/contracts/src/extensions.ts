@@ -155,6 +155,7 @@ export const ExtensionManifest = Schema.Struct({
   requiresExtensions: Schema.optionalKey(Schema.Array(ExtensionId).check(Schema.isMaxLength(8))),
   badge: Schema.optionalKey(TrimmedNonEmptyString),
   starterPreset: Schema.optionalKey(ExtensionStarterPreset),
+  immersiveSidebar: Schema.optionalKey(Schema.Boolean),
   permissions: Schema.Array(ExtensionPermission).check(Schema.isMaxLength(16)),
   slots: Schema.Array(ExtensionSlotDeclaration).check(Schema.isMaxLength(32)),
   mcpTools: Schema.optionalKey(

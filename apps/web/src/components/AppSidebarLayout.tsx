@@ -53,10 +53,13 @@ import {
   getHostHook,
   getWorkspaceMode,
   setWorkspaceMode,
+  useExtensionsRegistryState,
   useWorkspaceMode,
 } from "../extensions/extensionRuntime";
 import { RecentThreadSwitcher } from "./recentThreads/RecentThreadSwitcher";
 import ThreadSidebar from "./Sidebar";
+import { BUILTIN_SPACE_ROOM_IDS, BuiltinSpaceRoomsHost } from "./spaces/builtinSpaceRooms";
+import { CustomizeSpaceDialogHost } from "./sidebar/CustomizeSpaceDialog";
 import { SidebarBrandWidthProbe } from "./sidebar/SidebarChrome";
 import { SidebarSpaceSwitcher } from "./sidebar/SidebarSpaceSwitcher";
 import {
@@ -74,7 +77,7 @@ import { PreviewPanelShell } from "./preview/PreviewPanelShell";
 import { WorkspaceTabBar } from "./WorkspaceTabBar";
 import { ensureDiscoverThemeById } from "./discover/discoverCatalogData";
 import { useTheme } from "../hooks/useTheme";
-import { getActiveSpace, useSpacesStore } from "../spacesStore";
+import { getActiveSpace, resolveSpaceLayout, useSpacesStore } from "../spacesStore";
 import {
   closeSplitBrowser,
   closeWorkspaceTab,
@@ -627,8 +630,25 @@ export function AppSidebarLayout({
   const sidebarPeekNav = peekSidebarMode === workspaceMode;
   const standaloneTarget = useStandaloneAppTarget();
   const designMode = workspaceMode === "design";
+  const { installed: installedExtensions } = useExtensionsRegistryState();
+  const activeSpace = useSpacesStore(getActiveSpace);
+  const activeSpaceLayout = resolveSpaceLayout(activeSpace);
   const sidebarSlots = useExtensionSlotEntries("sidebar", workspaceMode);
-  const hasExtensionSidebar = workspaceMode !== "code" && sidebarSlots.length > 0;
+  const isBuiltinSpaceRoom = BUILTIN_SPACE_ROOM_IDS.has(workspaceMode);
+  const hasExtensionSidebar =
+    workspaceMode !== "code" && !isBuiltinSpaceRoom && sidebarSlots.length > 0;
+  const activeModeExtension =
+    workspaceMode !== "code"
+      ? installedExtensions.find((ext) =>
+          ext.manifest.slots.some(
+            (slot) => slot.kind === "workspace-mode" && slot.id === workspaceMode,
+          ),
+        )
+      : undefined;
+  const isImmersiveMode =
+    activeSpaceLayout.autoTuckImmersive &&
+    workspaceMode !== "code" &&
+    (activeModeExtension?.manifest.immersiveSidebar === true || workspaceMode === "designer");
   const fullPreviewHook = getHostHook("design.isFullPreview");
   const designFullPreview = designMode && fullPreviewHook ? Boolean(fullPreviewHook()) : false;
   const effectiveShowSidebar =
@@ -799,7 +819,7 @@ export function AppSidebarLayout({
   return (
     <PanelAnimationSuppressionProvider value={panelAnimationsSuppressed}>
       <SidebarProvider
-        autoHide={designMode || hasExtensionSidebar}
+        autoHide={designMode || hasExtensionSidebar || isImmersiveMode}
         className="h-dvh! min-h-0!"
         data-panel-animations={routePanelAnimationsActive ? "true" : "false"}
         data-window-fullscreen={isWindowFullscreen ? "" : undefined}
@@ -942,6 +962,8 @@ export function AppSidebarLayout({
         )}
         <BackgroundThreadAnnouncer />
         <RecentThreadSwitcher />
+        <BuiltinSpaceRoomsHost />
+        <CustomizeSpaceDialogHost />
         <SidebarControl showSidebar={effectiveShowSidebar} />
         {isElectron ? <HistorySwipeNavigation /> : null}
       </SidebarProvider>

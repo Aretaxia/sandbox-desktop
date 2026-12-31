@@ -81,7 +81,7 @@ import {
 } from "@t3tools/client-runtime/environment";
 import { resolveListedAncestorThreadRef } from "@t3tools/client-runtime/state/threads";
 
-import { ChevronDownIcon, ListFilterIcon, PlusIcon, XIcon } from "lucide-react";
+import { ChevronDownIcon, ChevronRightIcon, ListFilterIcon, PlusIcon, XIcon } from "lucide-react";
 import {
   memo,
   useEffect,
@@ -138,6 +138,7 @@ import {
   getActiveSpace,
   isNonCodeSpace,
   isThreadVisibleInSpace,
+  resolveSpaceLayout,
   useSpacesStore,
 } from "../spacesStore";
 import { useStartGeneralChat } from "../hooks/useStartGeneralChat";
@@ -180,6 +181,7 @@ import { usePagePanelRef } from "../state/pagePanel";
 import { environmentPresentations } from "../state/presentation";
 import { primaryServerKeybindingsAtom } from "../state/server";
 import { environmentProjects, projectIconFallbacksByKeyAtom } from "../state/projects";
+import { useHiddenAppThreadKeys } from "../extensions/extensionRuntime";
 import { threadEnvironment } from "../state/threads";
 import { useOlderSettledShelf, useOlderSettledShelfGrowth } from "../state/olderSettledShelf";
 import { useThreadSearch } from "../state/queries";
@@ -1260,12 +1262,27 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
   const showRecentSearches = searchFocused && !isSearchingThreads && recentSearches.length > 0;
   const showThreadList = !isSearchingThreads && !showRecentSearches;
   const allThreads = useQuietThreadShells(isSearchingThreads);
+  const hiddenAppThreadKeys = useHiddenAppThreadKeys();
   const threads =
-    excludedEnvironmentIds.size === 0
+    excludedEnvironmentIds.size === 0 && hiddenAppThreadKeys.size === 0
       ? allThreads
-      : allThreads.filter((thread) => !excludedEnvironmentIds.has(thread.environmentId));
+      : allThreads.filter(
+          (thread) =>
+            !excludedEnvironmentIds.has(thread.environmentId) &&
+            !hiddenAppThreadKeys.has(threadShellKey(thread)),
+        );
   const spacesCount = useSpacesStore((state) => state.spaces.length);
   const activeSpace = useSpacesStore(getActiveSpace);
+  const activeSpaceLayout = resolveSpaceLayout(activeSpace);
+  const chatsSectionVisible =
+    activeSpaceLayout.chatProminence !== "hidden" &&
+    activeSpaceLayout.sidebarSections.some((section) => section.id === "chats" && section.visible);
+  const [collapsedChatsExpandedSpaceId, setCollapsedChatsExpandedSpaceId] = useState<string | null>(
+    null,
+  );
+  const chatsCollapsed =
+    activeSpaceLayout.chatProminence === "collapsed" &&
+    collapsedChatsExpandedSpaceId !== activeSpace.id;
   const nonCodeSpace = isNonCodeSpace(activeSpace);
   const startGeneralChat = useStartGeneralChat();
   const threadSpaceByKey = useSpacesStore((state) => state.threadSpaceByKey);
@@ -3857,6 +3874,42 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
     shortcutLabelForCommand(keybindings, "chat.new") ??
     (canReuseCurrentProject ? shortcutLabelForCommand(keybindings, "chat.newLocal") : undefined);
   const newThreadInProjectShortcutLabel = shortcutLabelForCommand(keybindings, "chat.newLocal");
+  if (!chatsSectionVisible) {
+    return (
+      <SidebarFolderDrop>
+        <SidebarChromeHeader isElectron={isElectron} />
+        <SidebarContent ref={sidebarContentRef} className="min-h-0 flex-1" />
+        <SidebarChromeFooter isElectron={isElectron} />
+      </SidebarFolderDrop>
+    );
+  }
+  if (chatsCollapsed) {
+    return (
+      <SidebarFolderDrop>
+        <SidebarChromeHeader isElectron={isElectron} />
+        <SidebarContent ref={sidebarContentRef} className="min-h-0 flex-1">
+          <div className="px-2 pt-1">
+            <button
+              type="button"
+              onClick={() => setCollapsedChatsExpandedSpaceId(activeSpace.id)}
+              className="flex h-7 w-full cursor-pointer items-center gap-1.5 rounded-md px-2 text-2xs font-medium text-sidebar-muted-foreground transition-colors hover:bg-sidebar-row-hover hover:text-sidebar-foreground"
+            >
+              <ChevronRightIcon className="size-3 shrink-0" />
+              <span>
+                <T>AI chats</T>
+              </span>
+              {listedThreads.length > 0 ? (
+                <span className="ml-auto tabular-nums text-sidebar-muted-foreground/70">
+                  {listedThreads.length}
+                </span>
+              ) : null}
+            </button>
+          </div>
+        </SidebarContent>
+        <SidebarChromeFooter isElectron={isElectron} />
+      </SidebarFolderDrop>
+    );
+  }
   return (
     <SidebarFolderDrop>
       <SidebarChromeHeader isElectron={isElectron} />

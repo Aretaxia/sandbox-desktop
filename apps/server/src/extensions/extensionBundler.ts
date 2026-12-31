@@ -1,6 +1,6 @@
 import * as NodeURL from "node:url";
 
-import { ExtensionOperationError } from "@t3tools/contracts";
+import { ExtensionOperationError } from "@t3tools/contracts/extensions";
 import * as HostProcess from "@t3tools/shared/HostProcess";
 import type * as Esbuild from "esbuild";
 import * as Effect from "effect/Effect";
@@ -214,20 +214,26 @@ export const bundleExtensionSource = Effect.fn("ExtensionBundler.bundle")(functi
     try: async () => {
       const esbuild = await import("esbuild");
       const startedAt = performance.now();
-      await esbuild.build({
+      const result = await esbuild.build({
         entryPoints: [entryPoint],
         outfile,
+        absWorkingDir: input.packageDir,
         bundle: true,
         format: "esm",
         platform: "browser",
         target: ["es2022"],
         jsx: "automatic",
         minify: true,
+        metafile: true,
         logLevel: "silent",
         plugins: [sandboxHostExternalsPlugin()],
       });
+      const emittedPaths = Object.keys(result.metafile.outputs).map((output) =>
+        input.path.resolve(input.packageDir, output),
+      );
       return {
         outputPath: outfile,
+        emittedPaths,
         durationMs: Math.max(1, Math.round(performance.now() - startedAt)),
       };
     },

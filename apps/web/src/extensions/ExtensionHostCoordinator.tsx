@@ -1,47 +1,71 @@
 import { thrownErrorMessage } from "@t3tools/client-runtime/errors";
 import { scopeProjectRef, scopeThreadRef } from "@t3tools/client-runtime/environment";
 import { squashAtomCommandFailure } from "@t3tools/client-runtime/state/runtime";
-import {
-  DEFAULT_SERVER_SETTINGS,
-  type AppActionSummary,
-  type EnvironmentId,
-  type ExtensionId,
-  type InstalledExtension,
-  type ThreadId,
-} from "@t3tools/contracts";
+import type { EnvironmentId, ThreadId } from "@t3tools/contracts/baseSchemas";
+import type {
+  AppActionSummary,
+  ExtensionId,
+  InstalledExtension,
+} from "@t3tools/contracts/extensions";
+import { DEFAULT_SERVER_SETTINGS } from "@t3tools/contracts/settings";
 import { useNavigate } from "@tanstack/react-router";
-import { AsyncResult } from "effect/reactivity";
+import { ProviderInstanceId } from "@t3tools/contracts/providerInstance";
+import * as AsyncResult from "effect/reactivity/AsyncResult";
+import * as Option from "effect/Option";
 import { useGT, useMessages } from "gt-react";
 import { useEffect, useState } from "react";
 
 import { extensionCredentials, extensionEndpointUrl } from "./extensionFetch";
+import {
+  getActiveSpace,
+  resetSpaceLayout,
+  resolveSpaceLayout,
+  undoSpaceLayout,
+  updateSpace,
+  updateSpaceLayout,
+  useSpacesStore,
+  type PinnedWebApp,
+  type SpaceLayoutPatch,
+} from "../spacesStore";
 import { toastManager } from "../components/ui/toast";
 import { useNewThreadHandler } from "../hooks/useHandleNewThread";
 import { useScratchProject } from "../hooks/useScratchProject";
 import { newMessageId, newThreadId, randomUUID } from "../lib/utils";
-import { resolveProjectDefaultProviderModelSelection } from "../providerInstances";
+import {
+  isProviderInstancePickerReady,
+  providerInstanceEntriesFor,
+  resolveProjectDefaultProviderModelSelection,
+} from "../providerInstances";
 import { appAtomRegistry } from "../rpc/atomRegistry";
 import { readProjects, readThreadShell } from "../state/entities";
 import { readConnectedEnvironmentIds, usePrimaryEnvironmentId } from "../state/environments";
 import { useEnvironmentQuery } from "../state/query";
 import { environmentServerConfigsAtom, serverEnvironment } from "../state/server";
 import { readPreparedConnection } from "../state/session";
-import { threadEnvironment } from "../state/threads";
+import { environmentThreadDetails, threadEnvironment } from "../state/threads";
 import { useAtomCommand } from "../state/use-atom-command";
 import { useOrchestrationCommand } from "../state/use-orchestration-command";
+import { buildThreadRouteParams } from "../threadRoutes";
 import { DEFAULT_INTERACTION_MODE, DEFAULT_RUNTIME_MODE } from "../types";
 import { activateInstalledExtension } from "./extensionLoader";
 import {
   configureExtensionHostCallbacks,
   getAppCustomization,
+  hideAppThreadInSidebar,
   invokeAppAction,
   isWorkspaceModeEnabled,
   listRegisteredAppActions,
+  registerExtensionAppAction,
   setAppCustomizationSession,
   setExtensionActivationError,
   setInstalledExtensionsSnapshot,
   setWorkspaceMode,
+  stripSandboxContextTrailer,
   subscribeExtensionsRegistry,
+  unhideAppThreadInSidebar,
+  type SandboxAgentModelOption,
+  type SandboxAgentThreadMessage,
+  type SandboxAgentThreadSnapshot,
 } from "./extensionRuntime";
 
 interface ActiveExtensionHandle {
@@ -98,6 +122,9 @@ export function ExtensionHostCoordinator() {
     reportFailure: false,
   });
   const startThreadTurnCmd = useOrchestrationCommand(threadEnvironment.startTurn, {
+    reportFailure: false,
+  });
+  const interruptThreadTurnCmd = useOrchestrationCommand(threadEnvironment.interruptTurn, {
     reportFailure: false,
   });
   const [appActionsClientId] = useState(() => `web-${randomUUID()}`);
@@ -203,6 +230,249 @@ export function ExtensionHostCoordinator() {
           });
         }
       },
+      listAgentModels: async () => {
+        const envId = primaryEnvironmentId;
+        if (!envId) return [];
+        const envConfig = appAtomRegistry.get(environmentServerConfigsAtom).get(envId);
+        if (!envConfig) return [];
+        const entries = providerInstanceEntriesFor(
+          envConfig.providers ?? [],
+          envConfig.settings ?? DEFAULT_SERVER_SETTINGS,
+          null,
+        ).filter(isProviderInstancePickerReady);
+        const options: Array<SandboxAgentModelOption> = [];
+        for (const entry of entries) {
+          for (const model of entry.models) {
+            if (model.isLegacy) continue;
+            options.push({
+              instanceId: entry.instanceId,
+              providerName: entry.displayName,
+              model: model.slug,
+              label: model.shortName ?? model.name,
+              ...(model.isDefault ? { isDefault: true } : {}),
+            });
+          }
+        }
+        return options;
+      },
+      sendAgentMessageInPlace: async ({
+        extensionId,
+        environmentId: requestedEnvId,
+        threadId: requestedThreadId,
+        title,
+        prompt,
+        modelSelection: requestedModelSelection,
+        context,
+        hideFromSidebar = true,
+      }) => {
+        const contextBlock = context
+          ? `\n\n<sandbox_app_context app="${extensionId}">\n${JSON.stringify(context)}\n</sandbox_app_context>`
+          : "";
+        const fullPrompt = `${prompt}${contextBlock}`;
+
+        let targetEnvironmentId: EnvironmentId | null = null;
+        let targetThreadId: ThreadId | null = null;
+        let bootstrap:
+          | {
+              readonly createThread: {
+                readonly projectId: ReturnType<typeof readProjects>[number]["id"];
+                readonly title: string;
+                readonly modelSelection: NonNullable<
+                  ReturnType<typeof resolveProjectDefaultProviderModelSelection>
+                >;
+                readonly runtimeMode: typeof DEFAULT_RUNTIME_MODE;
+                readonly interactionMode: typeof DEFAULT_INTERACTION_MODE;
+                readonly branch: null;
+                readonly worktreePath: null;
+                readonly createdAt: string;
+              };
+            }
+          | undefined;
+        let modelSelection: ReturnType<typeof resolveProjectDefaultProviderModelSelection> =
+          requestedModelSelection
+            ? {
+                instanceId: ProviderInstanceId.make(requestedModelSelection.instanceId),
+                model: requestedModelSelection.model,
+              }
+            : null;
+        let createdAt: string | undefined;
+
+        const candidateEnvId = (requestedEnvId ?? primaryEnvironmentId) as EnvironmentId | null;
+        if (requestedThreadId && candidateEnvId) {
+          const existingShell = readThreadShell(
+            scopeThreadRef(candidateEnvId, requestedThreadId as ThreadId),
+          );
+          if (existingShell) {
+            targetEnvironmentId = candidateEnvId;
+            targetThreadId = requestedThreadId as ThreadId;
+          }
+        }
+
+        if (!targetEnvironmentId || !targetThreadId) {
+          let targetProject = null as ReturnType<typeof readProjects>[number] | null;
+          const scratchEnvId = scratchEnvironmentId(primaryEnvironmentId);
+          if (scratchEnvId) {
+            const scratchProject = await openScratchProject(scratchEnvId);
+            if (scratchProject) {
+              targetProject = scratchProject;
+            }
+          }
+          if (!targetProject) {
+            const activeProjects = readProjects().filter((p) => p.archivedAt == null);
+            const connectedIds = readConnectedEnvironmentIds();
+            targetProject =
+              activeProjects.find((p) => connectedIds.includes(p.environmentId)) ??
+              activeProjects[0] ??
+              null;
+          }
+          if (!targetProject) {
+            throw new Error(gt`No project available to start chat.`);
+          }
+
+          if (!modelSelection) {
+            const envConfig = appAtomRegistry
+              .get(environmentServerConfigsAtom)
+              .get(targetProject.environmentId);
+            modelSelection = resolveProjectDefaultProviderModelSelection(
+              envConfig?.providers ?? [],
+              envConfig?.settings ?? DEFAULT_SERVER_SETTINGS,
+              targetProject.id,
+            );
+          }
+          if (!modelSelection) {
+            throw new Error(gt`No AI provider is configured yet.`);
+          }
+          createdAt = new Date().toISOString();
+          bootstrap = {
+            createThread: {
+              projectId: targetProject.id,
+              title: title?.trim() || gt`Chat · ${extensionId}`,
+              modelSelection,
+              runtimeMode: DEFAULT_RUNTIME_MODE,
+              interactionMode: DEFAULT_INTERACTION_MODE,
+              branch: null,
+              worktreePath: null,
+              createdAt,
+            },
+          };
+          targetEnvironmentId = targetProject.environmentId;
+          targetThreadId = newThreadId();
+        }
+
+        if (hideFromSidebar) {
+          hideAppThreadInSidebar(targetEnvironmentId, targetThreadId);
+        }
+
+        const turnResult = await startThreadTurnCmd({
+          environmentId: targetEnvironmentId,
+          input: {
+            threadId: targetThreadId,
+            message: {
+              messageId: newMessageId(),
+              role: "user",
+              text: fullPrompt,
+              attachments: [],
+            },
+            ...(modelSelection ? { modelSelection } : {}),
+            runtimeMode: DEFAULT_RUNTIME_MODE,
+            interactionMode: DEFAULT_INTERACTION_MODE,
+            ...(bootstrap
+              ? { bootstrap, ...(createdAt !== undefined ? { createdAt } : {}) }
+              : { dispatchMode: "queue" }),
+          },
+        });
+        if (turnResult._tag !== "Success") {
+          const failure = squashAtomCommandFailure(turnResult);
+          throw new Error(
+            thrownErrorMessage(failure, formatMessage) ?? gt`Could not send message.`,
+          );
+        }
+
+        return { environmentId: targetEnvironmentId, threadId: targetThreadId };
+      },
+      subscribeAgentThread: ({ environmentId: requestedEnvId, threadId }, listener) => {
+        const envId = (requestedEnvId ?? primaryEnvironmentId) as EnvironmentId | null;
+        if (!envId) {
+          listener({
+            environmentId: "",
+            threadId,
+            status: "idle",
+            messages: [],
+          });
+          return () => {};
+        }
+        const atom = environmentThreadDetails.stateAtom({
+          environmentId: envId,
+          threadId: threadId as ThreadId,
+        });
+        const emit = () => {
+          const state = appAtomRegistry.get(atom);
+          const thread = Option.getOrUndefined(state.data);
+          const errorMessage = Option.getOrUndefined(state.error)?.message;
+          const messages: Array<SandboxAgentThreadMessage> = [];
+          if (thread) {
+            for (const item of thread.turnItems) {
+              if (item.type === "user_message") {
+                const cleaned = stripSandboxContextTrailer(item.text);
+                if (!cleaned) continue;
+                messages.push({
+                  id: item.messageId,
+                  role: "user",
+                  text: cleaned,
+                  streaming: false,
+                });
+              } else if (item.type === "assistant_message") {
+                if (!item.text && !item.streaming) continue;
+                messages.push({
+                  id: item.messageId,
+                  role: "assistant",
+                  text: item.text,
+                  streaming: item.streaming,
+                });
+              }
+            }
+          }
+          const latestRun = thread?.runs[thread.runs.length - 1];
+          const runStatus = latestRun?.status;
+          const running =
+            runStatus === "preparing" ||
+            runStatus === "queued" ||
+            runStatus === "starting" ||
+            runStatus === "running";
+          const failed = runStatus === "failed";
+          const snapshot: SandboxAgentThreadSnapshot = {
+            environmentId: envId,
+            threadId,
+            status: running ? "running" : failed || errorMessage ? "error" : "idle",
+            messages,
+            ...(errorMessage
+              ? { error: errorMessage }
+              : failed
+                ? { error: gt`The reply failed.` }
+                : {}),
+          };
+          listener(snapshot);
+        };
+        return appAtomRegistry.subscribe(atom, emit, { immediate: true });
+      },
+      interruptAgentThread: async ({ environmentId: requestedEnvId, threadId }) => {
+        const envId = (requestedEnvId ?? primaryEnvironmentId) as EnvironmentId | null;
+        if (!envId) return;
+        await interruptThreadTurnCmd({
+          environmentId: envId,
+          input: { threadId: threadId as ThreadId },
+        });
+      },
+      openAgentThread: ({ environmentId: requestedEnvId, threadId }) => {
+        const envId = (requestedEnvId ?? primaryEnvironmentId) as EnvironmentId | null;
+        if (!envId) return;
+        unhideAppThreadInSidebar(envId, threadId);
+        setWorkspaceMode("code");
+        void navigate({
+          to: "/$environmentId/$threadId",
+          params: buildThreadRouteParams(scopeThreadRef(envId, threadId as ThreadId)),
+        });
+      },
       customizeExtensionInPlace: async ({ extensionId, appLabel, request, prompt, context }) => {
         const contextBlock = context
           ? `\n\n[Active Sandbox App Context (${extensionId})]\n${JSON.stringify(context, null, 2)}`
@@ -302,7 +572,9 @@ export function ExtensionHostCoordinator() {
             ...(modelSelection ? { modelSelection } : {}),
             runtimeMode: DEFAULT_RUNTIME_MODE,
             interactionMode: DEFAULT_INTERACTION_MODE,
-            ...(bootstrap ? { bootstrap, createdAt } : { dispatchMode: "queue" }),
+            ...(bootstrap && createdAt !== undefined
+              ? { bootstrap, createdAt }
+              : { dispatchMode: "queue" }),
           },
         });
         if (turnResult._tag !== "Success") {
@@ -328,6 +600,7 @@ export function ExtensionHostCoordinator() {
     formatMessage,
     gt,
     handleNewThread,
+    interruptThreadTurnCmd,
     navigate,
     openScratchProject,
     primaryEnvironmentId,
@@ -526,6 +799,127 @@ export function ExtensionHostCoordinator() {
       unmountStream();
     };
   }, [appActionsClientId, appActionsRespondCmd, appActionsSyncCmd, primaryEnvironmentId]);
+
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- registers built-in sandbox.shell Space customization actions so MCP tools can read/configure/reset Spaces safely
+  useEffect(() => {
+    const unregisterRead = registerExtensionAppAction("sandbox.shell", {
+      id: "space.read",
+      title: gt`Read Space configuration`,
+      description: gt`Inspect active Space layout, all Spaces, pinned apps/websites, and registered widgets/actions.`,
+      readOnly: true,
+      run: (rawInput) => {
+        const requestedId =
+          rawInput && typeof rawInput === "object" && "spaceId" in rawInput
+            ? typeof (rawInput as { spaceId?: unknown }).spaceId === "string"
+              ? (rawInput as { spaceId: string }).spaceId
+              : undefined
+            : undefined;
+        const state = useSpacesStore.getState();
+        const target =
+          (requestedId ? state.spaces.find((entry) => entry.id === requestedId) : undefined) ??
+          getActiveSpace(state);
+        return {
+          activeSpaceId: state.activeSpaceId,
+          space: {
+            ...target,
+            layout: resolveSpaceLayout(target),
+          },
+          spaces: state.spaces.map((entry) => ({
+            id: entry.id,
+            name: entry.name,
+            icon: entry.icon,
+            accentColor: entry.accentColor,
+            primaryAppId: entry.primaryAppId,
+          })),
+          registeredActions: listRegisteredAppActions().map((action) => ({
+            qualifiedId: action.qualifiedId,
+            title: action.title,
+            description: action.description,
+            readOnly: action.readOnly,
+          })),
+        };
+      },
+    });
+    const unregisterConfigure = registerExtensionAppAction("sandbox.shell", {
+      id: "space.configure",
+      title: gt`Configure Space layout`,
+      description: gt`Update a Space's sidebar sections, omniBarMode, chatProminence, autoTuckImmersive, topBarMode, pinnedGlances, homeGrid, themeId, or pinnedWebApps. Snapshots previousLayout for Undo.`,
+      run: (rawInput) => {
+        if (!rawInput || typeof rawInput !== "object") {
+          throw new Error("Expected configuration object.");
+        }
+        const input = rawInput as {
+          spaceId?: string;
+          name?: string;
+          themeId?: string;
+          accentColor?: string;
+          primaryAppId?: string | null;
+          pinnedWebApps?: readonly PinnedWebApp[];
+          layout?: SpaceLayoutPatch;
+        };
+        const state = useSpacesStore.getState();
+        const target =
+          (input.spaceId ? state.spaces.find((entry) => entry.id === input.spaceId) : undefined) ??
+          getActiveSpace(state);
+        const spacePatch = {
+          ...(typeof input.name === "string" && input.name.trim() ? { name: input.name } : {}),
+          ...(typeof input.themeId === "string" ? { themeId: input.themeId } : {}),
+          ...(typeof input.accentColor === "string" ? { accentColor: input.accentColor } : {}),
+          ...(input.primaryAppId === null || typeof input.primaryAppId === "string"
+            ? { primaryAppId: input.primaryAppId }
+            : {}),
+          ...(Array.isArray(input.pinnedWebApps) ? { pinnedWebApps: input.pinnedWebApps } : {}),
+        };
+        if (Object.keys(spacePatch).length > 0) {
+          updateSpace(target.id, spacePatch);
+        }
+        const nextLayout = input.layout
+          ? updateSpaceLayout(target.id, input.layout)
+          : resolveSpaceLayout(target);
+        toastManager.add({
+          type: "success",
+          title: gt`Updated ${{ space: input.name ?? target.name }}`,
+          actionProps: {
+            children: gt`Undo`,
+            onClick: () => {
+              undoSpaceLayout(target.id);
+            },
+          },
+        });
+        return { spaceId: target.id, layout: nextLayout };
+      },
+    });
+    const unregisterReset = registerExtensionAppAction("sandbox.shell", {
+      id: "space.reset",
+      title: gt`Reset or undo Space layout`,
+      description: gt`Revert last Space layout edit ('undo') or restore template default ('default').`,
+      run: (rawInput) => {
+        const input = (rawInput && typeof rawInput === "object" ? rawInput : {}) as {
+          spaceId?: string;
+          mode?: "undo" | "default";
+        };
+        const state = useSpacesStore.getState();
+        const target =
+          (input.spaceId ? state.spaces.find((entry) => entry.id === input.spaceId) : undefined) ??
+          getActiveSpace(state);
+        if (input.mode === "undo") {
+          const undone = undoSpaceLayout(target.id);
+          return { spaceId: target.id, mode: "undo", undone };
+        }
+        const layout = resetSpaceLayout(target.id);
+        toastManager.add({
+          type: "info",
+          title: gt`Reset ${{ space: target.name }} layout to default`,
+        });
+        return { spaceId: target.id, mode: "default", layout };
+      },
+    });
+    return () => {
+      unregisterRead();
+      unregisterConfigure();
+      unregisterReset();
+    };
+  }, [gt]);
 
   return null;
 }

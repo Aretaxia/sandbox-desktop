@@ -3,10 +3,11 @@ import {
   AppActionInvokeResult,
   AppActionSummary,
   ExtensionId,
-  OrchestratorMcpFailure,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/extensions";
+import { OrchestratorMcpFailure } from "@t3tools/contracts/orchestratorMcp";
 import * as Schema from "effect/Schema";
-import { Tool, Toolkit } from "effect/ai";
+import * as Tool from "effect/ai/Tool";
+import * as Toolkit from "effect/ai/Toolkit";
 import * as AppActionBridge from "../../../extensions/AppActionBridge.ts";
 import * as ExtensionManagerService from "../../../extensions/ExtensionManagerService.ts";
 import * as ThreadCommandExecutor from "../../../orchestration-v2/ThreadCommandExecutor.ts";
@@ -135,6 +136,58 @@ const AppActionInvokeTool = Tool.make("app_action_invoke", {
   success: AppActionInvokeResult,
 });
 
+const SpaceReadTool = Tool.make("sandbox_space_read", {
+  ...shared,
+  description:
+    "Read the active Space (or all Spaces), its layout config, installed apps, views, widgets, and the built-in `SANDBOX_CUSTOMIZATION_GUIDE` (3-tier ladder). Call before `sandbox_space_configure`.",
+  parameters: Schema.Struct({
+    spaceId: Schema.optionalKey(Schema.String),
+  }),
+  success: Schema.Struct({
+    ok: Schema.Boolean,
+    guide: Schema.String,
+    result: Schema.optionalKey(Schema.Unknown),
+    error: Schema.optionalKey(Schema.String),
+  }),
+})
+  .annotate(Tool.Readonly, true)
+  .annotate(Tool.Destructive, false);
+
+const SpaceConfigureTool = Tool.make("sandbox_space_configure", {
+  ...shared,
+  description:
+    "Configure a Space's malleable layout (sidebar section order/visibility, omniBarMode, chatProminence, autoTuckImmersive, topBarMode, pinnedGlances including cross-Space status glances, homeGrid, themeId, pinnedWebApps). Automatically snapshots previousLayout for 1-click Undo. Live full-access or default caller thread only.",
+  parameters: Schema.Struct({
+    spaceId: Schema.optionalKey(Schema.String),
+    name: Schema.optionalKey(Schema.String),
+    themeId: Schema.optionalKey(Schema.String),
+    accentColor: Schema.optionalKey(Schema.String),
+    primaryAppId: Schema.optionalKey(Schema.NullOr(Schema.String)),
+    pinnedWebApps: Schema.optionalKey(
+      Schema.Array(
+        Schema.Struct({
+          id: Schema.String,
+          title: Schema.String,
+          url: Schema.String,
+        }),
+      ),
+    ),
+    layout: Schema.optionalKey(Schema.Record(Schema.String, Schema.Unknown)),
+  }),
+  success: AppActionInvokeResult,
+}).annotate(Tool.Destructive, true);
+
+const SpaceResetTool = Tool.make("sandbox_space_reset", {
+  ...shared,
+  description:
+    "Undo the last Space layout change (`mode: 'undo'`) or reset the Space layout back to its template default (`mode: 'default'`).",
+  parameters: Schema.Struct({
+    spaceId: Schema.optionalKey(Schema.String),
+    mode: Schema.optionalKey(Schema.Literals(["undo", "default"])),
+  }),
+  success: AppActionInvokeResult,
+}).annotate(Tool.Destructive, true);
+
 export const AppsToolkit = Toolkit.make(
   AppListTool,
   AppReadTool,
@@ -142,4 +195,7 @@ export const AppsToolkit = Toolkit.make(
   AppRollbackTool,
   AppActionsListTool,
   AppActionInvokeTool,
+  SpaceReadTool,
+  SpaceConfigureTool,
+  SpaceResetTool,
 );

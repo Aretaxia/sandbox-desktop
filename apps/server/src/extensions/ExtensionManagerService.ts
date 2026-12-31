@@ -13,7 +13,7 @@ import {
   ExtensionTier,
   type InstalledExtension,
   SANDBOX_EXTENSION_SDK_VERSION,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/extensions";
 import { loadExtensionCatalog } from "./extensionCatalog.ts";
 import * as HostProcess from "@t3tools/shared/HostProcess";
 import { writeFileStringAtomically } from "@t3tools/shared/atomicWrite";
@@ -32,9 +32,11 @@ import * as Schema from "effect/Schema";
 import * as Semaphore from "effect/Semaphore";
 import * as Stream from "effect/Stream";
 import * as SubscriptionRef from "effect/SubscriptionRef";
-import { HttpClient, HttpClientRequest, HttpClientResponse } from "effect/http";
+import * as HttpClient from "effect/http/HttpClient";
+import * as HttpClientRequest from "effect/http/HttpClientRequest";
+import * as HttpClientResponse from "effect/http/HttpClientResponse";
 import * as Mime from "effect/http/Mime";
-import { ChildProcess } from "effect/process";
+import * as ChildProcess from "effect/process/ChildProcess";
 import * as ChildProcessSpawner from "effect/process/ChildProcessSpawner";
 
 import * as ServerConfig from "../config.ts";
@@ -1102,10 +1104,77 @@ const make = Effect.gen(function* () {
     return { sourceEntry, outEntry };
   };
 
+  const syncStandaloneCssIfNeeded = Effect.fnUntraced(function* (input: {
+    readonly packageDir: string;
+    readonly manifest: ExtensionManifest;
+    readonly sourceEntry: string;
+    readonly emittedPaths: ReadonlyArray<string>;
+    readonly editedPaths?: ReadonlySet<string> | undefined;
+  }) {
+    const cssEntry = input.manifest.entry.css;
+    if (!cssEntry) return;
+    const cssOutPath = path.resolve(input.packageDir, cssEntry);
+    if (input.emittedPaths.includes(cssOutPath)) return;
+    const sourceCssEntry = path.join(path.dirname(input.sourceEntry), path.basename(cssEntry));
+    const sourceCssPath = path.resolve(input.packageDir, sourceCssEntry);
+    if (sourceCssPath === cssOutPath) return;
+    const sourceCssExists = yield* fs.exists(sourceCssPath).pipe(Effect.orElseSucceed(() => false));
+    if (!sourceCssExists) return;
+    if (input.editedPaths) {
+      const normalizedEdited = new Set(
+        Array.from(input.editedPaths, (rel) => path.resolve(input.packageDir, rel)),
+      );
+      if (normalizedEdited.has(cssOutPath) && !normalizedEdited.has(sourceCssPath)) {
+        return;
+      }
+    }
+    const sourceCss = yield* fs.readFileString(sourceCssPath).pipe(
+      Effect.mapError(
+        (cause) =>
+          new ExtensionOperationError({
+            reason: "build_failed",
+            message: `Could not read extension stylesheet (${sourceCssEntry}).`,
+            cause,
+          }),
+      ),
+    );
+    const outCssExists = yield* fs.exists(cssOutPath).pipe(Effect.orElseSucceed(() => false));
+    if (outCssExists && /@import\s+["']tailwindcss\b/.test(sourceCss)) {
+      return;
+    }
+    yield* fs.makeDirectory(path.dirname(cssOutPath), { recursive: true }).pipe(
+      Effect.mapError(
+        (cause) =>
+          new ExtensionOperationError({
+            reason: "build_failed",
+            message: `Could not prepare directory for extension stylesheet (${cssEntry}).`,
+            cause,
+          }),
+      ),
+    );
+    yield* writeFileStringAtomically({
+      filePath: cssOutPath,
+      contents: sourceCss,
+    }).pipe(
+      Effect.provideService(FileSystem.FileSystem, fs),
+      Effect.provideService(Path.Path, path),
+      Effect.provideService(HostProcess.Platform, platform),
+      Effect.mapError(
+        (cause) =>
+          new ExtensionOperationError({
+            reason: "build_failed",
+            message: `Could not update compiled extension stylesheet (${cssEntry}).`,
+            cause,
+          }),
+      ),
+    );
+  });
+
   const compilePackageIfNeeded = Effect.fnUntraced(function* (
     packageDir: string,
     manifest: ExtensionManifest,
     forceCompile = false,
+    editedPaths?: ReadonlySet<string>,
   ) {
     const { sourceEntry, outEntry } = resolveSourceAndOutEntries(manifest);
     if (!sourceEntry) {
@@ -1129,6 +1198,13 @@ const make = Effect.gen(function* () {
         Effect.provideService(HostProcess.Platform, platform),
         Effect.provideService(HostProcess.Architecture, architecture),
       );
+      yield* syncStandaloneCssIfNeeded({
+        packageDir,
+        manifest,
+        sourceEntry,
+        emittedPaths: compiled.emittedPaths,
+        editedPaths,
+      });
       const updatedManifest: ExtensionManifest = {
         ...manifest,
         entry: {
@@ -1983,7 +2059,8 @@ const make = Effect.gen(function* () {
             );
           }
           const manifest = yield* readManifestFromDir(stagingEdit);
-          return yield* compilePackageIfNeeded(stagingEdit, manifest, true);
+          const editedPaths = new Set(prepared.map((entry) => entry.normalizedRelPath));
+          return yield* compilePackageIfNeeded(stagingEdit, manifest, true, editedPaths);
         }).pipe(
           Effect.onError(() =>
             fs.remove(stagingEdit, { recursive: true }).pipe(Effect.orElseSucceed(() => undefined)),

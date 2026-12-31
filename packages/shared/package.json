@@ -25,6 +25,7 @@
     "./vscodeThemeImport": "./src/vscodeThemeImport.ts",
     "./openVsxThemes": "./src/openVsxThemes.ts",
     "./sidebarRowLayout": "./src/sidebarRowLayout.ts",
+    "./sandboxCustomizationGuide": "./src/sandboxCustomizationGuide.ts",
     "./themeCss": "./src/themeCss.ts",
     "./mobileTheme": "./src/mobileTheme.ts",
     "./themePreview": "./src/themePreview.ts",

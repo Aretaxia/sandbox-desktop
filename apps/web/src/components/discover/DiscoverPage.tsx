@@ -37,7 +37,9 @@ import {
   RotateCcwIcon,
   SearchIcon,
   ShieldAlertIcon,
+  SlidersHorizontalIcon,
   Trash2Icon,
+  UploadIcon,
   WrenchIcon,
 } from "lucide-react";
 import { msg, Plural, T, useGT, useMessages, Var } from "gt-react";
@@ -47,7 +49,19 @@ import { requestConfirmDialog } from "../../confirmDialog";
 import { openStandaloneAppWindow, setWorkspaceMode } from "../../extensions/extensionRuntime";
 import { useSyncExtensionToLinkedMachines } from "../../extensions/useSyncExtensionToLinkedMachines";
 import { useTheme } from "../../hooks/useTheme";
-import { createSpace, getActiveSpace, updateSpace, useSpacesStore } from "../../spacesStore";
+import {
+  createSpace,
+  deleteSavedSpaceTemplate,
+  getActiveSpace,
+  importSpaceTemplateJson,
+  resolveSpaceLayout,
+  SPACE_LAYOUT_PRESETS,
+  updateSpace,
+  updateSpaceLayout,
+  useSavedSpaceTemplatesStore,
+  useSpacesStore,
+  type SavedSpaceTemplate,
+} from "../../spacesStore";
 import { usePrimaryEnvironmentId } from "../../state/environments";
 import { useEnvironmentQuery } from "../../state/query";
 import { serverEnvironment } from "../../state/server";
@@ -77,8 +91,10 @@ import {
   ensureDiscoverThemeInstalled,
   OFFICIAL_DISCOVER_THEMES,
   OFFICIAL_SPACE_TEMPLATES,
+  OFFICIAL_STARTER_WIDGETS,
   type DiscoverThemeEntry,
   type SpaceTemplateEntry,
+  type StarterWidgetCatalogEntry,
 } from "./discoverCatalogData";
 
 const PERMISSION_META: Record<
@@ -152,6 +168,28 @@ type UnifiedDiscoverItem =
       readonly official: boolean;
       readonly installed: boolean;
       readonly template: SpaceTemplateEntry;
+    }
+  | {
+      readonly type: "widget";
+      readonly id: string;
+      readonly name: string;
+      readonly description: string;
+      readonly kind: "widgets";
+      readonly category: DiscoverCategoryFilter;
+      readonly official: boolean;
+      readonly installed: boolean;
+      readonly widget: StarterWidgetCatalogEntry;
+    }
+  | {
+      readonly type: "saved-template";
+      readonly id: string;
+      readonly name: string;
+      readonly description: string;
+      readonly kind: "templates";
+      readonly category: DiscoverCategoryFilter;
+      readonly official: boolean;
+      readonly installed: boolean;
+      readonly savedTemplate: SavedSpaceTemplate;
     }
   | {
       readonly type: "theme";
@@ -241,9 +279,9 @@ export function DiscoverPage() {
   const [customSourceKind, setCustomSourceKind] = useState<"url" | "local">("url");
   const [customSourceValue, setCustomSourceValue] = useState("");
   const [busyId, setBusyId] = useState<string | null>(null);
-  const [kindFilter, setKindFilter] = useState<"all" | ExtensionKind | "templates" | "themes">(
-    "all",
-  );
+  const [kindFilter, setKindFilter] = useState<
+    "all" | ExtensionKind | "templates" | "widgets" | "themes"
+  >("all");
   const [categoryFilter, setCategoryFilter] = useState<DiscoverCategoryFilter>("all");
   const [searchQuery, setSearchQuery] = useState("");
   const [viewMode, setViewMode] = useState<"cards" | "list">("cards");
@@ -252,6 +290,8 @@ export function DiscoverPage() {
   const [installedOnly, setInstalledOnly] = useState(false);
 
   const activeSpace = useSpacesStore(getActiveSpace);
+  const activeSpaceLayout = resolveSpaceLayout(activeSpace);
+  const savedTemplates = useSavedSpaceTemplatesStore((state) => state.templates);
   const { theme: activeGlobalTheme, setTheme } = useTheme();
 
   const catalogEntries: ReadonlyArray<ExtensionCatalogEntry> = catalogResult.data?.entries ?? [];
@@ -290,6 +330,35 @@ export function DiscoverPage() {
       installed: false,
       template,
     })),
+    ...savedTemplates.map((savedTemplate): UnifiedDiscoverItem => ({
+      type: "saved-template",
+      id: savedTemplate.id,
+      name: savedTemplate.name,
+      description: savedTemplate.description,
+      kind: "templates",
+      category: savedTemplate.showCodeProjects ? "developer-tools" : "productivity",
+      official: false,
+      installed: false,
+      savedTemplate,
+    })),
+    ...OFFICIAL_STARTER_WIDGETS.map((widget): UnifiedDiscoverItem => {
+      const cardId = `widget:${widget.id}`;
+      const isAdded =
+        activeSpaceLayout.homeGrid.main.includes(cardId) ||
+        activeSpaceLayout.homeGrid.side.includes(cardId) ||
+        activeSpaceLayout.pinnedGlances.some((glance) => glance.widgetId === widget.id);
+      return {
+        type: "widget",
+        id: widget.id,
+        name: widget.name,
+        description: formatMessage(widget.description),
+        kind: "widgets",
+        category: "productivity",
+        official: true,
+        installed: isAdded,
+        widget,
+      };
+    }),
     ...OFFICIAL_DISCOVER_THEMES.map((themeEntry): UnifiedDiscoverItem => {
       const isApplied =
         activeSpace.themeId === themeEntry.id ||
@@ -330,7 +399,7 @@ export function DiscoverPage() {
     })
     .toSorted((left, right) => (sortBy === "name" ? left.name.localeCompare(right.name) : 0));
 
-  const countByKind = (kind: "all" | ExtensionKind | "templates" | "themes") =>
+  const countByKind = (kind: "all" | ExtensionKind | "templates" | "widgets" | "themes") =>
     kind === "all" ? allItems.length : allItems.filter((item) => item.kind === kind).length;
 
   const countByCategory = (cat: DiscoverCategoryFilter) =>
@@ -345,9 +414,11 @@ export function DiscoverPage() {
           ? gt`Skills`
           : kindFilter === "templates"
             ? gt`Templates`
-            : kindFilter === "themes"
-              ? gt`Themes`
-              : gt`Discover`;
+            : kindFilter === "widgets"
+              ? gt`Widgets`
+              : kindFilter === "themes"
+                ? gt`Themes`
+                : gt`Discover`;
 
   const handleApplyThemeToSpace = (themeEntry: DiscoverThemeEntry) => {
     const installedId = ensureDiscoverThemeInstalled(themeEntry);
@@ -380,12 +451,22 @@ export function DiscoverPage() {
       OFFICIAL_DISCOVER_THEMES.find((entry) => entry.id === template.themeId) ??
         OFFICIAL_DISCOVER_THEMES[0]!,
     );
+    const presetLayout =
+      template.layoutPresetId && template.layoutPresetId in SPACE_LAYOUT_PRESETS
+        ? SPACE_LAYOUT_PRESETS[template.layoutPresetId]
+        : undefined;
     const { homeView, pinnedWebApps } = buildTemplateSpaceConfig(template, installedIds);
     const created = createSpace({
       name: template.name,
       icon: template.icon,
       accentColor: template.accentColor,
       themeId: installedThemeId,
+      primaryAppId:
+        homeView.kind === "app" && template.recommendedExtensionId
+          ? template.recommendedExtensionId
+          : null,
+      ...(template.layoutPresetId ? { templateId: template.layoutPresetId } : {}),
+      ...(presetLayout ? { layout: presetLayout, defaultLayout: presetLayout } : {}),
       showCodeProjects: template.showCodeProjects,
       projectScope: template.showCodeProjects
         ? { kind: "all" }
@@ -541,9 +622,130 @@ export function DiscoverPage() {
     }
   };
 
+  const handleUseSavedTemplate = (template: SavedSpaceTemplate) => {
+    const created = createSpace({
+      name: template.name,
+      icon: template.icon,
+      accentColor: template.accentColor,
+      themeId: template.themeId,
+      showCodeProjects: template.showCodeProjects,
+      primaryAppId: template.primaryAppId,
+      enabledAddons: [...template.enabledAddons],
+      projectScope: template.showCodeProjects
+        ? { kind: "all" }
+        : { kind: "selected", projectKeys: [] },
+      pinnedWebApps: template.pinnedWebApps,
+      homeView:
+        template.primaryAppId === "sandbox.daily-focus"
+          ? { kind: "app", workspaceMode: "daily-focus" }
+          : template.primaryAppId === "sandbox.reading-room"
+            ? { kind: "app", workspaceMode: "reading-room" }
+            : { kind: "default" },
+      layout: template.layout,
+      defaultLayout: template.layout,
+    });
+    setSelectedItem(null);
+    switchSpace(created.id, {
+      navigate: (options) => navigate(options),
+      setWorkspaceMode,
+    });
+    toastManager.add({
+      type: "success",
+      title: gt`Created ${{ name: created.name }} Space`,
+    });
+  };
+
+  const handleAddStarterWidget = (
+    widget: StarterWidgetCatalogEntry,
+    placement: "home" | "glance",
+  ) => {
+    const cardId = `widget:${widget.id}`;
+    if (placement === "glance") {
+      updateSpaceLayout(activeSpace.id, {
+        pinnedGlances: [
+          ...activeSpaceLayout.pinnedGlances.filter((entry) => entry.widgetId !== widget.id),
+          {
+            id: `glance:${widget.id}`,
+            kind:
+              widget.id === "focus-timer"
+                ? "focus-timer"
+                : widget.id === "goal-ring"
+                  ? "goal"
+                  : widget.id === "cross-space-status"
+                    ? "cross-space-status"
+                    : "widget",
+            label: widget.name,
+            widgetId: widget.id,
+          },
+        ],
+      });
+    } else {
+      const targetColumn = widget.defaultPlacement;
+      const current = activeSpaceLayout.homeGrid[targetColumn];
+      if (!current.includes(cardId)) {
+        updateSpaceLayout(activeSpace.id, {
+          homeGrid: {
+            ...activeSpaceLayout.homeGrid,
+            [targetColumn]: [...current, cardId],
+          },
+        });
+      }
+    }
+    toastManager.add({
+      type: "success",
+      title: gt`Added ${{ widget: widget.name }} to ${{ space: activeSpace.name }}`,
+    });
+  };
+
+  const handleImportTemplateFile = () => {
+    const input = document.createElement("input");
+    input.type = "file";
+    input.accept = ".json,application/json";
+    input.onchange = () => {
+      const file = input.files?.[0];
+      if (!file) return;
+      void file.text().then((text) => {
+        const imported = importSpaceTemplateJson(text);
+        toastManager.add(
+          imported
+            ? {
+                type: "success",
+                title: gt`Imported template "${imported.name}"`,
+              }
+            : {
+                type: "error",
+                title: gt`Could not import template JSON`,
+              },
+        );
+      });
+    };
+    input.click();
+  };
+
   const renderItemIcon = (item: UnifiedDiscoverItem) => {
     if (item.type === "theme") {
       return <ThemeSwatchSquircle swatches={item.themeEntry.swatches} />;
+    }
+    if (item.type === "widget") {
+      return (
+        <span
+          aria-hidden
+          className="inline-flex size-10 shrink-0 items-center justify-center rounded-xl bg-primary/15 text-primary shadow-xs ring-1 ring-inset ring-primary/20"
+        >
+          <SlidersHorizontalIcon className="size-4.5" strokeWidth={2} />
+        </span>
+      );
+    }
+    if (item.type === "saved-template") {
+      return (
+        <span
+          aria-hidden
+          className="inline-flex size-10 shrink-0 items-center justify-center rounded-xl text-white shadow-xs ring-1 ring-inset ring-white/20"
+          style={{ backgroundColor: item.savedTemplate.accentColor ?? "#6366f1" }}
+        >
+          <LayersIcon className="size-4.5" strokeWidth={2.1} />
+        </span>
+      );
     }
     if (item.type === "template") {
       return (
@@ -658,6 +860,7 @@ export function DiscoverPage() {
                     { id: "extension", label: gt`Extensions`, Icon: PlugIcon },
                     { id: "skill", label: gt`Skills`, Icon: BookOpenIcon },
                     { id: "templates", label: gt`Templates`, Icon: LayersIcon },
+                    { id: "widgets", label: gt`Widgets`, Icon: SlidersHorizontalIcon },
                     { id: "themes", label: gt`Themes`, Icon: PaletteIcon },
                   ] as const
                 ).map((tab) => {
@@ -835,6 +1038,15 @@ export function DiscoverPage() {
                   </button>
                 </div>
 
+                <Button
+                  type="button"
+                  size="xs"
+                  variant="outline"
+                  onClick={handleImportTemplateFile}
+                >
+                  <UploadIcon className="size-3.5" />
+                  <T>Import template</T>
+                </Button>
                 <Button
                   size="xs"
                   variant="outline"
@@ -1223,6 +1435,67 @@ export function DiscoverPage() {
                       <T>
                         Apply to <Var>{activeSpace.name}</Var>
                       </T>
+                    </Button>
+                  </>
+                ) : selectedItem.type === "widget" ? (
+                  <>
+                    {selectedItem.widget.supportsGlance ? (
+                      <Button
+                        size="sm"
+                        variant="outline"
+                        onClick={() => {
+                          handleAddStarterWidget(selectedItem.widget, "glance");
+                          setSelectedItem(null);
+                        }}
+                      >
+                        <T>Add to Sidebar Glance</T>
+                      </Button>
+                    ) : null}
+                    <Button
+                      size="sm"
+                      onClick={() => {
+                        handleAddStarterWidget(selectedItem.widget, "home");
+                        setSelectedItem(null);
+                      }}
+                    >
+                      <T>Add to Home</T>
+                    </Button>
+                  </>
+                ) : selectedItem.type === "saved-template" ? (
+                  <>
+                    <Button
+                      size="sm"
+                      variant="ghost"
+                      onClick={() => {
+                        deleteSavedSpaceTemplate(selectedItem.savedTemplate.id);
+                        setSelectedItem(null);
+                        toastManager.add({ type: "info", title: gt`Deleted template` });
+                      }}
+                    >
+                      <Trash2Icon className="size-3.5" />
+                      <T>Delete</T>
+                    </Button>
+                    <Button
+                      size="sm"
+                      variant="outline"
+                      onClick={() => {
+                        const json = JSON.stringify(selectedItem.savedTemplate, null, 2);
+                        const blob = new Blob([json], { type: "application/json" });
+                        const url = URL.createObjectURL(blob);
+                        const anchor = document.createElement("a");
+                        anchor.href = url;
+                        anchor.download = `${selectedItem.savedTemplate.name.toLowerCase().replace(/[^a-z0-9]+/gu, "-") || "space-template"}.json`;
+                        anchor.click();
+                        setTimeout(() => URL.revokeObjectURL(url), 10_000);
+                      }}
+                    >
+                      <T>Export JSON</T>
+                    </Button>
+                    <Button
+                      size="sm"
+                      onClick={() => handleUseSavedTemplate(selectedItem.savedTemplate)}
+                    >
+                      <T>Create Space</T>
                     </Button>
                   </>
                 ) : null}

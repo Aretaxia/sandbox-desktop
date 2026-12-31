@@ -1,4 +1,6 @@
-import { type AppActionSummary, OrchestratorMcpFailure } from "@t3tools/contracts";
+import type { AppActionSummary } from "@t3tools/contracts/extensions";
+import { OrchestratorMcpFailure } from "@t3tools/contracts/orchestratorMcp";
+import { SANDBOX_CUSTOMIZATION_GUIDE } from "@t3tools/shared/sandboxCustomizationGuide";
 import * as Effect from "effect/Effect";
 import * as AppActionBridge from "../../../extensions/AppActionBridge.ts";
 import * as ExtensionManagerService from "../../../extensions/ExtensionManagerService.ts";
@@ -159,6 +161,44 @@ export const layer = McpToolAccess.toLayer(AppsToolkit, {
       });
       if (!woke) return initial;
       return yield* bridge.invoke(input);
+    }),
+  ),
+  sandbox_space_read: McpToolAccess.reads((input) =>
+    Effect.gen(function* () {
+      const bridge = yield* AppActionBridge.AppActionBridge;
+      const outcome = yield* bridge.invoke({
+        qualifiedId: "sandbox.shell:space.read",
+        input,
+      });
+      return {
+        ok: outcome.ok,
+        guide: SANDBOX_CUSTOMIZATION_GUIDE,
+        ...(outcome.ok
+          ? { result: outcome.result }
+          : outcome.error !== undefined
+            ? { error: outcome.error }
+            : {}),
+      };
+    }),
+  ),
+  sandbox_space_configure: McpToolAccess.writesEnvironment((input, check) =>
+    Effect.gen(function* () {
+      yield* check;
+      const bridge = yield* AppActionBridge.AppActionBridge;
+      return yield* bridge.invoke({
+        qualifiedId: "sandbox.shell:space.configure",
+        input,
+      });
+    }),
+  ),
+  sandbox_space_reset: McpToolAccess.writesEnvironment((input, check) =>
+    Effect.gen(function* () {
+      yield* check;
+      const bridge = yield* AppActionBridge.AppActionBridge;
+      return yield* bridge.invoke({
+        qualifiedId: "sandbox.shell:space.reset",
+        input,
+      });
     }),
   ),
 });

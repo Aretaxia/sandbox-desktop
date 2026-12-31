@@ -123,12 +123,72 @@ export interface SpaceTemplateEntry {
   readonly themeId: string;
   readonly themeName: string;
   readonly showCodeProjects: boolean;
+  readonly layoutPresetId?: string;
   readonly preferredWorkspaceMode?: string;
   readonly recommendedExtensionId?: string;
   readonly recommendedExtensionName?: string;
   readonly pinnedSites: ReadonlyArray<{ readonly title: string; readonly url: string }>;
   readonly highlights: ReadonlyArray<string>;
 }
+
+export interface StarterWidgetCatalogEntry {
+  readonly id:
+    | "top3"
+    | "focus-timer"
+    | "goal-ring"
+    | "quick-note"
+    | "countdown"
+    | "cross-space-status";
+  readonly name: string;
+  readonly description: string;
+  readonly defaultPlacement: "main" | "side";
+  readonly supportsGlance: boolean;
+}
+
+export const OFFICIAL_STARTER_WIDGETS: ReadonlyArray<StarterWidgetCatalogEntry> = [
+  {
+    id: "top3",
+    name: "Today's Top 3",
+    description: msg("Calm daily task checklist capped to keep focus clear."),
+    defaultPlacement: "main",
+    supportsGlance: false,
+  },
+  {
+    id: "quick-note",
+    name: "Quick Capture",
+    description: msg("Fast scratchpad for thoughts, links, and rough ideas."),
+    defaultPlacement: "main",
+    supportsGlance: false,
+  },
+  {
+    id: "focus-timer",
+    name: "Focus Timer",
+    description: msg("25-minute timer usable as a Home card, topbar pill, or sidebar glance."),
+    defaultPlacement: "side",
+    supportsGlance: true,
+  },
+  {
+    id: "goal-ring",
+    name: "Goal Ring",
+    description: msg("Track books read, daily words, or habits with a crisp progress ring."),
+    defaultPlacement: "side",
+    supportsGlance: true,
+  },
+  {
+    id: "countdown",
+    name: "Countdown",
+    description: msg("Days remaining to an exam, deadline, or launch milestone."),
+    defaultPlacement: "side",
+    supportsGlance: true,
+  },
+  {
+    id: "cross-space-status",
+    name: "Cross-Space Status",
+    description: msg("Live running, waiting, and done summary from another Space."),
+    defaultPlacement: "side",
+    supportsGlance: true,
+  },
+];
 
 export const OFFICIAL_SPACE_TEMPLATES: ReadonlyArray<SpaceTemplateEntry> = [
   {
@@ -143,6 +203,7 @@ export const OFFICIAL_SPACE_TEMPLATES: ReadonlyArray<SpaceTemplateEntry> = [
     themeId: "sandbox-midnight-ink",
     themeName: "Midnight Ink",
     showCodeProjects: true,
+    layoutPresetId: "coding",
     recommendedExtensionId: "sandbox.design",
     recommendedExtensionName: "LiveUI",
     pinnedSites: [{ title: msg("GitHub"), url: "https://github.com" }],
@@ -164,6 +225,7 @@ export const OFFICIAL_SPACE_TEMPLATES: ReadonlyArray<SpaceTemplateEntry> = [
     themeId: "sandbox-warm-paper",
     themeName: "Warm Paper",
     showCodeProjects: false,
+    layoutPresetId: "writing",
     preferredWorkspaceMode: "freewrite",
     recommendedExtensionId: "sandbox.freewrite",
     recommendedExtensionName: "Freewrite",
@@ -186,6 +248,7 @@ export const OFFICIAL_SPACE_TEMPLATES: ReadonlyArray<SpaceTemplateEntry> = [
     themeId: "sandbox-house-burgundy",
     themeName: "House Burgundy",
     showCodeProjects: false,
+    layoutPresetId: "design",
     preferredWorkspaceMode: "designer",
     recommendedExtensionId: "sandbox.designer",
     recommendedExtensionName: "Designer",
@@ -211,6 +274,7 @@ export const OFFICIAL_SPACE_TEMPLATES: ReadonlyArray<SpaceTemplateEntry> = [
     themeId: "sandbox-sage-forest",
     themeName: "Sage Forest",
     showCodeProjects: false,
+    layoutPresetId: "daily-focus",
     pinnedSites: [
       { title: msg("Linear"), url: "https://linear.app" },
       { title: msg("Calendar"), url: "https://calendar.google.com" },
@@ -219,6 +283,72 @@ export const OFFICIAL_SPACE_TEMPLATES: ReadonlyArray<SpaceTemplateEntry> = [
       msg("Sage Forest calm theme"),
       msg("Clean sidebar focused on Apps, Tabs & Chats"),
       msg("Linear & Calendar pinned to dock"),
+    ],
+  },
+  {
+    id: "template-daily-focus",
+    name: "Daily Focus",
+    description: msg(
+      "Notion Life OS & Obsidian Dashboard++ inspired daily hub with Top 3, Quick Capture, Goal Ring, and Focus Timer.",
+    ),
+    tier: "official",
+    icon: "home",
+    accentColor: "#f59e0b",
+    themeId: "sandbox-warm-paper",
+    themeName: "Warm Paper",
+    showCodeProjects: false,
+    layoutPresetId: "daily-focus",
+    preferredWorkspaceMode: "daily-focus",
+    recommendedExtensionId: "sandbox.daily-focus",
+    recommendedExtensionName: "Daily Focus",
+    pinnedSites: [{ title: msg("Calendar"), url: "https://calendar.google.com" }],
+    highlights: [
+      msg("3-zone Home screen with Today's Top 3 & Quick Capture"),
+      msg("Compact Next Meeting & Focus Timer sidebar glances"),
+      msg("AI chats tucked away until needed"),
+    ],
+  },
+  {
+    id: "template-reading-room",
+    name: "Reading Room",
+    description: msg(
+      "Calm editorial bookshelf inspired by Obsidian Book-Base & Notion reading trackers.",
+    ),
+    tier: "official",
+    icon: "book",
+    accentColor: "#e88b63",
+    themeId: "sandbox-warm-paper",
+    themeName: "Warm Paper",
+    showCodeProjects: false,
+    layoutPresetId: "reading-room",
+    preferredWorkspaceMode: "reading-room",
+    recommendedExtensionId: "sandbox.reading-room",
+    recommendedExtensionName: "Reading Room",
+    pinnedSites: [{ title: msg("Open Library"), url: "https://openlibrary.org" }],
+    highlights: [
+      msg("2026 Reading Goal ring & slim sidebar progress bar"),
+      msg("Distraction-free layout with coding chrome hidden"),
+      msg("Open Library pinned for fast lookup"),
+    ],
+  },
+  {
+    id: "template-study-hall",
+    name: "Study Hall",
+    description: msg(
+      "Focused course hub with Top 3 tasks, exam countdown glance, and built-in Pomodoro timer.",
+    ),
+    tier: "official",
+    icon: "flask",
+    accentColor: "#10b981",
+    themeId: "sandbox-sage-forest",
+    themeName: "Sage Forest",
+    showCodeProjects: false,
+    layoutPresetId: "study-hall",
+    pinnedSites: [],
+    highlights: [
+      msg("Exam countdown & Pomodoro timer in the sidebar"),
+      msg("Top 3 tasks right on Home"),
+      msg("Grouped AI study chats"),
     ],
   },
 ];
@@ -230,9 +360,13 @@ export function buildTemplateSpaceConfig(
   readonly homeView: SpaceHomeView;
   readonly pinnedWebApps: ReadonlyArray<PinnedWebApp>;
 } {
+  const isBuiltinRoom =
+    template.recommendedExtensionId === "sandbox.daily-focus" ||
+    template.recommendedExtensionId === "sandbox.reading-room";
   const hasPreferredApp =
     Boolean(template.preferredWorkspaceMode) &&
-    (!template.recommendedExtensionId ||
+    (isBuiltinRoom ||
+      !template.recommendedExtensionId ||
       installedExtensionIds.has(template.recommendedExtensionId));
   const homeView: SpaceHomeView =
     hasPreferredApp && template.preferredWorkspaceMode
