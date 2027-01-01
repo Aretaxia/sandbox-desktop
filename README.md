@@ -6,31 +6,27 @@
 
 <h1 align="center">Sandbox</h1>
 
-<p align="center">An open-source desktop IDE & live Design Mode studio for coding agents.</p>
+<p align="center">An open-source, malleable agentic personal workspace.</p>
 
 <p align="center">
   <a href="https://github.com/Aretaxia/sandbox-desktop/releases"><strong>Download</strong></a> ·
   <a href="./docs/README.md">Docs</a>
 </p>
 
-Sandbox runs the coding agents on your machine and gives them one fast interface—plus a live **Design Mode** studio (`@sandbox/design`) for visual editing, responsive previews, and direct React/JSX source updates.
+Sandbox is a personal workspace built around AI agents you already own. Instead of locking you into one fixed interface, Sandbox lets you and your agents shape **Spaces**, **mini-apps**, and **workflows** around how you actually think and work—whether you're writing, designing, researching, planning your day, or building software.
 
-It works with Claude Code, Codex, OpenCode, Grok Build, Antigravity, Kiro, Pi, Muse Code, fx, and any [ACP](./docs/user/providers-acp.md) agent. If an agent is set up on your computer, Sandbox can control it.
+## Vision
 
-## What you get
-
-- **Live Design Mode (`@sandbox/design`).** Inspect, edit text/styles, reorder blocks, toggle Blocks vs Freeform drag, and preview responsive viewports—writing clean edits straight back to your React/JSX source.
-- **Your subscriptions.** Sandbox does not resell tokens. It drives the agents you are already signed in to.
-- **Every agent in one place.** Change models in the middle of a thread, or pair across machines with linked environments.
-- **Remote ready.** Connect over your local network, Tailscale, or pairing links.
-- **Git built in.** Each thread can work in its own worktree. Review the diff, then commit, push, and open a pull request.
-- **Open source.** Source code is MIT licensed.
+- **Malleable by default.** Adapt your workspace, layout, and tools to fit each Space instead of adapting yourself to rigid software.
+- **Agentic everywhere.** Bring your own AI subscriptions (Claude Code, Codex, Antigravity, OpenCode, and any [ACP](./docs/user/providers-acp.md) agent) and let them work alongside you across every Space and app.
+- **One calm home for your work.** Keep your apps, tabs, notes, and agents together in one local-first desktop app—remote-ready when you need it.
+- **Open source.** Built in the open so anyone can customize, extend, fork, or share templates with the community.
 
 ## Install
 
 ### Desktop app
 
-Download installers for Windows and macOS from [GitHub Releases](https://github.com/Aretaxia/sandbox-desktop/releases).
+Download installers for macOS and Windows from [GitHub Releases](https://github.com/Aretaxia/sandbox-desktop/releases).
 
 ### Build from source
 
@@ -40,10 +36,6 @@ See the [development runbook](./docs/operations/00_development.md#first-checkout
 vp install
 vp run dev:desktop
 ```
-
-## Sign in to an agent
-
-Sandbox needs at least one agent that is installed and signed in—for example, [Claude Code](https://claude.com/product/claude-code) (`claude auth login`), [Codex CLI](https://developers.openai.com/codex/cli) (`codex login`), or Antigravity.
 
 ## License & Attribution
 
