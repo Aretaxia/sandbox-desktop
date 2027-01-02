@@ -3,7 +3,7 @@ import {
   ExtensionOperationError,
   type ExtensionPermission,
   type InstalledExtension,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/extensions";
 import * as HostProcess from "@t3tools/shared/HostProcess";
 import * as Cause from "effect/Cause";
 import * as Context from "effect/Context";
@@ -20,7 +20,7 @@ import * as Schema from "effect/Schema";
 import * as Scope from "effect/Scope";
 import * as Stream from "effect/Stream";
 import type * as McpSchema from "effect/ai/McpSchema";
-import { ChildProcess } from "effect/process";
+import * as ChildProcess from "effect/process/ChildProcess";
 import * as ChildProcessSpawner from "effect/process/ChildProcessSpawner";
 import * as NodeURL from "node:url";
 
@@ -788,7 +788,25 @@ const make = Effect.gen(function* () {
         }
       }
       if (method !== "GET" && method !== "POST") return null;
-      const route = loaded.routes.get(`${method}:${normalized}`);
+      let route = loaded.routes.get(`${method}:${normalized}`);
+      if (!route) {
+        const reqSegments = normalized.split("/").filter(Boolean);
+        const prefix = `${method}:`;
+        for (const [routeKey, candidate] of loaded.routes.entries()) {
+          if (!routeKey.startsWith(prefix)) continue;
+          const candPath = routeKey.slice(prefix.length);
+          if (!candPath.includes(":")) continue;
+          const candSegments = candPath.split("/").filter(Boolean);
+          if (candSegments.length !== reqSegments.length) continue;
+          const matches = candSegments.every(
+            (seg, index) => seg.startsWith(":") || seg === reqSegments[index],
+          );
+          if (matches) {
+            route = candidate;
+            break;
+          }
+        }
+      }
       if (!route) return null;
       return {
         kind: "http",
