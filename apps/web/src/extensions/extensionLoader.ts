@@ -1,4 +1,4 @@
-import type { InstalledExtension } from "@t3tools/contracts";
+import type { InstalledExtension } from "@t3tools/contracts/extensions";
 
 import { extensionCredentials, extensionEndpointUrl } from "./extensionFetch";
 import {
@@ -173,7 +173,16 @@ export async function activateInstalledExtension(
         styleEl = document.createElement("style");
         styleEl.dataset.sandboxExtensionCss = manifest.id;
         styleEl.textContent = cssText;
-        document.head.appendChild(styleEl);
+        // Insert before host stylesheets so extension Tailwind @layer utilities
+        // never override host responsive/container-query utilities (e.g. Settings).
+        const firstHostStyle = document.head.querySelector(
+          'link[rel="stylesheet"], style:not([data-sandbox-extension-css])',
+        );
+        if (firstHostStyle) {
+          document.head.insertBefore(styleEl, firstHostStyle);
+        } else {
+          document.head.appendChild(styleEl);
+        }
       }
     }
 
