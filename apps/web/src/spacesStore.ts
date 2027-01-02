@@ -112,12 +112,12 @@ export const SPACE_LAYOUT_PRESETS: Readonly<Record<string, SpaceLayoutConfig>> =
   design: {
     omniBarMode: "button",
     sidebarSections: [
+      { id: "views", visible: true },
       { id: "dock", visible: true },
       { id: "tabs", visible: true },
-      { id: "projects", visible: true },
       { id: "glances", visible: true },
       { id: "chats", visible: true },
-      { id: "views", visible: false },
+      { id: "projects", visible: false },
       { id: "openApps", visible: false },
     ],
     pinnedGlances: [],
@@ -133,12 +133,12 @@ export const SPACE_LAYOUT_PRESETS: Readonly<Record<string, SpaceLayoutConfig>> =
   writing: {
     omniBarMode: "button",
     sidebarSections: [
+      { id: "views", visible: true },
       { id: "dock", visible: true },
       { id: "tabs", visible: true },
-      { id: "projects", visible: true },
       { id: "glances", visible: true },
       { id: "chats", visible: true },
-      { id: "views", visible: false },
+      { id: "projects", visible: false },
       { id: "openApps", visible: false },
     ],
     pinnedGlances: [
@@ -162,20 +162,14 @@ export const SPACE_LAYOUT_PRESETS: Readonly<Record<string, SpaceLayoutConfig>> =
     omniBarMode: "button",
     sidebarSections: [
       { id: "views", visible: true },
+      { id: "dock", visible: true },
       { id: "glances", visible: true },
       { id: "tabs", visible: true },
-      { id: "dock", visible: false },
       { id: "projects", visible: false },
       { id: "chats", visible: true },
       { id: "openApps", visible: false },
     ],
     pinnedGlances: [
-      {
-        id: "glance:focus-next",
-        kind: "next-event",
-        label: "Next",
-        detail: "Team sync 10:00",
-      },
       {
         id: "glance:focus-timer",
         kind: "focus-timer",
@@ -224,15 +218,15 @@ export const SPACE_LAYOUT_PRESETS: Readonly<Record<string, SpaceLayoutConfig>> =
     omniBarMode: "button",
     sidebarSections: [
       { id: "views", visible: true },
+      { id: "dock", visible: true },
       { id: "glances", visible: true },
       { id: "tabs", visible: true },
-      { id: "dock", visible: false },
       { id: "projects", visible: false },
-      { id: "chats", visible: false },
+      { id: "chats", visible: true },
       { id: "openApps", visible: false },
     ],
     pinnedGlances: [],
-    chatProminence: "hidden",
+    chatProminence: "collapsed",
     autoTuckImmersive: true,
     topBarMode: "quiet",
     homeGrid: {

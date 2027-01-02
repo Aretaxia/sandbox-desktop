@@ -1060,7 +1060,7 @@ function SidebarSandboxNav() {
         className={cn(
           "flex flex-col gap-0.5 pt-1",
           viewsSectionNode &&
-            (viewsSectionVisibleInOrder || activeBuiltinRoomSlot !== null) &&
+            (viewsSectionVisibleInOrder || effectiveViewsSlot !== null) &&
             "mt-1 border-t border-sidebar-border/50 pt-2",
         )}
       >
@@ -1271,8 +1271,8 @@ function SidebarSandboxNav() {
         return [];
     }
   });
-  if (activeBuiltinRoomSlot && viewsSectionNode && !viewsSectionVisibleInOrder) {
-    renderedSections.push(viewsSectionNode);
+  if (effectiveViewsSlot && viewsSectionNode && !viewsSectionVisibleInOrder) {
+    renderedSections.unshift(viewsSectionNode);
   }
 
   return (
