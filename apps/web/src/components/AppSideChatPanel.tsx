@@ -216,9 +216,15 @@ export function AppSideChatPanel({
         <div className="flex min-w-0 items-center gap-1.5">
           <MessageSquareIcon className="size-3.5 shrink-0 text-muted-foreground" />
           <span className="truncate text-xs font-medium text-foreground">{session.appLabel}</span>
-          <span className="shrink-0 rounded-full bg-muted px-1.5 py-0.5 text-3xs text-muted-foreground">
-            <T>Side chat</T>
-          </span>
+          {extension ? (
+            <span className="shrink-0 rounded-full bg-muted px-1.5 py-0.5 font-mono text-3xs text-muted-foreground">
+              v{extension.manifest.version}
+            </span>
+          ) : (
+            <span className="shrink-0 rounded-full bg-muted px-1.5 py-0.5 text-3xs text-muted-foreground">
+              <T>Side chat</T>
+            </span>
+          )}
         </div>
         <div className="flex shrink-0 items-center gap-1">
           {history.length > 0 ? (
@@ -286,22 +292,42 @@ export function AppSideChatPanel({
             </SharedTooltipTrigger>
           ) : null}
           {extension ? (
-            <SharedTooltipTrigger
-              render={
-                <Button
-                  type="button"
-                  size="xs"
-                  variant="ghost"
-                  disabled={reverting}
-                  onClick={() => void handleRevert()}
-                />
-              }
-              label={gt`Revert last app change`}
-              side="bottom"
-            >
-              <RotateCcwIcon className="size-3" />
-              <span>{reverting ? <T>Restoring…</T> : <T>Revert</T>}</span>
-            </SharedTooltipTrigger>
+            <Menu>
+              <SharedTooltipTrigger
+                label={gt`Revert or merge customizations`}
+                side="bottom"
+                render={
+                  <MenuTrigger
+                    render={
+                      <Button type="button" size="xs" variant="ghost" disabled={reverting}>
+                        <RotateCcwIcon className="size-3" />
+                        <span>{reverting ? <T>Restoring…</T> : <T>Revert</T>}</span>
+                      </Button>
+                    }
+                  />
+                }
+              />
+              <MenuPopup align="end" className="w-60">
+                <MenuItem onClick={() => void handleRevert()}>
+                  <RotateCcwIcon className="size-3.5" />
+                  <span>
+                    <T>Undo last change</T>
+                  </span>
+                </MenuItem>
+                <MenuItem
+                  onClick={() =>
+                    void sendMessage(
+                      `Check if there are any backed-up customization files in .sandbox-user-backup/ for ${session.appLabel} and cleanly merge my previous customizations onto the latest version.`,
+                    )
+                  }
+                >
+                  <HistoryIcon className="size-3.5" />
+                  <span>
+                    <T>Re-apply after update</T>
+                  </span>
+                </MenuItem>
+              </MenuPopup>
+            </Menu>
           ) : null}
           <SharedTooltipTrigger
             render={

@@ -59,6 +59,7 @@ import {
   listRegisteredAppActions,
   recordAppSideChatThread,
   registerExtensionAppAction,
+  rollbackExtensionFromHost,
   setAppCustomizationSession,
   setExtensionActivationError,
   setInstalledExtensionsSnapshot,
@@ -708,6 +709,19 @@ export function ExtensionHostCoordinator() {
       const desired = desiredById.get(extId);
       const desiredKey = desired ? `${desired.manifest.version}:${desired.updatedAt}` : null;
       if (desiredKey !== handle.key) {
+        if (desired) {
+          toastManager.add({
+            type: "success",
+            title: gt`${{ app: desired.manifest.name }} updated`,
+            description: gt`Your changes are live.`,
+            actionProps: {
+              children: gt`Undo`,
+              onClick: () => {
+                void rollbackExtensionFromHost(desired.manifest.id).catch(() => undefined);
+              },
+            },
+          });
+        }
         activeHandles.delete(extId);
         handle.cleanup();
       }

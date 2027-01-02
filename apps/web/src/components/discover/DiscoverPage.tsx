@@ -828,6 +828,19 @@ export function DiscoverPage() {
         }
       : null;
 
+  const updatableCatalogItems = allItems.filter(
+    (item): item is Extract<UnifiedDiscoverItem, { readonly type: "catalog" }> =>
+      item.type === "catalog" &&
+      item.installedExt !== undefined &&
+      getExtensionUpdateState(item.entry, item.installedExt).hasUpdate,
+  );
+
+  const handleUpdateAll = async () => {
+    for (const item of updatableCatalogItems) {
+      await runInstall(item.entry.source, item.entry.manifest.id, item.entry.manifest.permissions);
+    }
+  };
+
   return (
     <div className="flex min-h-0 flex-1 flex-col bg-background">
       {/* Top Obsidian-style bar */}
@@ -1106,6 +1119,39 @@ export function DiscoverPage() {
               </div>
             </div>
 
+            {updatableCatalogItems.length > 0 ? (
+              <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-primary/30 bg-primary/5 px-3.5 py-2.5 text-xs">
+                <div className="min-w-0">
+                  <span className="font-medium text-foreground">
+                    <T>
+                      <Plural
+                        n={updatableCatalogItems.length}
+                        one={
+                          <>
+                            <Var>{updatableCatalogItems.length}</Var> app update available
+                          </>
+                        }
+                      >
+                        <Var>{updatableCatalogItems.length}</Var> app updates available
+                      </Plural>
+                    </T>
+                  </span>
+                  <span className="ml-2 text-muted-foreground">
+                    <T>Your local customizations carry over automatically.</T>
+                  </span>
+                </div>
+                <Button
+                  type="button"
+                  size="xs"
+                  disabled={!canManageExtensions || busyId !== null}
+                  onClick={() => void handleUpdateAll()}
+                >
+                  <RefreshCwIcon className="size-3" />
+                  <T>Update all</T>
+                </Button>
+              </div>
+            ) : null}
+
             {catalogResult.data?.stale ? (
               <div className="rounded-lg border border-border/70 bg-muted/30 px-3 py-2 text-xs text-muted-foreground">
                 {catalogResult.data.catalogSource === "local-dev" ? (
@@ -1147,39 +1193,54 @@ export function DiscoverPage() {
                     : "flex flex-col gap-2"
                 }
               >
-                {filteredItems.map((item) => (
-                  <button
-                    key={`${item.type}:${item.id}`}
-                    type="button"
-                    onClick={() => setSelectedItem(item)}
-                    className="group flex cursor-pointer items-start gap-3 rounded-xl border border-border/70 bg-card/85 p-3.5 text-left outline-hidden transition-colors hover:border-border hover:bg-card focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
-                  >
-                    {renderItemIcon(item)}
-                    <div className="min-w-0 flex-1">
-                      <div className="flex items-center gap-1.5">
-                        <span className="truncate text-sm font-semibold text-foreground">
-                          {item.name}
-                        </span>
-                        {item.official ? (
-                          <BadgeCheckIcon
-                            role="img"
-                            className="size-3.5 shrink-0 text-muted-foreground/80"
-                            aria-label={gt`Official`}
-                          />
-                        ) : null}
-                        {item.installed ? (
-                          <Badge size="sm" variant="secondary" className="ml-auto">
-                            <CheckCircle2Icon className="size-3 text-success" />
-                            <span>{item.type === "theme" ? <T>Active</T> : <T>Installed</T>}</span>
-                          </Badge>
-                        ) : null}
+                {filteredItems.map((item) => {
+                  const itemUpdate =
+                    item.type === "catalog" && item.installedExt
+                      ? getExtensionUpdateState(item.entry, item.installedExt)
+                      : null;
+                  return (
+                    <button
+                      key={`${item.type}:${item.id}`}
+                      type="button"
+                      onClick={() => setSelectedItem(item)}
+                      className="group flex cursor-pointer items-start gap-3 rounded-xl border border-border/70 bg-card/85 p-3.5 text-left outline-hidden transition-colors hover:border-border hover:bg-card focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
+                    >
+                      {renderItemIcon(item)}
+                      <div className="min-w-0 flex-1">
+                        <div className="flex items-center gap-1.5">
+                          <span className="truncate text-sm font-semibold text-foreground">
+                            {item.name}
+                          </span>
+                          {item.official ? (
+                            <BadgeCheckIcon
+                              role="img"
+                              className="size-3.5 shrink-0 text-muted-foreground/80"
+                              aria-label={gt`Official`}
+                            />
+                          ) : null}
+                          {itemUpdate?.hasUpdate ? (
+                            <Badge size="sm" variant="default" className="ml-auto">
+                              <RefreshCwIcon className="size-3" />
+                              <span>
+                                <T>Update</T>
+                              </span>
+                            </Badge>
+                          ) : item.installed ? (
+                            <Badge size="sm" variant="secondary" className="ml-auto">
+                              <CheckCircle2Icon className="size-3 text-success" />
+                              <span>
+                                {item.type === "theme" ? <T>Active</T> : <T>Installed</T>}
+                              </span>
+                            </Badge>
+                          ) : null}
+                        </div>
+                        <p className="mt-1 line-clamp-2 text-xs leading-relaxed text-muted-foreground">
+                          {item.description}
+                        </p>
                       </div>
-                      <p className="mt-1 line-clamp-2 text-xs leading-relaxed text-muted-foreground">
-                        {item.description}
-                      </p>
-                    </div>
-                  </button>
-                ))}
+                    </button>
+                  );
+                })}
               </div>
             )}
           </main>
@@ -1205,6 +1266,11 @@ export function DiscoverPage() {
                       {selectedItem.official ? (
                         <Badge variant="secondary">
                           <T>Official</T>
+                        </Badge>
+                      ) : null}
+                      {activeCatalogDetail?.installed ? (
+                        <Badge variant="outline">
+                          v{activeCatalogDetail.installed.manifest.version}
                         </Badge>
                       ) : null}
                     </div>
