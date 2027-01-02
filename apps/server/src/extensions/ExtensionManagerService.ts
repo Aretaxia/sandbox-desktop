@@ -48,6 +48,24 @@ const MAX_DOWNLOAD_BYTES = 25 * 1024 * 1024;
 const MAX_COPY_BYTES = 50 * 1024 * 1024;
 const MAX_COPY_FILES = 2_000;
 const MAX_EXTENSION_SNAPSHOTS = 20;
+const CUSTOMIZATIONS_TRACKER_FILENAME = ".sandbox-customizations.json";
+
+const CustomizationsTrackerSchema = Schema.Struct({
+  customizedPaths: Schema.Array(Schema.String),
+  baseHashes: Schema.Record(Schema.String, Schema.String),
+});
+
+const decodeCustomizationsTracker = Schema.decodeUnknownEffect(
+  Schema.fromJsonString(CustomizationsTrackerSchema),
+);
+const encodeCustomizationsTracker = Schema.encodeEffect(
+  fromJsonStringPretty(CustomizationsTrackerSchema),
+);
+
+async function sha256HexOfBytes(bytes: Uint8Array): Promise<string> {
+  const digest = await crypto.subtle.digest("SHA-256", new Uint8Array(bytes));
+  return Array.from(new Uint8Array(digest), (byte) => byte.toString(16).padStart(2, "0")).join("");
+}
 const SKIP_DIR_NAMES = new Set(["node_modules", ".git", ".DS_Store"]);
 const HIGH_RISK_PERMISSIONS = new Set<ExtensionPermission>([
   "process.spawn",
@@ -1440,6 +1458,116 @@ const make = Effect.gen(function* () {
               }),
           ),
         );
+
+        const existing = current.find((item) => item.manifest.id === staged.manifest.id);
+        let finalManifest = staged.manifest;
+        let finalMalleable = staged.malleable;
+        if (existing) {
+          const existingDir = path.join(extIdDir, existing.manifest.version);
+          const existingDirPresent = yield* fs
+            .exists(existingDir)
+            .pipe(Effect.orElseSucceed(() => false));
+          if (existingDirPresent) {
+            yield* saveSnapshotInternal(
+              existing,
+              existingDir,
+              `Before update to v${staged.manifest.version}`,
+            ).pipe(Effect.orElseSucceed(() => ""));
+
+            const trackerPath = path.join(extIdDir, CUSTOMIZATIONS_TRACKER_FILENAME);
+            const trackerRaw = yield* fs
+              .readFileString(trackerPath)
+              .pipe(Effect.orElseSucceed(() => ""));
+            if (trackerRaw.trim()) {
+              const decodedTracker = yield* decodeCustomizationsTracker(trackerRaw).pipe(
+                Effect.option,
+              );
+              const tracker = Option.isSome(decodedTracker) ? decodedTracker.value : null;
+              if (tracker && tracker.customizedPaths.length > 0) {
+                const carryStaging = path.join(extensionsRootDir, `.carry-${nonce}`);
+                const carriedResult = yield* Effect.gen(function* () {
+                  yield* fs.makeDirectory(carryStaging, { recursive: true });
+                  yield* copyDirectoryFiltered(stagingRoot, carryStaging);
+                  let carriedAny = false;
+                  const nextBaseHashes: Record<string, string> = { ...tracker.baseHashes };
+                  for (const relPath of tracker.customizedPaths) {
+                    const userFile = path.join(existingDir, relPath);
+                    const userExists = yield* fs
+                      .exists(userFile)
+                      .pipe(Effect.orElseSucceed(() => false));
+                    if (!userExists) continue;
+                    const userBytes = yield* fs.readFile(userFile);
+                    const destFile = path.join(carryStaging, relPath);
+                    const destExists = yield* fs
+                      .exists(destFile)
+                      .pipe(Effect.orElseSucceed(() => false));
+                    const baseHash = tracker.baseHashes[relPath];
+                    if (!destExists) {
+                      yield* fs.makeDirectory(path.dirname(destFile), { recursive: true });
+                      yield* fs.writeFile(destFile, userBytes);
+                      carriedAny = true;
+                    } else {
+                      const upstreamBytes = yield* fs.readFile(destFile);
+                      const upstreamHash = yield* Effect.promise(() =>
+                        sha256HexOfBytes(upstreamBytes),
+                      );
+                      if (baseHash && baseHash === upstreamHash) {
+                        yield* fs.writeFile(destFile, userBytes);
+                        carriedAny = true;
+                      } else {
+                        const backupFile = path.join(carryStaging, ".sandbox-user-backup", relPath);
+                        yield* fs.makeDirectory(path.dirname(backupFile), { recursive: true });
+                        yield* fs.writeFile(backupFile, userBytes);
+                        nextBaseHashes[relPath] = upstreamHash;
+                      }
+                    }
+                  }
+                  if (!carriedAny) {
+                    return null;
+                  }
+                  const recompiled = yield* compilePackageIfNeeded(
+                    carryStaging,
+                    staged.manifest,
+                    false,
+                  );
+                  const encodedTracker = yield* encodeCustomizationsTracker({
+                    customizedPaths: tracker.customizedPaths,
+                    baseHashes: nextBaseHashes,
+                  });
+                  yield* fs
+                    .writeFileString(trackerPath, encodedTracker)
+                    .pipe(Effect.orElseSucceed(() => undefined));
+                  return { carryStaging, recompiled };
+                }).pipe(
+                  Effect.catch(() =>
+                    fs.remove(carryStaging, { recursive: true }).pipe(
+                      Effect.orElseSucceed(() => undefined),
+                      Effect.as(null),
+                    ),
+                  ),
+                );
+                if (carriedResult) {
+                  yield* fs
+                    .remove(stagingRoot, { recursive: true })
+                    .pipe(Effect.orElseSucceed(() => undefined));
+                  const renamed = yield* fs.rename(carriedResult.carryStaging, stagingRoot).pipe(
+                    Effect.as(true),
+                    Effect.orElseSucceed(() => false),
+                  );
+                  if (renamed) {
+                    finalManifest = carriedResult.recompiled.manifest;
+                    finalMalleable = carriedResult.recompiled.malleable;
+                  }
+                } else {
+                  yield* fs
+                    .remove(carryStaging, { recursive: true })
+                    .pipe(Effect.orElseSucceed(() => undefined));
+                }
+              }
+            }
+          }
+        }
+
         yield* swapDirectoryAtomically(stagingRoot, targetDir, "install_failed").pipe(
           Effect.onError(() =>
             fs.remove(stagingRoot, { recursive: true }).pipe(Effect.orElseSucceed(() => undefined)),
@@ -1447,7 +1575,6 @@ const make = Effect.gen(function* () {
         );
 
         const now = DateTime.formatIso(yield* DateTime.now);
-        const existing = current.find((item) => item.manifest.id === staged.manifest.id);
         const catalogEntry = resolvedCatalog?.catalogEntry;
         const catalogSource = catalogEntry?.catalogSource;
         const sourceRepo =
@@ -1456,14 +1583,14 @@ const make = Effect.gen(function* () {
         const sourceIntegrity =
           catalogSource && "integrity" in catalogSource ? catalogSource.integrity : undefined;
         const installedRecord: InstalledExtension = {
-          manifest: staged.manifest,
+          manifest: finalManifest,
           enabled: true,
           source: input.source,
           installedAt: existing?.installedAt ?? now,
           updatedAt: now,
-          assetBasePath: `/api/extensions/${encodeURIComponent(staged.manifest.id)}/${encodeURIComponent(staged.manifest.version)}`,
+          assetBasePath: `/api/extensions/${encodeURIComponent(finalManifest.id)}/${encodeURIComponent(finalManifest.version)}`,
           bundleSizeBytes: staged.bundleSizeBytes,
-          ...(staged.malleable ? { malleable: true } : {}),
+          ...(finalMalleable ? { malleable: true } : {}),
           ...(sourceRepo ? { sourceRepo } : {}),
           ...(sourceCommitSha ? { sourceCommitSha } : {}),
           ...(sourceIntegrity ? { sourceIntegrity } : {}),
@@ -1471,7 +1598,7 @@ const make = Effect.gen(function* () {
         };
 
         const nextList = [
-          ...current.filter((item) => item.manifest.id !== staged.manifest.id),
+          ...current.filter((item) => item.manifest.id !== finalManifest.id),
           installedRecord,
         ].toSorted((a, b) => a.manifest.name.localeCompare(b.manifest.name));
 
@@ -1481,7 +1608,7 @@ const make = Effect.gen(function* () {
           .readDirectory(extIdDir)
           .pipe(Effect.orElseSucceed(() => [] as ReadonlyArray<string>));
         for (const entry of versionEntries) {
-          if (entry !== staged.manifest.version) {
+          if (entry !== finalManifest.version && entry !== CUSTOMIZATIONS_TRACKER_FILENAME) {
             yield* fs
               .remove(path.join(extIdDir, entry), { recursive: true })
               .pipe(Effect.orElseSucceed(() => undefined));
@@ -2071,6 +2198,45 @@ const make = Effect.gen(function* () {
           filesEdited.length === 1
             ? `Edit ${filesEdited[0]}`
             : `Edit ${filesEdited.length} files (${filesEdited.slice(0, 3).join(", ")}${filesEdited.length > 3 ? ", …" : ""})`;
+        const trackerPath = path.join(
+          extensionsRootDir,
+          existing.manifest.id,
+          CUSTOMIZATIONS_TRACKER_FILENAME,
+        );
+        yield* Effect.gen(function* () {
+          const prevRaw = yield* fs
+            .readFileString(trackerPath)
+            .pipe(Effect.orElseSucceed(() => ""));
+          const prevDecoded = prevRaw.trim()
+            ? yield* decodeCustomizationsTracker(prevRaw).pipe(Effect.option)
+            : Option.none();
+          const prevPaths: ReadonlyArray<string> = Option.isSome(prevDecoded)
+            ? prevDecoded.value.customizedPaths
+            : [];
+          const prevHashes: Record<string, string> = Option.isSome(prevDecoded)
+            ? { ...prevDecoded.value.baseHashes }
+            : {};
+          const pathSet = new Set(prevPaths);
+          for (const relPath of filesEdited) {
+            pathSet.add(relPath);
+            if (!(relPath in prevHashes)) {
+              const preFile = path.join(extDir, relPath);
+              const preExists = yield* fs.exists(preFile).pipe(Effect.orElseSucceed(() => false));
+              if (preExists) {
+                const preBytes = yield* fs.readFile(preFile);
+                prevHashes[relPath] = yield* Effect.promise(() => sha256HexOfBytes(preBytes));
+              } else {
+                prevHashes[relPath] = "__new__";
+              }
+            }
+          }
+          const encodedTracker = yield* encodeCustomizationsTracker({
+            customizedPaths: Array.from(pathSet),
+            baseHashes: prevHashes,
+          });
+          yield* fs.writeFileString(trackerPath, encodedTracker);
+        }).pipe(Effect.orElseSucceed(() => undefined));
+
         const snapshotId = yield* saveSnapshotInternal(
           existing,
           extDir,

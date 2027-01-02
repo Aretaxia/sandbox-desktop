@@ -7,7 +7,7 @@ import {
   ExtensionOperationError,
   type ExtensionSource,
   SANDBOX_EXTENSION_SDK_VERSION,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/extensions";
 import * as Clock from "effect/Clock";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
@@ -16,13 +16,14 @@ import * as Option from "effect/Option";
 import * as Path from "effect/Path";
 import * as Result from "effect/Result";
 import * as Schema from "effect/Schema";
-import { HttpClient, HttpClientRequest } from "effect/http";
+import * as HttpClient from "effect/http/HttpClient";
+import * as HttpClientRequest from "effect/http/HttpClientRequest";
 import * as NodeURL from "node:url";
 
 export const DEFAULT_SANDBOX_CATALOG_URL =
   "https://raw.githubusercontent.com/Aretaxia/sandbox-apps/catalog-dist/catalog.json";
 
-const CATALOG_CACHE_TTL_MS = 5 * 60 * 1000;
+const CATALOG_CACHE_TTL_MS = 60 * 1000;
 const CATALOG_FETCH_TIMEOUT_MS = 5_000;
 const MAX_CATALOG_BYTES = 2 * 1024 * 1024;
 const CATALOG_CACHE_FILENAME = "extension-catalog-cache.json";
