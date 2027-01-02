@@ -12,6 +12,7 @@ import { T, useGT, useMessages } from "gt-react";
 import {
   ArrowLeftIcon,
   ArrowRightIcon,
+  LayersIcon,
   Loader2Icon,
   Maximize2Icon,
   PanelRightIcon,
@@ -37,6 +38,11 @@ import {
 import { previewRuntimeTabId } from "../browser/previewRuntimeTabId";
 import { getSearchEngineBrandLabel } from "../browser/searchEngineLabels";
 import { isCommandPaletteOpen } from "../commandPaletteBus";
+import {
+  isWorkspaceModeEnabled,
+  requestWorkspaceModeWithHandoff,
+  useExtensionsRegistryState,
+} from "../extensions/extensionRuntime";
 import { getClientSettings, useClientSettings } from "../hooks/useSettings";
 import { cn, isMacPlatform } from "../lib/utils";
 import { isModelPickerOpen } from "../modelPickerVisibility";
@@ -49,6 +55,7 @@ import {
   unpinWebAppFromActiveSpace,
   useSpacesStore,
 } from "../spacesStore";
+import { readProjects } from "../state/entities";
 import { usePrimaryEnvironmentId } from "../state/environments";
 import { previewEnvironment } from "../state/preview";
 import { primaryEnvironmentIdAtom } from "../state/primaryEnvironment";
@@ -82,6 +89,24 @@ import { toastManager } from "./ui/toast";
 export const WORKSPACE_BROWSER_THREAD_ID = ThreadId.make("workspace-browser");
 
 const NOOP = () => {};
+
+function isLocalPreviewUrl(rawUrl: string): boolean {
+  const trimmed = rawUrl.trim();
+  if (!trimmed) return false;
+  try {
+    const parsed = new URL(/^https?:\/\//i.test(trimmed) ? trimmed : `http://${trimmed}`);
+    const host = parsed.hostname.toLowerCase();
+    return (
+      host === "localhost" ||
+      host === "127.0.0.1" ||
+      host === "::1" ||
+      host === "[::1]" ||
+      host.endsWith(".local")
+    );
+  } catch {
+    return false;
+  }
+}
 
 function formatCompactAddress(rawUrl: string): string {
   const trimmed = rawUrl.trim();
@@ -409,6 +434,8 @@ function WorkspaceBrowserTopBar({
   const gt = useGT();
   const activeSpace = useSpacesStore(getActiveSpace);
   const workspaceTabs = useWorkspaceTabsStore((state) => state.tabs);
+  const { installed } = useExtensionsRegistryState();
+  const { projectServers } = useProjectDevServers();
   const browserTabs = workspaceTabs.filter((entry) => entry.kind === "browser");
   const displayUrl = chrome?.url || liveUrl || tab.url || "";
   const [draft, setDraft] = useState(displayUrl);
@@ -416,6 +443,32 @@ function WorkspaceBrowserTopBar({
   const [editingActiveTab, setEditingActiveTab] = useState(false);
 
   const isMac = isMacPlatform(navigator.platform);
+  const canOpenLiveUi =
+    isLocalPreviewUrl(displayUrl) &&
+    isWorkspaceModeEnabled("design") &&
+    installed.some((ext) => ext.manifest.id === "sandbox.design" && ext.enabled);
+
+  const handleOpenInLiveUi = () => {
+    if (!displayUrl.trim()) return;
+    let matchedWorkspaceRoot: string | undefined;
+    try {
+      const targetPort = Number(new URL(displayUrl).port || 0);
+      if (targetPort > 0) {
+        const matchedServer = projectServers.find((server) => server.port === targetPort);
+        if (matchedServer) {
+          matchedWorkspaceRoot = readProjects().find(
+            (project) => project.id === matchedServer.projectId,
+          )?.workspaceRoot;
+        }
+      }
+    } catch {
+      // Ignore invalid URL parse
+    }
+    requestWorkspaceModeWithHandoff("design", {
+      url: displayUrl,
+      ...(matchedWorkspaceRoot ? { workspaceRoot: matchedWorkspaceRoot } : {}),
+    });
+  };
   const currentWebAppId = displayUrl.trim() ? deriveWebAppId(displayUrl) : null;
   const isPinned =
     currentWebAppId !== null &&
@@ -804,6 +857,24 @@ function WorkspaceBrowserTopBar({
         ) : null}
 
         <div className="flex shrink-0 items-center gap-0.5 [-webkit-app-region:no-drag]">
+          {canOpenLiveUi ? (
+            <SharedTooltipTrigger
+              render={
+                <Button
+                  type="button"
+                  size="xs"
+                  variant="ghost"
+                  aria-label={gt`Edit this local preview in LiveUI`}
+                  onClick={handleOpenInLiveUi}
+                />
+              }
+              label={gt`Edit this page visually in LiveUI`}
+              side="bottom"
+            >
+              <LayersIcon className="size-3.5" />
+              <T>LiveUI</T>
+            </SharedTooltipTrigger>
+          ) : null}
           {displayUrl.trim() ? (
             <SharedTooltipTrigger
               render={

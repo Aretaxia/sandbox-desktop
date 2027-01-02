@@ -1,7 +1,14 @@
 import type { EnvironmentId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import type { InstalledExtension } from "@t3tools/contracts/extensions";
 import { T, useGT } from "gt-react";
-import { MessageSquareIcon, RotateCcwIcon, SendIcon, XIcon } from "lucide-react";
+import {
+  HistoryIcon,
+  MessageSquareIcon,
+  PlusIcon,
+  RotateCcwIcon,
+  SendIcon,
+  XIcon,
+} from "lucide-react";
 import { type FormEvent, type KeyboardEvent, useEffect, useRef, useState } from "react";
 
 import { useComposerDraftStore } from "../composerDraftStore";
@@ -9,6 +16,9 @@ import {
   customizeExtensionFromHost,
   listAgentModelsFromHost,
   rollbackExtensionFromHost,
+  selectAppSideChatThread,
+  startNewAppSideChat,
+  useAppSideChatHistory,
   type AppCustomizationSession,
   type SandboxAgentModelOption,
 } from "../extensions/extensionRuntime";
@@ -16,6 +26,7 @@ import { readThreadShells } from "../state/entities";
 import { usePrimaryEnvironmentId } from "../state/environments";
 import ChatView from "./ChatView";
 import { Button } from "./ui/button";
+import { Menu, MenuItem, MenuPopup, MenuTrigger } from "./ui/menu";
 import { SharedTooltipTrigger } from "./ui/shared-tooltip";
 import { toastManager } from "./ui/toast";
 
@@ -25,6 +36,13 @@ function getStarterPrompts(extensionId: string, appLabel: string): ReadonlyArray
       "Add a subtle 500-word goal progress bar at the bottom",
       "Give the writing page a warmer sepia paper feel",
       "Reflect on my current draft and suggest 2 sharper angles",
+    ];
+  }
+  if (extensionId === "sandbox.design") {
+    return [
+      "Add a wireframe outline toggle button to the LiveUI toolbar",
+      "Add a quick padding & spacing preset bar to the inspector",
+      "Add a contrast check badge for the selected text element",
     ];
   }
   if (extensionId.includes("designer")) {
@@ -106,6 +124,7 @@ export function AppSideChatPanel({
   const [models, setModels] = useState<ReadonlyArray<SandboxAgentModelOption>>([]);
   const [selectedModelKey, setSelectedModelKey] = useState<string>("");
   const textareaRef = useRef<HTMLTextAreaElement | null>(null);
+  const history = useAppSideChatHistory(session.extensionId);
 
   const hasLiveThread = Boolean(session.environmentId && session.threadId);
   const starterPrompts = getStarterPrompts(session.extensionId, session.appLabel);
@@ -202,6 +221,70 @@ export function AppSideChatPanel({
           </span>
         </div>
         <div className="flex shrink-0 items-center gap-1">
+          {history.length > 0 ? (
+            <Menu>
+              <SharedTooltipTrigger
+                label={gt`${{ app: session.appLabel }} chat history`}
+                side="bottom"
+                render={
+                  <MenuTrigger
+                    render={
+                      <Button
+                        type="button"
+                        size="icon-xs"
+                        variant="ghost"
+                        aria-label={gt`${{ app: session.appLabel }} chat history`}
+                      >
+                        <HistoryIcon className="size-3.5" />
+                      </Button>
+                    }
+                  />
+                }
+              />
+              <MenuPopup align="end" className="w-64">
+                {history.map((item) => {
+                  const isCurrent =
+                    item.environmentId === session.environmentId &&
+                    item.threadId === session.threadId;
+                  return (
+                    <MenuItem
+                      key={`${item.environmentId}:${item.threadId}`}
+                      onClick={() =>
+                        selectAppSideChatThread(session.extensionId, session.appLabel, item)
+                      }
+                    >
+                      <span
+                        className={
+                          isCurrent
+                            ? "min-w-0 flex-1 truncate text-xs font-medium text-foreground"
+                            : "min-w-0 flex-1 truncate text-xs"
+                        }
+                      >
+                        {item.title}
+                      </span>
+                    </MenuItem>
+                  );
+                })}
+              </MenuPopup>
+            </Menu>
+          ) : null}
+          {hasLiveThread ? (
+            <SharedTooltipTrigger
+              render={
+                <Button
+                  type="button"
+                  size="icon-xs"
+                  variant="ghost"
+                  aria-label={gt`New ${{ app: session.appLabel }} side chat`}
+                  onClick={() => startNewAppSideChat(session.extensionId, session.appLabel)}
+                />
+              }
+              label={gt`New side chat`}
+              side="bottom"
+            >
+              <PlusIcon className="size-3.5" />
+            </SharedTooltipTrigger>
+          ) : null}
           {extension ? (
             <SharedTooltipTrigger
               render={

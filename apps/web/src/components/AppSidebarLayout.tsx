@@ -11,7 +11,6 @@ import {
   type ReactNode,
 } from "react";
 import { useLocation, useMatches, useRouter, type AnyRouter } from "@tanstack/react-router";
-import { CompassIcon, HomeIcon, LayersIcon, MessageSquareIcon } from "lucide-react";
 
 import { moveWorkspaceFocus, workspaceAreaProps } from "../lib/workspaceFocus";
 import { isCommandPaletteOpen } from "../commandPaletteBus";
@@ -46,7 +45,6 @@ import {
 } from "../panelAnimations";
 import { BackgroundThreadAnnouncer } from "./BackgroundThreadAnnouncer";
 import { HistorySwipeNavigation } from "./HistorySwipeNavigation";
-import { ExtensionSlot, useExtensionSlotEntries } from "../extensions/ExtensionSlot";
 import { useStandaloneAppTarget } from "../extensions/standaloneApp";
 import {
   getHostHook,
@@ -57,7 +55,7 @@ import {
 } from "../extensions/extensionRuntime";
 import { RecentThreadSwitcher } from "./recentThreads/RecentThreadSwitcher";
 import ThreadSidebar from "./Sidebar";
-import { BUILTIN_SPACE_ROOM_IDS, BuiltinSpaceRoomsHost } from "./spaces/builtinSpaceRooms";
+import { BuiltinSpaceRoomsHost } from "./spaces/builtinSpaceRooms";
 import { CustomizeSpaceDialogHost } from "./sidebar/CustomizeSpaceDialog";
 import { SidebarBrandWidthProbe } from "./sidebar/SidebarChrome";
 import { SidebarSpaceSwitcher } from "./sidebar/SidebarSpaceSwitcher";
@@ -630,17 +628,11 @@ export function AppSidebarLayout({
       unsubscribeMenu?.();
     };
   }, [activeBrowserTabId]);
-  const [peekSidebarMode, setPeekSidebarMode] = useState<string | null>(null);
-  const sidebarPeekNav = peekSidebarMode === workspaceMode;
   const standaloneTarget = useStandaloneAppTarget();
   const designMode = workspaceMode === "design";
   const { installed: installedExtensions } = useExtensionsRegistryState();
   const activeSpace = useSpacesStore(getActiveSpace);
   const activeSpaceLayout = resolveSpaceLayout(activeSpace);
-  const sidebarSlots = useExtensionSlotEntries("sidebar", workspaceMode);
-  const isBuiltinSpaceRoom = BUILTIN_SPACE_ROOM_IDS.has(workspaceMode);
-  const hasExtensionSidebar =
-    workspaceMode !== "code" && !isBuiltinSpaceRoom && sidebarSlots.length > 0;
   const activeModeExtension =
     workspaceMode !== "code"
       ? installedExtensions.find((ext) =>
@@ -823,7 +815,7 @@ export function AppSidebarLayout({
   return (
     <PanelAnimationSuppressionProvider value={panelAnimationsSuppressed}>
       <SidebarProvider
-        autoHide={designMode || hasExtensionSidebar || isImmersiveMode}
+        autoHide={designMode || isImmersiveMode}
         className="h-dvh! min-h-0!"
         data-panel-animations={routePanelAnimationsActive ? "true" : "false"}
         data-window-fullscreen={isWindowFullscreen ? "" : undefined}
@@ -852,78 +844,9 @@ export function AppSidebarLayout({
               }}
               style={windowControlsInsetStyle}
             >
-              {hasExtensionSidebar ? (
-                <div className="flex min-h-0 flex-1 flex-col">
-                  <div
-                    className="flex h-[var(--workspace-topbar-height)] shrink-0 items-center gap-1 border-b border-border/50 pr-2 text-2xs"
-                    style={{ paddingLeft: "var(--workspace-titlebar-content-left)" }}
-                  >
-                    <button
-                      type="button"
-                      onClick={() => {
-                        setWorkspaceMode("code");
-                        void router.navigate({ to: "/" });
-                      }}
-                      className="inline-flex cursor-pointer items-center gap-1 rounded px-1.5 py-1 text-muted-foreground transition-colors hover:bg-accent/60 hover:text-foreground"
-                    >
-                      <HomeIcon className="size-3" />
-                      <span>{gt`Home`}</span>
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() =>
-                        setPeekSidebarMode((prev) =>
-                          prev === workspaceMode ? null : workspaceMode,
-                        )
-                      }
-                      className={cn(
-                        "inline-flex cursor-pointer items-center gap-1 rounded px-1.5 py-1 transition-colors",
-                        sidebarPeekNav
-                          ? "bg-accent text-foreground"
-                          : "text-muted-foreground hover:bg-accent/60 hover:text-foreground",
-                      )}
-                    >
-                      {sidebarPeekNav ? (
-                        <>
-                          <LayersIcon className="size-3" />
-                          <span>{gt`App Panel`}</span>
-                        </>
-                      ) : (
-                        <>
-                          <MessageSquareIcon className="size-3" />
-                          <span>{gt`Chats & Apps`}</span>
-                        </>
-                      )}
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => {
-                        setWorkspaceMode("code");
-                        void router.navigate({ to: "/discover" });
-                      }}
-                      className="ml-auto inline-flex cursor-pointer items-center gap-1 rounded px-1.5 py-1 text-muted-foreground transition-colors hover:bg-accent/60 hover:text-foreground"
-                      aria-label={gt`Discover Apps`}
-                    >
-                      <CompassIcon className="size-3" />
-                    </button>
-                  </div>
-                  <div className="min-h-0 flex-1 overflow-hidden [&>*]:h-full! [&>*]:min-h-0!">
-                    {sidebarPeekNav ? (
-                      <ThreadSidebar routeReveal={sidebarRouteReveal} />
-                    ) : (
-                      <ExtensionSlot
-                        kind="sidebar"
-                        slotId={workspaceMode}
-                        fallback={<ThreadSidebar routeReveal={sidebarRouteReveal} />}
-                      />
-                    )}
-                  </div>
-                </div>
-              ) : (
-                <div className="flex min-h-0 flex-1 flex-col overflow-hidden">
-                  <ThreadSidebar routeReveal={sidebarRouteReveal} />
-                </div>
-              )}
+              <div className="flex min-h-0 flex-1 flex-col overflow-hidden">
+                <ThreadSidebar routeReveal={sidebarRouteReveal} />
+              </div>
               <SidebarSpaceSwitcher />
               <SidebarRail onDoubleClick={resetSidebarWidth} />
             </Sidebar>

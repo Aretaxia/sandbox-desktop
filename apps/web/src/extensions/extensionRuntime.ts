@@ -699,19 +699,166 @@ export function listAgentModelsFromHost(): Promise<ReadonlyArray<SandboxAgentMod
   return hostListAgentModelsImpl();
 }
 
+export interface AppSideChatThreadRecord {
+  readonly extensionId: string;
+  readonly environmentId: string;
+  readonly threadId: string;
+  readonly title: string;
+  readonly updatedAt: number;
+}
+
+const APP_SIDE_CHAT_HISTORY_STORAGE_KEY = "t3.sandbox.appSideChatHistory.v1";
+const EMPTY_APP_SIDE_CHAT_HISTORY: ReadonlyArray<AppSideChatThreadRecord> = [];
+const EMPTY_APP_SIDE_CHAT_HISTORY_MAP: Readonly<
+  Record<string, ReadonlyArray<AppSideChatThreadRecord>>
+> = {};
+const appSideChatHistoryListeners = new Set<() => void>();
+let appSideChatHistorySnapshot: Readonly<
+  Record<string, ReadonlyArray<AppSideChatThreadRecord>>
+> | null = null;
+
+function readAppSideChatHistoryMap(): Readonly<
+  Record<string, ReadonlyArray<AppSideChatThreadRecord>>
+> {
+  if (appSideChatHistorySnapshot !== null) {
+    return appSideChatHistorySnapshot;
+  }
+  if (typeof window === "undefined") {
+    appSideChatHistorySnapshot = {};
+    return appSideChatHistorySnapshot;
+  }
+  try {
+    const raw = window.localStorage.getItem(APP_SIDE_CHAT_HISTORY_STORAGE_KEY);
+    if (!raw) {
+      appSideChatHistorySnapshot = {};
+      return appSideChatHistorySnapshot;
+    }
+    const parsed: unknown = JSON.parse(raw);
+    if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
+      appSideChatHistorySnapshot = {};
+      return appSideChatHistorySnapshot;
+    }
+    const result: Record<string, ReadonlyArray<AppSideChatThreadRecord>> = {};
+    for (const [extId, list] of Object.entries(parsed as Record<string, unknown>)) {
+      if (!Array.isArray(list)) continue;
+      const valid = list.filter(
+        (item): item is AppSideChatThreadRecord =>
+          Boolean(item) &&
+          typeof item === "object" &&
+          typeof (item as AppSideChatThreadRecord).extensionId === "string" &&
+          typeof (item as AppSideChatThreadRecord).environmentId === "string" &&
+          typeof (item as AppSideChatThreadRecord).threadId === "string" &&
+          typeof (item as AppSideChatThreadRecord).title === "string" &&
+          typeof (item as AppSideChatThreadRecord).updatedAt === "number",
+      );
+      if (valid.length > 0) {
+        result[extId] = valid;
+      }
+    }
+    appSideChatHistorySnapshot = result;
+  } catch {
+    appSideChatHistorySnapshot = {};
+  }
+  return appSideChatHistorySnapshot;
+}
+
+function persistAppSideChatHistoryMap(
+  next: Readonly<Record<string, ReadonlyArray<AppSideChatThreadRecord>>>,
+): void {
+  appSideChatHistorySnapshot = next;
+  if (typeof window !== "undefined") {
+    try {
+      window.localStorage.setItem(APP_SIDE_CHAT_HISTORY_STORAGE_KEY, JSON.stringify(next));
+    } catch {
+      // Ignore storage quota or private-mode failures.
+    }
+  }
+  for (const listener of appSideChatHistoryListeners) {
+    listener();
+  }
+}
+
+export function recordAppSideChatThread(record: AppSideChatThreadRecord): void {
+  const map = readAppSideChatHistoryMap();
+  const existing = map[record.extensionId] ?? [];
+  const filtered = existing.filter(
+    (entry) =>
+      !(entry.environmentId === record.environmentId && entry.threadId === record.threadId),
+  );
+  const nextList = [record, ...filtered].slice(0, 25);
+  persistAppSideChatHistoryMap({
+    ...map,
+    [record.extensionId]: nextList,
+  });
+}
+
+export function useAppSideChatHistory(
+  extensionId: string | undefined,
+): ReadonlyArray<AppSideChatThreadRecord> {
+  const map = useSyncExternalStore(
+    (listener) => {
+      appSideChatHistoryListeners.add(listener);
+      return () => {
+        appSideChatHistoryListeners.delete(listener);
+      };
+    },
+    readAppSideChatHistoryMap,
+    () => EMPTY_APP_SIDE_CHAT_HISTORY_MAP,
+  );
+  if (!extensionId) return EMPTY_APP_SIDE_CHAT_HISTORY;
+  return map[extensionId] ?? EMPTY_APP_SIDE_CHAT_HISTORY;
+}
+
+export function selectAppSideChatThread(
+  extensionId: string,
+  appLabel: string,
+  record: AppSideChatThreadRecord,
+): void {
+  const next = new Map(activeCustomizations);
+  next.set(extensionId, {
+    extensionId,
+    appLabel,
+    environmentId: record.environmentId,
+    threadId: record.threadId,
+    request: record.title,
+    startedAt: record.updatedAt,
+    panelOpen: true,
+    dismissedOverlay: true,
+  });
+  activeCustomizations = next;
+  notifyCustomizationListeners();
+}
+
+export function startNewAppSideChat(extensionId: string, appLabel: string): void {
+  const next = new Map(activeCustomizations);
+  next.set(extensionId, {
+    extensionId,
+    appLabel,
+    environmentId: "",
+    threadId: "",
+    request: "",
+    startedAt: Date.now(),
+    panelOpen: true,
+    dismissedOverlay: true,
+  });
+  activeCustomizations = next;
+  notifyCustomizationListeners();
+}
+
 export function openAppSideChat(extensionId: string, appLabel: string): void {
   const existing = activeCustomizations.get(extensionId);
   const next = new Map(activeCustomizations);
   if (existing) {
     next.set(extensionId, { ...existing, appLabel, panelOpen: true, dismissedOverlay: true });
   } else {
+    const latest = readAppSideChatHistoryMap()[extensionId]?.[0];
     next.set(extensionId, {
       extensionId,
       appLabel,
-      environmentId: "",
-      threadId: "",
-      request: "",
-      startedAt: Date.now(),
+      environmentId: latest?.environmentId ?? "",
+      threadId: latest?.threadId ?? "",
+      request: latest?.title ?? "",
+      startedAt: latest?.updatedAt ?? Date.now(),
       panelOpen: true,
       dismissedOverlay: true,
     });
@@ -1129,6 +1276,16 @@ export function isWorkspaceModeEnabled(mode: WorkspaceModeId): boolean {
         ext.manifest.slots.some((slot) => slot.kind === "workspace-mode" && slot.id === mode),
     )
   );
+}
+
+export function requestWorkspaceModeWithHandoff(
+  mode: WorkspaceModeId,
+  handoffPayload?: unknown,
+): void {
+  if (handoffPayload !== undefined) {
+    modeHandoffs.set(mode, handoffPayload);
+  }
+  setWorkspaceMode(mode);
 }
 
 export function setWorkspaceMode(mode: WorkspaceModeId): void {

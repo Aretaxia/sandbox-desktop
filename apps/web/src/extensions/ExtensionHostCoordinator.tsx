@@ -57,6 +57,7 @@ import {
   invokeAppAction,
   isWorkspaceModeEnabled,
   listRegisteredAppActions,
+  recordAppSideChatThread,
   registerExtensionAppAction,
   setAppCustomizationSession,
   setExtensionActivationError,
@@ -620,6 +621,8 @@ export function ExtensionHostCoordinator() {
           targetThreadId = newThreadId();
         }
 
+        hideAppThreadInSidebar(targetEnvironmentId, targetThreadId);
+
         const turnResult = await startThreadTurnCmd({
           environmentId: targetEnvironmentId,
           input: {
@@ -645,13 +648,22 @@ export function ExtensionHostCoordinator() {
           );
         }
 
+        const now = Date.now();
+        recordAppSideChatThread({
+          extensionId,
+          environmentId: targetEnvironmentId,
+          threadId: targetThreadId,
+          title: request.trim().slice(0, 72) || appLabel,
+          updatedAt: now,
+        });
+
         setAppCustomizationSession({
           extensionId,
           appLabel,
           environmentId: targetEnvironmentId,
           threadId: targetThreadId,
           request,
-          startedAt: Date.now(),
+          startedAt: now,
           panelOpen: true,
           dismissedOverlay: true,
         });
