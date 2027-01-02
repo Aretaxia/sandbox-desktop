@@ -8,11 +8,13 @@ import * as FileSystem from "effect/FileSystem";
 import type * as Path from "effect/Path";
 
 const HOST_EXTERNAL_NAMESPACE = "sandbox-host-external";
+const HOST_EMPTY_CSS_NAMESPACE = "sandbox-host-empty-css";
 const HOST_EXTERNAL_TARGETS = new Set([
   "react",
   "react-dom",
   "react/jsx-runtime",
   "react/jsx-dev-runtime",
+  "lucide-react",
 ]);
 
 function isInsideAsarPath(filePath: string): boolean {
@@ -87,6 +89,9 @@ const ensureUnpackedEsbuildBinary = Effect.fn("ExtensionBundler.ensureUnpackedEs
 );
 
 function hostExternalShimSource(specifier: string): string {
+  if (specifier === "lucide-react") {
+    return "module.exports = globalThis.__SANDBOX_EXTENSION_RUNTIME__.LucideReact;";
+  }
   if (specifier === "react/jsx-runtime" || specifier === "react/jsx-dev-runtime") {
     return [
       "const rt = () => globalThis.__SANDBOX_EXTENSION_RUNTIME__.jsxRuntime;",
@@ -160,13 +165,26 @@ function sandboxHostExternalsPlugin(): Esbuild.Plugin {
   return {
     name: "sandbox-extension-host-externals",
     setup(build) {
-      build.onResolve({ filter: /^react(-dom)?(\/jsx(-dev)?-runtime)?$/ }, (args) => {
-        if (!HOST_EXTERNAL_TARGETS.has(args.path)) return null;
-        return { path: args.path, namespace: HOST_EXTERNAL_NAMESPACE };
-      });
+      build.onResolve(
+        { filter: /^(?:react(?:-dom)?(?:\/jsx(?:-dev)?-runtime)?|lucide-react)$/ },
+        (args) => {
+          if (!HOST_EXTERNAL_TARGETS.has(args.path)) return null;
+          return { path: args.path, namespace: HOST_EXTERNAL_NAMESPACE };
+        },
+      );
       build.onLoad({ filter: /.*/, namespace: HOST_EXTERNAL_NAMESPACE }, (args) => ({
         contents: hostExternalShimSource(args.path),
         loader: "js",
+      }));
+      // Host web bundle already provides Tailwind v4 theme + utilities; avoid failing
+      // live esbuild recompiles when an extension's CSS has `@import "tailwindcss/..."`.
+      build.onResolve({ filter: /^tailwindcss(?:\/.*)?$/ }, (args) => ({
+        path: args.path,
+        namespace: HOST_EMPTY_CSS_NAMESPACE,
+      }));
+      build.onLoad({ filter: /.*/, namespace: HOST_EMPTY_CSS_NAMESPACE }, () => ({
+        contents: "",
+        loader: "css",
       }));
     },
   };

@@ -5,6 +5,8 @@ import {
   type ExtensionSlotKind,
   type InstalledExtension,
 } from "@t3tools/contracts/extensions";
+// oxlint-disable-next-line no-restricted-imports -- exposes full lucide-react icon namespace to sandboxed extensions via host runtime
+import * as LucideReact from "lucide-react";
 import * as React from "react";
 import * as ReactDOM from "react-dom";
 import * as ReactJSXRuntime from "react/jsx-runtime";
@@ -317,6 +319,7 @@ export interface ExtensionRuntimeBridge {
   readonly React: typeof React;
   readonly ReactDOM: typeof ReactDOM;
   readonly jsxRuntime: typeof ReactJSXRuntime;
+  readonly LucideReact: typeof LucideReact;
   readonly registerInlineModule?: (moduleKey: string, mod: SandboxExtensionModule) => void;
 }
 
@@ -940,6 +943,7 @@ export function installExtensionRuntimeGlobal(): ExtensionRuntimeBridge {
     React,
     ReactDOM,
     jsxRuntime: ReactJSXRuntime,
+    LucideReact,
     registerInlineModule: (moduleKey, mod) => {
       const resolver = inlineModuleResolvers.get(moduleKey);
       if (resolver) {
