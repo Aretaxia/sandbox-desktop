@@ -1254,25 +1254,33 @@ export function SidebarSpaceSwitcher() {
                     onClick={() => handleSwitchSpace(space.id)}
                     onDoubleClick={() => openEditSpaceDialog(space.id)}
                     onContextMenu={(event) => handleBubbleContextMenu(space.id, event)}
-                    className="group/space-dot relative inline-flex h-6 shrink-0 cursor-pointer items-center justify-center rounded-full px-1 transition-colors hover:bg-accent/50"
+                    className={cn(
+                      "group/space-dot relative inline-flex h-6 shrink-0 cursor-pointer items-center justify-center rounded-full transition-all",
+                      isActive
+                        ? "gap-1.5 bg-accent/80 px-2 text-2xs font-medium text-sidebar-foreground ring-1 ring-inset ring-sidebar-border/60"
+                        : "px-1.5 hover:bg-accent/50",
+                    )}
                   >
                     <span
                       aria-hidden
                       className={cn(
-                        "block rounded-full transition-all",
+                        "block shrink-0 rounded-full transition-all",
                         isActive
-                          ? "h-2 w-4.5 bg-sidebar-foreground"
+                          ? "size-2 bg-sidebar-foreground"
                           : "size-2 bg-sidebar-muted-foreground/45 group-hover/space-dot:bg-sidebar-foreground/80",
                       )}
                       style={
                         space.accentColor
                           ? {
                               backgroundColor: space.accentColor,
-                              opacity: isActive ? 1 : 0.6,
+                              opacity: isActive ? 1 : 0.65,
                             }
                           : undefined
                       }
                     />
+                    {isActive ? (
+                      <span className="max-w-24 truncate leading-none">{space.name}</span>
+                    ) : null}
                     {status?.dotClass ? (
                       <span
                         aria-hidden

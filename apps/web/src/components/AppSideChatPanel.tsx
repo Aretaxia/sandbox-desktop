@@ -2,6 +2,7 @@ import type { EnvironmentId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import type { InstalledExtension } from "@t3tools/contracts/extensions";
 import { T, useGT } from "gt-react";
 import {
+  DownloadIcon,
   HistoryIcon,
   MessageSquareIcon,
   PlusIcon,
@@ -24,6 +25,8 @@ import {
 } from "../extensions/extensionRuntime";
 import { readThreadShells } from "../state/entities";
 import { usePrimaryEnvironmentId } from "../state/environments";
+import { serverEnvironment } from "../state/server";
+import { useAtomCommand } from "../state/use-atom-command";
 import ChatView from "./ChatView";
 import { Button } from "./ui/button";
 import { Menu, MenuItem, MenuPopup, MenuTrigger } from "./ui/menu";
@@ -125,6 +128,47 @@ export function AppSideChatPanel({
   const [selectedModelKey, setSelectedModelKey] = useState<string>("");
   const textareaRef = useRef<HTMLTextAreaElement | null>(null);
   const history = useAppSideChatHistory(session.extensionId);
+  const exportSourceCmd = useAtomCommand(serverEnvironment.exportExtensionSource, {
+    reportFailure: false,
+  });
+
+  const handleExportCustomVersion = async () => {
+    if (!extension || !primaryEnvironmentId) return;
+    const exported = await exportSourceCmd({
+      environmentId: primaryEnvironmentId,
+      input: { id: extension.manifest.id },
+    });
+    if (exported._tag !== "Success" || exported.value.files.length === 0) {
+      toastManager.add({
+        type: "error",
+        title: gt`Could not export ${{ app: session.appLabel }}`,
+        description: gt`No editable source files were found to export.`,
+      });
+      return;
+    }
+    const bundle = {
+      schemaVersion: 1,
+      id: extension.manifest.id,
+      name: extension.manifest.name,
+      version: extension.manifest.version,
+      exportedAt: new Date().toISOString(),
+      files: exported.value.files,
+    };
+    const blob = new Blob([JSON.stringify(bundle, null, 2)], { type: "application/json" });
+    const url = URL.createObjectURL(blob);
+    const link = document.createElement("a");
+    link.href = url;
+    link.download = `${extension.manifest.id}-v${extension.manifest.version}.sandbox-app.json`;
+    document.body.appendChild(link);
+    link.click();
+    link.remove();
+    URL.revokeObjectURL(url);
+    toastManager.add({
+      type: "success",
+      title: gt`Exported ${{ app: session.appLabel }}`,
+      description: gt`Saved ${{ count: String(exported.value.files.length) }} source files.`,
+    });
+  };
 
   const hasLiveThread = Boolean(session.environmentId && session.threadId);
   const starterPrompts = getStarterPrompts(session.extensionId, session.appLabel);
@@ -324,6 +368,12 @@ export function AppSideChatPanel({
                   <HistoryIcon className="size-3.5" />
                   <span>
                     <T>Re-apply after update</T>
+                  </span>
+                </MenuItem>
+                <MenuItem onClick={() => void handleExportCustomVersion()}>
+                  <DownloadIcon className="size-3.5" />
+                  <span>
+                    <T>Export my version</T>
                   </span>
                 </MenuItem>
               </MenuPopup>

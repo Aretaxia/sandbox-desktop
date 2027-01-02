@@ -172,7 +172,9 @@ export async function activateInstalledExtension(
         const cssText = await cssRes.text();
         styleEl = document.createElement("style");
         styleEl.dataset.sandboxExtensionCss = manifest.id;
-        styleEl.textContent = cssText;
+        // Declare the host's exact CSS cascade layer order first so extension CSS
+        // inserted before index.css never flips @layer base above @layer utilities.
+        styleEl.textContent = `@layer properties, theme, base, clerk, components, utilities;\n${cssText}`;
         // Insert before host stylesheets so extension Tailwind @layer utilities
         // never override host responsive/container-query utilities (e.g. Settings).
         const firstHostStyle = document.head.querySelector(

@@ -87,26 +87,31 @@ export function AppCanvasControls({
       data-sandbox-app-controls=""
       className="pointer-events-none absolute right-3 top-3 z-20 flex items-center [-webkit-app-region:no-drag]"
     >
-      <div className="pointer-events-auto flex items-center gap-0.5 rounded-full border border-border/75 bg-background/85 px-1.5 py-0.5 shadow-xs backdrop-blur-md">
+      <div className="pointer-events-auto flex h-8 items-center gap-0.5 rounded-full border border-border/75 bg-background/90 px-1.5 shadow-sm backdrop-blur-md">
         {leadingControls}
         {extension ? (
-          <SharedTooltipTrigger
-            render={
-              <Button
-                type="button"
-                size="xs"
-                variant={chatPanelOpen ? "secondary" : "ghost"}
-                aria-label={chatPanelOpen ? gt`Hide side chat` : gt`Customize ${{ app: appLabel }}`}
-                aria-pressed={chatPanelOpen}
-                onClick={toggleChatPanel}
-              />
-            }
-            label={chatPanelOpen ? gt`Hide side chat` : gt`Open side chat to use or customize`}
-            side="bottom"
-          >
-            <SlidersHorizontalIcon className="size-3.5" />
-            <T>Customize</T>
-          </SharedTooltipTrigger>
+          <>
+            <SharedTooltipTrigger
+              render={
+                <Button
+                  type="button"
+                  size="xs"
+                  variant={chatPanelOpen ? "secondary" : "ghost"}
+                  aria-label={
+                    chatPanelOpen ? gt`Hide side chat` : gt`Customize ${{ app: appLabel }}`
+                  }
+                  aria-pressed={chatPanelOpen}
+                  onClick={toggleChatPanel}
+                />
+              }
+              label={chatPanelOpen ? gt`Hide side chat` : gt`Open side chat to use or customize`}
+              side="bottom"
+            >
+              <SlidersHorizontalIcon className="size-3.5" />
+              <T>Customize</T>
+            </SharedTooltipTrigger>
+            <span aria-hidden className="mx-0.5 h-3.5 w-px shrink-0 bg-border/70" />
+          </>
         ) : null}
 
         {extension && linkedTargets.length > 0 ? (
