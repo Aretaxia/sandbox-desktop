@@ -381,15 +381,6 @@ function NewBrowserTabStartView({
   );
 }
 
-function normalizeComparisonUrl(url: string): string {
-  const trimmed = url.trim();
-  try {
-    return new URL(trimmed).href;
-  } catch {
-    return trimmed;
-  }
-}
-
 function WorkspaceBrowserTopBar({
   tab,
   mode,
@@ -422,6 +413,7 @@ function WorkspaceBrowserTopBar({
   const displayUrl = chrome?.url || liveUrl || tab.url || "";
   const [draft, setDraft] = useState(displayUrl);
   const [inputFocused, setInputFocused] = useState(false);
+  const [editingActiveTab, setEditingActiveTab] = useState(false);
 
   const isMac = isMacPlatform(navigator.platform);
   const currentWebAppId = displayUrl.trim() ? deriveWebAppId(displayUrl) : null;
@@ -434,6 +426,16 @@ function WorkspaceBrowserTopBar({
   const loading = chrome?.loading ?? false;
   const refreshDisabled = chrome?.refreshDisabled ?? true;
   const inputDisabled = chrome?.inputDisabled ?? false;
+
+  const beginInlineAddressEdit = () => {
+    setDraft(displayUrl);
+    setEditingActiveTab(true);
+    setInputFocused(true);
+    queueMicrotask(() => {
+      addressInputRef.current?.focus();
+      addressInputRef.current?.select();
+    });
+  };
 
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- focuses the full-mode browser address bar on Cmd/Ctrl+L
   useEffect(() => {
@@ -459,11 +461,17 @@ function WorkspaceBrowserTopBar({
       if (!mod || event.altKey || event.shiftKey || event.code !== "KeyL") return;
       event.preventDefault();
       event.stopPropagation();
-      addressInputRef.current?.focus();
+      setDraft(displayUrl);
+      setEditingActiveTab(true);
+      setInputFocused(true);
+      queueMicrotask(() => {
+        addressInputRef.current?.focus();
+        addressInputRef.current?.select();
+      });
     };
     window.addEventListener("keydown", handleKeyDown, true);
     return () => window.removeEventListener("keydown", handleKeyDown, true);
-  }, [addressInputRef, mode]);
+  }, [addressInputRef, displayUrl, mode]);
 
   const handleTogglePin = () => {
     if (!displayUrl.trim() || !currentWebAppId) return;
@@ -493,6 +501,8 @@ function WorkspaceBrowserTopBar({
     const next = draft.trim();
     if (next.length === 0) return;
     onSubmitAddress(next);
+    setEditingActiveTab(false);
+    setInputFocused(false);
     addressInputRef.current?.blur();
   };
 
@@ -588,41 +598,106 @@ function WorkspaceBrowserTopBar({
               >
                 {browserTabs.map((entry) => {
                   const isActive = entry.id === tab.id;
+                  const isEditingThisTab = isActive && editingActiveTab;
                   const entryUrl = isActive ? (liveUrl ?? entry.url) : entry.url;
                   const entryTitle = isActive ? (liveTitle ?? entry.title) : entry.title;
+                  const compactHost = entryUrl ? formatCompactAddress(entryUrl) : "";
                   return (
                     <div
                       key={entry.id}
                       className={cn(
-                        "group/browser-tab relative flex h-7 max-w-[180px] min-w-[96px] shrink-0 items-center rounded-md border transition-colors",
-                        isActive
-                          ? "border-border/80 bg-card text-foreground shadow-2xs"
-                          : "border-transparent text-muted-foreground hover:bg-accent/60 hover:text-foreground",
+                        "group/browser-tab relative flex h-7 shrink-0 items-center rounded-md border transition-[width,max-width,border-color,background-color] duration-150",
+                        isEditingThisTab
+                          ? "w-[320px] max-w-[440px] border-ring/60 bg-background text-foreground shadow-xs lg:w-[380px]"
+                          : isActive
+                            ? "max-w-[240px] min-w-[110px] border-border/80 bg-card text-foreground shadow-2xs hover:border-border hover:bg-card/90"
+                            : "max-w-[180px] min-w-[96px] border-transparent text-muted-foreground hover:bg-accent/60 hover:text-foreground",
                       )}
                     >
-                      <button
-                        type="button"
-                        role="tab"
-                        aria-selected={isActive}
-                        onClick={() => activateWorkspaceTab(entry.id)}
-                        className="flex h-full min-w-0 flex-1 cursor-pointer items-center gap-1.5 pl-2 pr-6 text-left text-xs outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring rounded-md"
-                      >
-                        <SiteFaviconBadge
-                          url={entryUrl}
-                          title={entryTitle}
-                          size="row"
-                          sleeping={entry.sleeping}
-                        />
-                        <span
+                      {isEditingThisTab ? (
+                        <form
+                          onSubmit={submitAddress}
+                          className="flex h-full min-w-0 flex-1 items-center gap-1.5 pl-2 pr-6"
+                        >
+                          <SiteFaviconBadge
+                            url={entryUrl}
+                            title={entryTitle}
+                            size="row"
+                            sleeping={entry.sleeping}
+                          />
+                          <input
+                            ref={addressInputRef}
+                            type="text"
+                            value={draft}
+                            onChange={(event) => setDraft(event.target.value)}
+                            onFocus={() => setInputFocused(true)}
+                            onBlur={() => {
+                              setInputFocused(false);
+                              setEditingActiveTab(false);
+                            }}
+                            onKeyDown={(event) => {
+                              if (event.nativeEvent.isComposing || event.keyCode === 229) {
+                                if (event.key === "Enter") event.preventDefault();
+                                return;
+                              }
+                              if (event.key === "Enter") submitAddress(event);
+                              if (event.key === "Escape") {
+                                event.preventDefault();
+                                setDraft(displayUrl);
+                                setEditingActiveTab(false);
+                                setInputFocused(false);
+                                addressInputRef.current?.blur();
+                              }
+                            }}
+                            placeholder={gt`Search or enter URL`}
+                            aria-label={gt`Search or enter URL`}
+                            data-workspace-focus-default
+                            data-preview-url-input
+                            spellCheck={false}
+                            disabled={inputDisabled}
+                            className="min-w-0 flex-1 bg-transparent text-xs text-foreground outline-none placeholder:text-muted-foreground/70"
+                          />
+                        </form>
+                      ) : (
+                        <button
+                          type="button"
+                          role="tab"
+                          aria-selected={isActive}
+                          onClick={() => {
+                            if (isActive) {
+                              beginInlineAddressEdit();
+                              return;
+                            }
+                            setEditingActiveTab(false);
+                            activateWorkspaceTab(entry.id);
+                          }}
                           className={cn(
-                            "min-w-0 flex-1 truncate",
-                            isActive && "font-medium",
-                            entry.sleeping && "opacity-70",
+                            "flex h-full min-w-0 flex-1 items-center gap-1.5 rounded-md pl-2 pr-6 text-left text-xs outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring",
+                            isActive ? "cursor-text" : "cursor-pointer",
                           )}
                         >
-                          {entryTitle}
-                        </span>
-                      </button>
+                          <SiteFaviconBadge
+                            url={entryUrl}
+                            title={entryTitle}
+                            size="row"
+                            sleeping={entry.sleeping}
+                          />
+                          <span
+                            className={cn(
+                              "min-w-0 flex-1 truncate",
+                              isActive && "font-medium",
+                              entry.sleeping && "opacity-70",
+                            )}
+                          >
+                            {entryTitle}
+                          </span>
+                          {isActive && compactHost && compactHost !== entryTitle.toLowerCase() ? (
+                            <span className="hidden max-w-[110px] shrink-0 truncate text-3xs text-muted-foreground/70 group-hover/browser-tab:inline">
+                              {compactHost}
+                            </span>
+                          ) : null}
+                        </button>
+                      )}
                       <span
                         className={cn(
                           "absolute right-1 top-1/2 -translate-y-1/2 transition-opacity",
@@ -638,8 +713,13 @@ function WorkspaceBrowserTopBar({
                               size="icon-micro"
                               variant="ghost-muted"
                               aria-label={gt`Close ${{ tab: entryTitle }}`}
+                              onMouseDown={(event) => {
+                                // Prevent blur/focus churn before closing the active tab.
+                                event.preventDefault();
+                              }}
                               onClick={(event) => {
                                 event.stopPropagation();
+                                setEditingActiveTab(false);
                                 onCloseTab(entry);
                               }}
                             />
@@ -671,54 +751,49 @@ function WorkspaceBrowserTopBar({
               </div>
             </ScrollArea>
           </div>
-        ) : null}
-
-        <form
-          onSubmit={submitAddress}
-          className={cn(
-            "flex h-7 items-center gap-1.5 rounded-md border px-2 transition-[width,border-color,background-color] duration-150 [-webkit-app-region:no-drag]",
-            inputFocused
-              ? "border-ring/60 bg-background shadow-xs"
-              : "border-border/60 bg-muted/40 hover:border-border hover:bg-muted/60",
-            mode === "full"
-              ? inputFocused
-                ? "w-[320px] max-w-[420px] shrink-0 lg:w-[380px]"
-                : "w-[220px] max-w-[260px] shrink-0 lg:w-[260px] lg:max-w-[300px]"
-              : "min-w-0 flex-1",
-          )}
-        >
-          <input
-            ref={addressInputRef}
-            type="text"
-            value={inputFocused ? draft : formatCompactAddress(displayUrl)}
-            onChange={(event) => setDraft(event.target.value)}
-            onFocus={() => {
-              setDraft(displayUrl);
-              setInputFocused(true);
-              queueMicrotask(() => addressInputRef.current?.select());
-            }}
-            onBlur={() => setInputFocused(false)}
-            onKeyDown={(event) => {
-              if (event.nativeEvent.isComposing || event.keyCode === 229) {
-                if (event.key === "Enter") event.preventDefault();
-                return;
-              }
-              if (event.key === "Enter") submitAddress(event);
-              if (event.key === "Escape") {
-                event.preventDefault();
+        ) : (
+          <form
+            onSubmit={submitAddress}
+            className={cn(
+              "flex h-7 min-w-0 flex-1 items-center gap-1.5 rounded-md border px-2 transition-[border-color,background-color] duration-150 [-webkit-app-region:no-drag]",
+              inputFocused
+                ? "border-ring/60 bg-background shadow-xs"
+                : "border-border/60 bg-muted/40 hover:border-border hover:bg-muted/60",
+            )}
+          >
+            <input
+              ref={addressInputRef}
+              type="text"
+              value={inputFocused ? draft : formatCompactAddress(displayUrl)}
+              onChange={(event) => setDraft(event.target.value)}
+              onFocus={() => {
                 setDraft(displayUrl);
-                addressInputRef.current?.blur();
-              }
-            }}
-            placeholder={gt`Search or enter URL`}
-            aria-label={gt`Search or enter URL`}
-            data-workspace-focus-default
-            data-preview-url-input
-            spellCheck={false}
-            disabled={inputDisabled}
-            className="min-w-0 flex-1 bg-transparent text-xs text-foreground outline-none placeholder:text-muted-foreground/70"
-          />
-        </form>
+                setInputFocused(true);
+                queueMicrotask(() => addressInputRef.current?.select());
+              }}
+              onBlur={() => setInputFocused(false)}
+              onKeyDown={(event) => {
+                if (event.nativeEvent.isComposing || event.keyCode === 229) {
+                  if (event.key === "Enter") event.preventDefault();
+                  return;
+                }
+                if (event.key === "Enter") submitAddress(event);
+                if (event.key === "Escape") {
+                  event.preventDefault();
+                  setDraft(displayUrl);
+                  addressInputRef.current?.blur();
+                }
+              }}
+              placeholder={gt`Search or enter URL`}
+              aria-label={gt`Search or enter URL`}
+              data-workspace-focus-default
+              data-preview-url-input
+              spellCheck={false}
+              disabled={inputDisabled}
+              className="min-w-0 flex-1 bg-transparent text-xs text-foreground outline-none placeholder:text-muted-foreground/70"
+            />
+          </form>
+        )}
 
         {mode === "full" ? (
           <DevServerSwitcherPopover
@@ -898,8 +973,7 @@ function WorkspaceBrowserTabSurface({
   const openPreview = useAtomCommand(previewEnvironment.open, { reportFailure: false });
   const addressInputRef = useRef<HTMLInputElement | null>(null);
   const openedKeyRef = useRef<string | null>(null);
-  const lastLiveUrlRef = useRef<string | null>(null);
-  const lastNavigatedRef = useRef<{ previewTabId: string; url: string } | null>(null);
+  const handledNavigationRequestRef = useRef<number | undefined>(undefined);
   const session = tab.previewTabId ? previewState.sessions[tab.previewTabId] : undefined;
   const desktopOverlay = tab.previewTabId
     ? (previewState.desktopByTabId[tab.previewTabId] ?? null)
@@ -918,9 +992,6 @@ function WorkspaceBrowserTabSurface({
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- syncs live preview session title and URL back into the workspace tab bar
   useEffect(() => {
     if (!liveTitle && !liveUrl) return;
-    if (liveUrl) {
-      lastLiveUrlRef.current = normalizeComparisonUrl(liveUrl);
-    }
     const nextTitle = liveTitle && liveTitle !== tab.title ? liveTitle : undefined;
     const nextUrl = liveUrl && liveUrl !== tab.url ? liveUrl : undefined;
     if (!nextTitle && !nextUrl) return;
@@ -930,22 +1001,18 @@ function WorkspaceBrowserTabSurface({
     });
   }, [liveTitle, liveUrl, tab.id, tab.title, tab.url]);
 
-  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- opens a preview browser session once for an awake workspace browser tab URL, or navigates an existing session on external URL change
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- opens a preview browser session once for an awake workspace browser tab URL, or navigates an existing session only on explicit navigationRequestId
   useEffect(() => {
     if (!tab.url || tab.sleeping) return;
-    const normalizedTabUrl = normalizeComparisonUrl(tab.url);
     if (hasSession && tab.previewTabId) {
-      const normalizedLiveUrl = liveUrl ? normalizeComparisonUrl(liveUrl) : null;
       if (
-        normalizedLiveUrl === normalizedTabUrl ||
-        lastLiveUrlRef.current === normalizedTabUrl ||
-        (lastNavigatedRef.current?.previewTabId === tab.previewTabId &&
-          lastNavigatedRef.current.url === normalizedTabUrl)
+        tab.navigationRequestId === undefined ||
+        handledNavigationRequestRef.current === tab.navigationRequestId
       ) {
         return;
       }
+      handledNavigationRequestRef.current = tab.navigationRequestId;
       if (!previewBridge) return;
-      lastNavigatedRef.current = { previewTabId: tab.previewTabId, url: normalizedTabUrl };
       const runtimeTabId = previewRuntimeTabId(
         threadRef,
         previewState.serverEpoch,
@@ -963,7 +1030,7 @@ function WorkspaceBrowserTabSurface({
       url: tab.url,
     }).then((result) => {
       if (result._tag === "Success") {
-        lastNavigatedRef.current = { previewTabId: result.value.tabId, url: normalizedTabUrl };
+        handledNavigationRequestRef.current = tab.navigationRequestId;
         setBrowserTabPreviewId(tab.id, result.value.tabId);
       } else {
         openedKeyRef.current = null;
@@ -971,10 +1038,10 @@ function WorkspaceBrowserTabSurface({
     });
   }, [
     hasSession,
-    liveUrl,
     openPreview,
     previewState.serverEpoch,
     tab.id,
+    tab.navigationRequestId,
     tab.previewTabId,
     tab.sleeping,
     tab.url,

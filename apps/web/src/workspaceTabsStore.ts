@@ -22,6 +22,7 @@ export interface WorkspaceTab {
   readonly extensionId?: string;
   readonly url?: string;
   readonly previewTabId?: string;
+  readonly navigationRequestId?: number;
   readonly pinned?: boolean;
   readonly sleeping?: boolean;
   readonly lastActiveAt?: number;
@@ -380,6 +381,7 @@ export function openBrowserTab(input?: {
   readonly title?: string | undefined;
   readonly tabId?: string | undefined;
   readonly activate?: boolean | undefined;
+  readonly forceNavigate?: boolean | undefined;
 }): WorkspaceTab {
   clearPendingSpaceSwitch();
   const trimmedUrl = input?.url?.trim() ?? "";
@@ -424,17 +426,29 @@ export function openBrowserTab(input?: {
   }
   const normalizedUrl = /^https?:\/\//i.test(trimmedUrl) ? trimmedUrl : `https://${trimmedUrl}`;
   const id = input?.tabId ? `browser:${input.tabId}` : `browser:${normalizedUrl}`;
-  const tab: WorkspaceTab = {
-    id,
-    kind: "browser",
-    title: input?.title?.trim() || deriveBrowserTabTitle(normalizedUrl),
-    route: "/",
-    workspaceMode: "code",
-    url: normalizedUrl,
-    sleeping: false,
-    lastActiveAt: Date.now(),
-    ...(input?.tabId ? { previewTabId: input.tabId } : {}),
-  };
+  const existingTab = useWorkspaceTabsStore
+    .getState()
+    .tabs.find((entry) => entry.id === id && entry.kind === "browser");
+  const shouldPreserveLiveSession = Boolean(existingTab?.previewTabId && !input?.forceNavigate);
+  const tab: WorkspaceTab =
+    shouldPreserveLiveSession && existingTab
+      ? {
+          ...existingTab,
+          sleeping: false,
+          lastActiveAt: Date.now(),
+        }
+      : {
+          id,
+          kind: "browser",
+          title: input?.title?.trim() || deriveBrowserTabTitle(normalizedUrl),
+          route: "/",
+          workspaceMode: "code",
+          url: normalizedUrl,
+          sleeping: false,
+          lastActiveAt: Date.now(),
+          ...(input?.tabId ? { previewTabId: input.tabId } : {}),
+          ...(input?.forceNavigate ? { navigationRequestId: Date.now() } : {}),
+        };
   if (input?.activate === false) {
     const spaceId = useSpacesStore.getState().activeSpaceId;
     useWorkspaceTabsStore.setState((state) => {

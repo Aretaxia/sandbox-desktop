@@ -8,6 +8,7 @@ import type {
   InstalledExtension,
 } from "@t3tools/contracts/extensions";
 import { DEFAULT_SERVER_SETTINGS } from "@t3tools/contracts/settings";
+import { resolveNewThreadModelSelection } from "@t3tools/shared/usageLimits";
 import { useNavigate } from "@tanstack/react-router";
 import { ProviderInstanceId } from "@t3tools/contracts/providerInstance";
 import * as AsyncResult from "effect/reactivity/AsyncResult";
@@ -28,6 +29,7 @@ import {
   type SpaceLayoutPatch,
 } from "../spacesStore";
 import { toastManager } from "../components/ui/toast";
+import { useComposerDraftStore } from "../composerDraftStore";
 import { useNewThreadHandler } from "../hooks/useHandleNewThread";
 import { useScratchProject } from "../hooks/useScratchProject";
 import { newMessageId, newThreadId, randomUUID } from "../lib/utils";
@@ -37,7 +39,7 @@ import {
   resolveProjectDefaultProviderModelSelection,
 } from "../providerInstances";
 import { appAtomRegistry } from "../rpc/atomRegistry";
-import { readProjects, readThreadShell } from "../state/entities";
+import { readProjects, readThreadShell, readThreadShells } from "../state/entities";
 import { readConnectedEnvironmentIds, usePrimaryEnvironmentId } from "../state/environments";
 import { useEnvironmentQuery } from "../state/query";
 import { environmentServerConfigsAtom, serverEnvironment } from "../state/server";
@@ -99,6 +101,52 @@ function authHeadersForConnection(
   return {
     Authorization: ["Bearer", connection.httpAuthorization.token].join(" "),
   };
+}
+
+function resolvePreferredAppChatModelSelection(
+  environmentId: EnvironmentId,
+  projectId: ReturnType<typeof readProjects>[number]["id"],
+): ReturnType<typeof resolveProjectDefaultProviderModelSelection> {
+  const envConfig = appAtomRegistry.get(environmentServerConfigsAtom).get(environmentId);
+  const providers = envConfig?.providers ?? [];
+  const settings = envConfig?.settings ?? DEFAULT_SERVER_SETTINGS;
+
+  const draftStore = useComposerDraftStore.getState();
+  const stickySelection =
+    draftStore.stickyActiveProvider !== null
+      ? (draftStore.stickyModelSelectionByProvider[draftStore.stickyActiveProvider] ?? null)
+      : null;
+
+  const recentThreadSelection =
+    readThreadShells()
+      .filter(
+        (shell) =>
+          shell.environmentId === environmentId &&
+          shell.archivedAt === null &&
+          shell.modelSelection !== null,
+      )
+      .toSorted((a, b) => (b.updatedAt ?? b.createdAt).localeCompare(a.updatedAt ?? a.createdAt))[0]
+      ?.modelSelection ?? null;
+
+  const preferredSelection =
+    stickySelection ??
+    recentThreadSelection ??
+    resolveProjectDefaultProviderModelSelection(providers, settings, projectId);
+
+  const resolved = resolveNewThreadModelSelection({
+    defaultSelection: preferredSelection,
+    fallbackSelection: settings.fallbackModelSelection ?? null,
+    providers,
+    settings,
+    projectId,
+    now: Date.now(),
+  });
+
+  return (
+    resolved.selection ??
+    preferredSelection ??
+    resolveProjectDefaultProviderModelSelection(providers, settings, projectId)
+  );
 }
 
 export function ExtensionHostCoordinator() {
@@ -335,12 +383,8 @@ export function ExtensionHostCoordinator() {
           }
 
           if (!modelSelection) {
-            const envConfig = appAtomRegistry
-              .get(environmentServerConfigsAtom)
-              .get(targetProject.environmentId);
-            modelSelection = resolveProjectDefaultProviderModelSelection(
-              envConfig?.providers ?? [],
-              envConfig?.settings ?? DEFAULT_SERVER_SETTINGS,
+            modelSelection = resolvePreferredAppChatModelSelection(
+              targetProject.environmentId,
               targetProject.id,
             );
           }
@@ -478,7 +522,14 @@ export function ExtensionHostCoordinator() {
           params: buildThreadRouteParams(scopeThreadRef(envId, threadId as ThreadId)),
         });
       },
-      customizeExtensionInPlace: async ({ extensionId, appLabel, request, prompt, context }) => {
+      customizeExtensionInPlace: async ({
+        extensionId,
+        appLabel,
+        request,
+        prompt,
+        modelSelection: requestedModelSelection,
+        context,
+      }) => {
         const contextBlock = context
           ? `\n\n[Active Sandbox App Context (${extensionId})]\n${JSON.stringify(context, null, 2)}`
           : `\n\n[Active Sandbox App: ${extensionId}]`;
@@ -503,10 +554,16 @@ export function ExtensionHostCoordinator() {
               };
             }
           | undefined;
-        let modelSelection: ReturnType<typeof resolveProjectDefaultProviderModelSelection> = null;
+        let modelSelection: ReturnType<typeof resolveProjectDefaultProviderModelSelection> =
+          requestedModelSelection
+            ? {
+                instanceId: ProviderInstanceId.make(requestedModelSelection.instanceId),
+                model: requestedModelSelection.model,
+              }
+            : null;
         let createdAt: string | undefined;
 
-        if (existing) {
+        if (existing?.environmentId && existing?.threadId) {
           const existingShell = readThreadShell(
             scopeThreadRef(existing.environmentId as EnvironmentId, existing.threadId as ThreadId),
           );
@@ -537,13 +594,12 @@ export function ExtensionHostCoordinator() {
             throw new Error(gt`No project available to run customization.`);
           }
 
-          const envConfigs = appAtomRegistry.get(environmentServerConfigsAtom);
-          const envConfig = envConfigs.get(targetProject.environmentId);
-          modelSelection = resolveProjectDefaultProviderModelSelection(
-            envConfig?.providers ?? [],
-            envConfig?.settings ?? DEFAULT_SERVER_SETTINGS,
-            targetProject.id,
-          );
+          if (!modelSelection) {
+            modelSelection = resolvePreferredAppChatModelSelection(
+              targetProject.environmentId,
+              targetProject.id,
+            );
+          }
           if (!modelSelection) {
             throw new Error(gt`No AI provider is configured yet.`);
           }
@@ -551,7 +607,7 @@ export function ExtensionHostCoordinator() {
           bootstrap = {
             createThread: {
               projectId: targetProject.id,
-              title: gt`Customize ${{ app: appLabel }}`,
+              title: gt`${{ app: appLabel }} · Side Chat`,
               modelSelection,
               runtimeMode: DEFAULT_RUNTIME_MODE,
               interactionMode: DEFAULT_INTERACTION_MODE,
@@ -596,8 +652,8 @@ export function ExtensionHostCoordinator() {
           threadId: targetThreadId,
           request,
           startedAt: Date.now(),
-          panelOpen: existing?.panelOpen ?? false,
-          dismissedOverlay: false,
+          panelOpen: true,
+          dismissedOverlay: true,
         });
       },
     });

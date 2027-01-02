@@ -14,8 +14,8 @@ import { HostedEmptyState } from "../components/HostedEmptyState";
 import { SandboxHome } from "../components/home/SandboxHome";
 import { AppCanvasControls } from "../components/AppCanvasControls";
 import { AppCustomizationOverlay } from "../components/AppCustomizationOverlay";
+import { AppSideChatPanel } from "../components/AppSideChatPanel";
 import { ResizableRightPanel } from "../components/ResizableRightPanel";
-import ChatView from "../components/ChatView";
 import {
   closeSplitBrowser,
   openBrowserTab,
@@ -38,8 +38,6 @@ import {
   useWorkspaceMode,
 } from "../extensions/extensionRuntime";
 import { getActiveSpace, useSpacesStore } from "../spacesStore";
-import type { EnvironmentId, ThreadId } from "@t3tools/contracts/baseSchemas";
-import { XIcon } from "lucide-react";
 import { usePrimarySettings } from "../hooks/useSettings";
 import { Empty, EmptyDescription, EmptyHeader, EmptyTitle } from "../components/ui/empty";
 import { SidebarInset } from "../components/ui/sidebar";
@@ -87,7 +85,6 @@ function ChatIndexRouteView() {
     };
   }, [standaloneExtension, standaloneTarget?.standalone]);
   const mainCanvasSlots = useExtensionSlotEntries("main-canvas", workspaceMode);
-  const sidebarSlots = useExtensionSlotEntries("sidebar", workspaceMode);
   const allAppToolbarSlots = useExtensionSlotEntries("app-toolbar");
   const allRightPanelSlots = useExtensionSlotEntries("right-panel");
   const activeSpace = useSpacesStore(getActiveSpace);
@@ -201,81 +198,79 @@ function ChatIndexRouteView() {
         <SidebarInset className="flex h-dvh min-h-0 flex-row overflow-hidden overscroll-y-none">
           <div className="relative min-h-0 min-w-0 flex-1 overflow-hidden">
             <ExtensionSlot kind="main-canvas" slotId={workspaceMode} />
-            {customizationSession ? (
+            {customizationSession && customizationSession.threadId ? (
               <AppCustomizationOverlay session={customizationSession} />
             ) : null}
-            {sidebarSlots.length === 0 ? (
-              <AppCanvasControls
-                extension={activeExt}
-                appLabel={appLabel}
-                leadingControls={
-                  addonToolbarSlots.length > 0
-                    ? addonToolbarSlots.map((entry) => {
-                        const matchingPanel = addonRightPanelSlots.find(
-                          (panel) => panel.extensionId === entry.extensionId,
-                        );
-                        const panelKey = matchingPanel
-                          ? `addon:${matchingPanel.extensionId}:${matchingPanel.id}`
-                          : null;
-                        const panelOpen =
-                          panelKey !== null && showAddonPanel && activeAddonPanelKey === panelKey;
-                        const togglePanel = () => {
-                          if (!panelKey) return;
-                          if (panelOpen) {
-                            setActiveAddonPanelKey(null);
-                            return;
-                          }
-                          if (isSplitBrowserOpen) closeSplitBrowser();
-                          if (customizationSession?.panelOpen) {
-                            setAppCustomizationPanelOpen(customizationSession.extensionId, false);
-                          }
-                          setActiveAddonPanelKey(panelKey);
-                        };
-                        return (
-                          <ExtensionSlotBoundary
-                            key={`addon-toolbar:${entry.extensionId}:${entry.id}`}
-                            extensionId={entry.extensionId}
-                            kind="app-toolbar"
+            <AppCanvasControls
+              extension={activeExt}
+              appLabel={appLabel}
+              leadingControls={
+                addonToolbarSlots.length > 0
+                  ? addonToolbarSlots.map((entry) => {
+                      const matchingPanel = addonRightPanelSlots.find(
+                        (panel) => panel.extensionId === entry.extensionId,
+                      );
+                      const panelKey = matchingPanel
+                        ? `addon:${matchingPanel.extensionId}:${matchingPanel.id}`
+                        : null;
+                      const panelOpen =
+                        panelKey !== null && showAddonPanel && activeAddonPanelKey === panelKey;
+                      const togglePanel = () => {
+                        if (!panelKey) return;
+                        if (panelOpen) {
+                          setActiveAddonPanelKey(null);
+                          return;
+                        }
+                        if (isSplitBrowserOpen) closeSplitBrowser();
+                        if (customizationSession?.panelOpen) {
+                          setAppCustomizationPanelOpen(customizationSession.extensionId, false);
+                        }
+                        setActiveAddonPanelKey(panelKey);
+                      };
+                      return (
+                        <ExtensionSlotBoundary
+                          key={`addon-toolbar:${entry.extensionId}:${entry.id}`}
+                          extensionId={entry.extensionId}
+                          kind="app-toolbar"
+                        >
+                          <Button
+                            type="button"
+                            size="xs"
+                            variant={panelOpen ? "secondary" : "ghost"}
+                            aria-pressed={panelOpen}
+                            onClick={togglePanel}
                           >
-                            <Button
-                              type="button"
-                              size="xs"
-                              variant={panelOpen ? "secondary" : "ghost"}
-                              aria-pressed={panelOpen}
-                              onClick={togglePanel}
-                            >
-                              {entry.label ??
-                                entry.render({
-                                  baseAppId: activeCanvasExtensionId ?? null,
-                                  workspaceModeId: workspaceMode,
-                                  panelOpen,
-                                  togglePanel,
-                                })}
-                            </Button>
-                          </ExtensionSlotBoundary>
-                        );
-                      })
-                    : null
+                            {entry.label ??
+                              entry.render({
+                                baseAppId: activeCanvasExtensionId ?? null,
+                                workspaceModeId: workspaceMode,
+                                panelOpen,
+                                togglePanel,
+                              })}
+                          </Button>
+                        </ExtensionSlotBoundary>
+                      );
+                    })
+                  : null
+              }
+              browserOpen={isSplitBrowserOpen}
+              onCloseBrowser={closeSplitBrowser}
+              onToggleBrowser={() => {
+                setActiveAddonPanelKey(null);
+                if (customizationSession?.panelOpen) {
+                  setAppCustomizationPanelOpen(customizationSession.extensionId, false);
                 }
-                browserOpen={isSplitBrowserOpen}
-                onCloseBrowser={closeSplitBrowser}
-                onToggleBrowser={() => {
-                  setActiveAddonPanelKey(null);
-                  if (customizationSession?.panelOpen) {
-                    setAppCustomizationPanelOpen(customizationSession.extensionId, false);
-                  }
-                  if (isSplitBrowserOpen) {
-                    closeSplitBrowser();
-                    return;
-                  }
-                  const existingTab =
-                    workspaceTabs.find((tab) => tab.kind === "browser" && !tab.sleeping) ??
-                    workspaceTabs.find((tab) => tab.kind === "browser");
-                  const targetTab = existingTab ?? openBrowserTab({ activate: false });
-                  openBrowserTabInSplit(targetTab.id);
-                }}
-              />
-            ) : null}
+                if (isSplitBrowserOpen) {
+                  closeSplitBrowser();
+                  return;
+                }
+                const existingTab =
+                  workspaceTabs.find((tab) => tab.kind === "browser" && !tab.sleeping) ??
+                  workspaceTabs.find((tab) => tab.kind === "browser");
+                const targetTab = existingTab ?? openBrowserTab({ activate: false });
+                openBrowserTabInSplit(targetTab.id);
+              }}
+            />
           </div>
           {showCustomizationPanel && customizationSession ? (
             <ResizableRightPanel
@@ -283,25 +278,13 @@ function ChatIndexRouteView() {
               defaultWidth={440}
               ariaLabel={gt`Resize chat panel`}
             >
-              <Button
-                type="button"
-                size="icon-xs"
-                variant="ghost"
-                aria-label={gt`Close chat panel`}
-                className="absolute right-2.5 top-2 z-20"
-                onClick={() =>
+              <AppSideChatPanel
+                extension={activeExt}
+                session={customizationSession}
+                onClose={() =>
                   setAppCustomizationPanelOpen(customizationSession.extensionId, false)
                 }
-              >
-                <XIcon className="size-3.5" />
-              </Button>
-              <div className="min-h-0 flex-1 overflow-hidden">
-                <ChatView
-                  environmentId={customizationSession.environmentId as EnvironmentId}
-                  threadId={customizationSession.threadId as ThreadId}
-                  routeKind="server"
-                />
-              </div>
+              />
             </ResizableRightPanel>
           ) : null}
           {showAddonPanel && activeAddonRightPanelSlot ? (

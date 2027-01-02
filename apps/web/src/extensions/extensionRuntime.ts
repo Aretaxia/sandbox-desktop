@@ -531,6 +531,7 @@ let hostCustomizeExtensionImpl:
       readonly appLabel: string;
       readonly request: string;
       readonly prompt: string;
+      readonly modelSelection?: { readonly instanceId: string; readonly model: string } | undefined;
       readonly context?: Record<string, unknown> | undefined;
     }) => Promise<void>)
   | null = null;
@@ -601,6 +602,7 @@ export function configureExtensionHostCallbacks(callbacks: {
     readonly appLabel: string;
     readonly request: string;
     readonly prompt: string;
+    readonly modelSelection?: { readonly instanceId: string; readonly model: string } | undefined;
     readonly context?: Record<string, unknown> | undefined;
   }) => Promise<void>;
 }) {
@@ -655,6 +657,7 @@ export async function customizeExtensionFromHost(input: {
   readonly appLabel: string;
   readonly request: string;
   readonly prompt: string;
+  readonly modelSelection?: { readonly instanceId: string; readonly model: string } | undefined;
   readonly context?: Record<string, unknown>;
 }): Promise<void> {
   if (!hostCustomizeExtensionImpl) {
@@ -687,6 +690,32 @@ export function getAppCustomization(extensionId: string): AppCustomizationSessio
 export function setAppCustomizationSession(session: AppCustomizationSession): void {
   const next = new Map(activeCustomizations);
   next.set(session.extensionId, session);
+  activeCustomizations = next;
+  notifyCustomizationListeners();
+}
+
+export function listAgentModelsFromHost(): Promise<ReadonlyArray<SandboxAgentModelOption>> {
+  if (!hostListAgentModelsImpl) return Promise.resolve([]);
+  return hostListAgentModelsImpl();
+}
+
+export function openAppSideChat(extensionId: string, appLabel: string): void {
+  const existing = activeCustomizations.get(extensionId);
+  const next = new Map(activeCustomizations);
+  if (existing) {
+    next.set(extensionId, { ...existing, appLabel, panelOpen: true, dismissedOverlay: true });
+  } else {
+    next.set(extensionId, {
+      extensionId,
+      appLabel,
+      environmentId: "",
+      threadId: "",
+      request: "",
+      startedAt: Date.now(),
+      panelOpen: true,
+      dismissedOverlay: true,
+    });
+  }
   activeCustomizations = next;
   notifyCustomizationListeners();
 }
